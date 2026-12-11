@@ -1,0 +1,9 @@
+# Local tools and state the POC keeps beside the code
+.bin/
+.kube/
+.tmp/
+target/
+.DS_Store
+
+# Planning page with live-cluster captures; published as a private artifact, not in the repo
+docs/yard-plan.html

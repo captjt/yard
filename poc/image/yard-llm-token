@@ -1,0 +1,4 @@
+#!/bin/sh
+# Claude Code's apiKeyHelper: print the sandbox's model token. Phase 1 makes this a per-sandbox
+# token for the LLM gateway, which holds the real provider key.
+exec cat "${YARD_LLM_TOKEN_FILE:-/var/run/yard/llm/token}"

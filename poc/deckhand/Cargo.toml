@@ -1,0 +1,17 @@
+[package]
+name = "deckhand"
+version = "0.1.0"
+edition = "2024"
+description = "The supervisor beside Rex in a Yard sandbox (POC)"
+publish = false
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+http-body-util = "0.1.5"
+jiff = "1.1.1"
+rex-rs = "0.1.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+

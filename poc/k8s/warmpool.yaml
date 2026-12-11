@@ -1,0 +1,103 @@
+# Warm pool: pre-started sandboxes from one template, handed out by SandboxClaims.
+# The pod is the same as sandbox.yaml.tpl's (Rex, deckhand, out through yard-egress); names come
+# from the pool. The idle controller leaves unclaimed ones alone: they're the pool's spares.
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: rex-claude
+  namespace: yard
+spec:
+  networkPolicyManagement: Unmanaged   # our sandbox-ingress-from-gateway-only policy applies
+  service: true
+  volumeClaimTemplates:
+    - metadata:
+        name: home
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 2Gi
+  podTemplate:
+    metadata:
+      annotations:
+        # gVisor: make /run/rex one tmpfs for the whole pod, so deckhand can reach Rex's socket.
+        # Without it each container gets its own view of the volume and the socket isn't there.
+        # (runc ignores these.)
+        dev.gvisor.spec.mount.run.share: pod
+        dev.gvisor.spec.mount.run.type: tmpfs
+        dev.gvisor.spec.mount.run.options: rw,rprivate
+      labels:
+        yard.dev/role: sandbox
+        yard.dev/pool: rex-claude
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: rex
+          image: yard-base:dev
+          imagePullPolicy: Never
+          env:
+            # Out through yard-egress only (the NetworkPolicy drops anything else).
+            - { name: HTTPS_PROXY, value: "http://yard-egress.yard.svc.cluster.local:3128" }
+            - { name: https_proxy, value: "http://yard-egress.yard.svc.cluster.local:3128" }
+            - { name: HTTP_PROXY, value: "http://yard-egress.yard.svc.cluster.local:3128" }
+            - { name: http_proxy, value: "http://yard-egress.yard.svc.cluster.local:3128" }
+            - { name: NO_PROXY, value: "localhost,127.0.0.1,::1,.svc,.cluster.local" }
+            - { name: no_proxy, value: "localhost,127.0.0.1,::1,.svc,.cluster.local" }
+            # Claude Code: no telemetry or error reports (the proxy would refuse them anyway).
+            - { name: CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, value: "1" }
+            # claude.ai connectors go through mcp-proxy.anthropic.com, which the allowlist leaves out
+            - { name: ENABLE_CLAUDEAI_MCP_SERVERS, value: "false" }
+          ports:
+            - { name: rex, containerPort: 7297 }
+          readinessProbe:
+            exec:
+              command: [rex, --autostart=false, -S, "unix:///run/rex/server.sock", server, status]
+            periodSeconds: 5
+            timeoutSeconds: 5
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { memory: 3Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: home, mountPath: /home/agent }
+            - { name: run, mountPath: /run/rex }
+        - name: deckhand
+          image: yard-base:dev
+          imagePullPolicy: Never
+          command: [/usr/bin/tini, --, /usr/local/bin/deckhand]
+          ports:
+            - { name: deckhand, containerPort: 7298 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: 7298 }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits: { memory: 128Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: home, mountPath: /home/agent }
+            - { name: run, mountPath: /run/rex }
+      volumes:
+        - name: run
+          emptyDir: { medium: Memory, sizeLimit: 16Mi }
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: rex-claude
+  namespace: yard
+spec:
+  replicas: 1
+  sandboxTemplateRef:
+    name: rex-claude

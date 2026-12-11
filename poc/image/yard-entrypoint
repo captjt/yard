@@ -1,0 +1,66 @@
+#!/bin/sh
+# Prepare the sandbox's home (its volume), then run Rex in the foreground.
+# SIGTERM from Kubernetes reaches Rex through tini, and Rex saves its sessions before it exits.
+set -eu
+
+: "${HOME:=/home/agent}"
+: "${REX_SOCKET_DIR:=/run/rex}"
+: "${REX_HTTP_PORT:=7297}"
+: "${REX_MAX_SESSIONS:=8}"
+: "${YARD_LLM_TOKEN_FILE:=/var/run/yard/llm/token}"
+
+mkdir -p "$HOME/.local/state/rex" "$HOME/work" "$HOME/.yard"
+
+if [ ! -e "$HOME/.yard/seeded" ]; then
+	# Rex's skill, and the Claude Code hook that reports how to resume a session (OSC 7577).
+	if ! rex --autostart=false skill setup --agent claude; then
+		echo "yard: rex skill setup failed; Claude Code won't resume after a restart" >&2
+	fi
+	date -u +%Y-%m-%dT%H:%M:%SZ >"$HOME/.yard/seeded"
+fi
+
+# Claude Code's first run, settled ahead of time on every boot: onboarding, the notices that
+# open as dialogs (one swallowed a prompt in the POC), and trust for ~/work and what's under it.
+# Claude Code isn't running yet, so nothing else is writing this file.
+claude_json="$HOME/.claude.json"
+[ -s "$claude_json" ] || echo '{}' >"$claude_json"
+jq --arg v "${CLAUDE_CODE_VERSION:-unknown}" --arg work "$HOME/work" '
+	.hasCompletedOnboarding = true
+	| .lastOnboardingVersion = (.lastOnboardingVersion // $v)
+	| .lastReleaseNotesSeen = $v
+	| .hasSeenAutoModeEntryWarning = true
+	| .hasSeenAutoDefaultNotice = true
+	| .fullscreenUpsellSeenCount = ([(.fullscreenUpsellSeenCount // 0), 3] | max)
+	| .projects[$work].hasTrustDialogAccepted = true
+' "$claude_json" >"$claude_json.yard" && mv "$claude_json.yard" "$claude_json"
+
+# A model token from the sandbox's Secret, when the template mounts one: Claude Code reads it
+# through apiKeyHelper instead of asking anyone to sign in. Without it, sign-in is by hand.
+settings="$HOME/.claude/settings.json"
+mkdir -p "$HOME/.claude"
+[ -s "$settings" ] || echo '{}' >"$settings"
+if [ -r "$YARD_LLM_TOKEN_FILE" ]; then
+	jq --arg helper "/usr/local/bin/yard-llm-token" '.apiKeyHelper = $helper' "$settings" >"$settings.yard"
+else
+	jq 'if .apiKeyHelper == "/usr/local/bin/yard-llm-token" then del(.apiKeyHelper) else . end' "$settings" >"$settings.yard"
+fi
+mv "$settings.yard" "$settings"
+
+# Commits made here say which sandbox made them. No one's own name or address is put in a sandbox.
+if ! git config --global user.email >/dev/null 2>&1; then
+	sandbox="${YARD_SANDBOX:-${HOSTNAME:-sandbox}}"
+	git config --global user.name "Yard agent ($sandbox)"
+	git config --global user.email "agent@$sandbox.yard.invalid"
+fi
+
+echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ${HOSTNAME:-?}" >>"$HOME/.yard/boots"
+
+# The Unix socket is for processes in the pod (deckhand among them). The plain HTTP listener
+# admits anyone who can reach it, so the pod's NetworkPolicy lets only the gateway in.
+exec rex server run \
+	--listen "unix://${REX_SOCKET_DIR}/server.sock" \
+	--extra-listen "http://0.0.0.0:${REX_HTTP_PORT}" --allow-anonymous \
+	--state-dir "$HOME/.local/state/rex" \
+	--log-format json \
+	--max-sessions "$REX_MAX_SESSIONS" \
+	"$@"

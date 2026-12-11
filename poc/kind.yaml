@@ -1,0 +1,12 @@
+# Throwaway local cluster for the Yard POC.
+# Only the gateway's NodePort is published, and only on 127.0.0.1.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: yard
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30797   # yard-gw NodePort
+        hostPort: 7300
+        listenAddress: "127.0.0.1"
+        protocol: TCP
