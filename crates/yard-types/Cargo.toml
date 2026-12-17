@@ -1,0 +1,8 @@
+[package]
+name = "yard-types"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "Yard API v0: the types its server and clients share, and its OpenAPI"
+
+[dependencies]
