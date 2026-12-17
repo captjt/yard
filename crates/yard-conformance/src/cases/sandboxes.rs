@@ -26,7 +26,7 @@ pub(crate) fn cases() -> Vec<Case> {
         c("put.same-spec", PUT, "200 when one is there with the same spec, answering it as it is", put_same_spec),
         c("put.annotations-not-compared", PUT, "the spec is everything but annotations, and a PUT never changes one that exists", put_annotations_not_compared),
         c("put.different-spec", PUT, "409 spec_mismatch when the spec differs, carrying the sandbox as it is", put_different_spec),
-        c("put.files-compared", PUT, "each file is compared by its contents", put_files_compared),
+        c("put.files-compared", PUT, "each file is compared by its contents, as they are after any file PUT", put_files_compared),
         c("put.ttl-as-sent", PUT, "the spec is compared as sent: a ttl given isn't the same as one left out (a decision of M2's)", put_ttl_as_sent),
         c("put.unknown-template", PUT, "400 unknown_template", put_unknown_template),
         c("put.template-not-allowed", PUT, "403 template_not_allowed for a template the tenant isn't allowed", put_template_not_allowed),
@@ -135,9 +135,13 @@ async fn put_files_compared(cx: Ctx) -> R {
     let file = cx.fx().file.clone();
     let spec = spec_with(&cx, &cx.fx().basic, json!({"files": {file.clone(): "c2VjcmV0"}}));
     let m = cx.create_with(spec.clone()).await?;
-    cx.put(m.name(), spec).await?.expect(200)?;
-    let other = spec_with(&cx, &cx.fx().basic, json!({"files": {file: "b3RoZXI="}}));
+    cx.put(m.name(), spec.clone()).await?.expect(200)?;
+    let other = spec_with(&cx, &cx.fx().basic, json!({"files": {file.clone(): "b3RoZXI="}}));
     cx.put(m.name(), other).await?.expect_error(409, ErrorCode::SpecMismatch)?;
+    // A file PUT changes what the spec is compared against: the retry of the first one no longer matches.
+    cx.put_file(m.name(), &file, b"rotated", None).await?.expect(200)?;
+    cx.put(m.name(), spec).await?.expect_error(409, ErrorCode::SpecMismatch)?;
+    cx.put(m.name(), spec_with(&cx, &cx.fx().basic, json!({"files": {file: "cm90YXRlZA=="}}))).await?.expect(200)?;
     Ok(())
 }
 

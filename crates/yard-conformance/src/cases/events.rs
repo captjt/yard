@@ -24,6 +24,7 @@ pub(crate) fn cases() -> Vec<Case> {
         c("events.no-cursor", "a poll with no cursor starts from now", no_cursor),
         c("events.empty-poll", "a poll that finds nothing answers the cursor it was given", empty_poll).alone(),
         c("events.label-filter", "label filters on events repeat, and all must match", label_filter),
+        c("events.filter-moves-cursor", "a filtered poll's cursor moves past the events it passed over, so a narrow watcher doesn't fall behind", filter_moves_cursor),
         c("events.bad-cursor", "a cursor that isn't Yard's is 400; so is a wait that isn't whole seconds", bad_cursor),
         c("events.tenant-wall", "every event is the tenant's own", tenant_wall),
         c("events.task-events", "task events are in the same stream, tagged object: task, typed by the task's phase", task_events),
@@ -141,6 +142,20 @@ async fn label_filter(cx: Ctx) -> R {
     }
     ensure!(!kinds(&seen, blue.name()).is_empty(), "the labelled sandbox's events: {}", describe(&seen));
     ensure!(kinds(&seen, plain.name()).is_empty(), "no other sandbox's: {}", describe(&seen));
+    Ok(())
+}
+
+async fn filter_moves_cursor(cx: Ctx) -> R {
+    let start = cx.cursor().await?;
+    // A sandbox that never gets ready sends one event, then nothing.
+    let m = cx.create(&cx.fx().stuck.clone()).await?;
+    let seen = cx.events_until(&start, "the sandbox's first event", |es| es.iter().any(|e| e.sandbox() == m.name())).await?;
+    let first = seen.iter().find(|e| e.sandbox() == m.name()).map(Event::seq).ok_or("its first event")?;
+    let r = cx.api().get(&format!("/v1/events?cursor={start}&wait=0&{}&label=team%3Dblue", cx.label_query())).await?.expect(200)?;
+    let page: EventPage = serde_json::from_slice(&r.bytes).map_err(|e| e.to_string())?;
+    ensure!(page.events.is_empty(), "nothing here is labelled team=blue: {}", describe(&page.events));
+    let after = cx.poll(page.cursor.as_ref(), 0).await?;
+    ensure!(after.events.iter().all(|e| e.seq() > first), "from its cursor, nothing it passed over comes again: {}", describe(&after.events));
     Ok(())
 }
 
