@@ -2249,6 +2249,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
+name = "yard-conformance"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "yard-types",
+]
+
+[[package]]
 name = "yard-controller"
 version = "0.1.0"
 dependencies = [
@@ -2290,6 +2301,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
+ "yard-conformance",
  "yard-types",
 ]
 
