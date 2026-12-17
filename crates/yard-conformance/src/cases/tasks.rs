@@ -28,6 +28,8 @@ pub(crate) fn cases() -> Vec<Case> {
         c("tasks.queued", "queued, with the position, while its sandbox waits for admission", queued).alone(),
         c("tasks.resumes-paused", "a task resumes its paused sandbox", resumes_paused),
         c("tasks.resumes-released", "a task resumes its released sandbox", resumes_released),
+        c("tasks.resumes-failed", "a task tries its failed sandbox again, as a resume does", resumes_failed),
+        c("tasks.undelivered-across-pause", "an undelivered task stays starting while its sandbox is paused, showing the sandbox's phase", undelivered_across_pause),
         c("tasks.cancel", "DELETE cancels it, delivered or not; a finished task stays as it is", cancel),
         c("tasks.list", "GET /v1/tasks?label&sandbox, with a cursor", list),
         c("tasks.sandbox-deleted", "a task whose sandbox is deleted fails", sandbox_deleted),
@@ -144,6 +146,30 @@ async fn resumes_released(cx: Ctx) -> R {
     cx.put_task(&id, cx.task_spec(m.name())).await?.expect(201)?;
     cx.wait_task(&id, TaskPhase::Delivered).await?;
     ensure_eq!(cx.get(m.name()).await?.generation, m.sandbox.generation + 1, "on a new pod");
+    Ok(())
+}
+
+async fn resumes_failed(cx: Ctx) -> R {
+    let m = cx.in_phase(At::Failed).await?;
+    let id = cx.name();
+    cx.put_task(&id, cx.task_spec(m.name())).await?.expect(201)?;
+    // Its template's starts always fail: the task fails with it, on a new pod.
+    let t = cx.wait_task(&id, TaskPhase::Failed).await?;
+    ensure_eq!(t.reason.as_deref(), Some("sandbox_failed"), "its reason");
+    ensure_eq!(cx.get(m.name()).await?.generation, m.sandbox.generation + 1, "the sandbox was tried again");
+    Ok(())
+}
+
+async fn undelivered_across_pause(cx: Ctx) -> R {
+    let m = cx.create(&cx.fx().stuck.clone()).await?;
+    let id = cx.name();
+    cx.put_task(&id, cx.task_spec(m.name())).await?.expect(201)?;
+    cx.pause(m.name()).await?.expect(200)?;
+    let t = cx.task(&id).await?;
+    ensure_eq!((t.phase, t.sandbox_phase), (TaskPhase::Starting, Some(Phase::Paused)), "still starting, and it shows the pause");
+    cx.resume(m.name()).await?.expect(200)?;
+    let t = cx.task(&id).await?;
+    ensure_eq!((t.phase, t.sandbox_phase), (TaskPhase::Starting, Some(Phase::Starting)), "still starting after the resume");
     Ok(())
 }
 
