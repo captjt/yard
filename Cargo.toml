@@ -1,0 +1,12 @@
+# Yard's Rust: yard-controller (gateway, idle pause), deckhand (in each sandbox), yard-egress
+# (the sandboxes' only way out), and yard-types (the API's types).
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+[profile.release]
+strip = true
