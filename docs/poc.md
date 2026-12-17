@@ -19,7 +19,7 @@ Nothing here touches your own Rex server, `rex hosts` (which anything that follo
 | Idle controller (`yard-controller idle`): pauses sandboxes idle past `yard.dev/idle-after` (default 15m) | `crates/yard-controller/`, `deploy/kind/system.yaml` |
 | Egress proxy `yard-egress`: the only way out, HTTPS to an allowlist, every decision logged | `crates/yard-egress/`, `deploy/kind/system.yaml` (allowlist in ConfigMap `yard-egress`) |
 | NetworkPolicies: in, only the gateway (and the controller to deckhand); out, only DNS and the proxy | `deploy/kind/base.yaml` |
-| gVisor release-20261130 in the kind node, RuntimeClass `gvisor` | `deploy/kind/gvisor.yaml` (binaries copied in by hand; containerd passes `dev.gvisor.*` pod annotations) |
+| gVisor release-20261130 in the kind node, RuntimeClass `gvisor` | `deploy/kind/gvisor.yaml`; `deploy/kind/up` puts the binaries in the node, and `deploy/kind/cluster.yaml` has containerd pass `dev.gvisor.*` pod annotations (both were done by hand in the POC) |
 | SandboxTemplate + SandboxWarmPool `rex-claude` (1 warm) | `deploy/kind/warmpool.yaml` |
 | deckhand: a second container in each sandbox, on Rex's socket, HTTP on :7298 | `crates/deckhand/` (Rust, rex-rs 0.1.1), routed at `/s/<name>/deckhand/` |
 | Image `yard-system:dev` (183 MB): `yard-controller` and `yard-egress` | `images/Dockerfile --target system` |
@@ -34,6 +34,7 @@ The Rust is one workspace (`Cargo.toml` at the root): `crates/deckhand`, `crates
 ```sh
 cd yard                                       # the repository root
 export KUBECONFIG=$PWD/.kube/config           # the kind cluster's, never ~/.kube/config
+deploy/kind/up                                # the cluster, from nothing; safe to run again
 scripts/yard ls                               # sandboxes, mode, sessions
 scripts/yard up sb4 [--gvisor]                # a new sandbox, ready in ~6 s
 scripts/yard rex sb1 ls                       # any rex command, against that sandbox

@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# Bring up Yard's local kind cluster, from nothing or from wherever an earlier run stopped. Each
+# step skips what's already done, and nothing is ever deleted, so it's safe to run again.
+#
+#   deploy/kind/up [--build]
+#
+#   1. the kind cluster `yard`, from cluster.yaml, with its kubeconfig in .kube/config
+#   2. gVisor in the node: runsc, its containerd shim and gvisor-bin/, from a pinned release
+#   3. agent-sandbox, from the manifest kept here
+#   4. the images yard-system:dev and yard-base:dev, built if missing (--build: always), loaded
+#   5. Yard's manifests: the gvisor RuntimeClass, the namespace and its policies, the gateway,
+#      idle controller and egress proxy, and the rex-claude template with its warm pool
+#   6. waits until the system answers and the warm pool has a spare
+#
+# Only .bin/kind, .kube/config and Docker: never ~/.kube/config. kind is installed into .bin/ with
+# `go install` when it's missing.
+# Removing it all: .bin/kind delete cluster --name yard --kubeconfig .kube/config
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+HERE="$ROOT/deploy/kind"
+KIND="$ROOT/.bin/kind"
+KIND_VERSION=v0.33.0
+CLUSTER=yard
+NODE=$CLUSTER-control-plane
+NS=yard
+export KUBECONFIG="$ROOT/.kube/config"
+
+# gVisor, pinned. The checksums are of gvisor.tar.bz2, as published beside it, per architecture.
+GVISOR_RELEASE=20261130
+gvisor_sha512() {
+	case $1 in
+	aarch64) echo a4b84d18a5908a9aecf9fc4267d0832d8232a7cb199bd0b29a71c7f08aace9935a2fc98f543b29ac1479524a59a2837ba5e1716d2cf81cf1d0714cb83d07c617 ;;
+	x86_64) echo 8f8f9763dc3dc7df0962ad1cd694d06542154f9b56bfc5d385d94efb698a55e5bef9835841840f173725c3a8f029c33d786f6902225dbd05edeb5984fa2c2a55 ;;
+	*) return 1 ;;
+	esac
+}
+
+build=false
+case "${1:-}" in
+"") ;;
+--build) build=true ;;
+-h | --help)
+	awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
+	exit 0
+	;;
+*)
+	echo "usage: deploy/kind/up [--build]" >&2
+	exit 2
+	;;
+esac
+
+t0=$(date +%s)
+say() { printf '%5s  %s\n' "$(($(date +%s) - t0))s" "$*"; }
+die() {
+	echo "up: $*" >&2
+	exit 1
+}
+sha512() { if command -v sha512sum >/dev/null; then sha512sum "$1"; else shasum -a 512 "$1"; fi | cut -d' ' -f1; }
+
+# ---------------------------------------------------------------- 0. tools
+docker info >/dev/null 2>&1 || die "Docker isn't running"
+command -v kubectl >/dev/null || die "kubectl isn't installed"
+if [[ ! -x "$KIND" ]]; then
+	command -v go >/dev/null || die "no .bin/kind: install kind $KIND_VERSION there (GOBIN=\"\$PWD/.bin\" go install sigs.k8s.io/kind@$KIND_VERSION)"
+	say "installing kind $KIND_VERSION into .bin/"
+	GOBIN="$ROOT/.bin" go install "sigs.k8s.io/kind@$KIND_VERSION"
+fi
+
+# ---------------------------------------------------------------- 1. the cluster
+mkdir -p "$ROOT/.kube"
+if grep -qx "$CLUSTER" <<<"$("$KIND" get clusters 2>/dev/null)"; then
+	say "cluster $CLUSTER is there"
+	"$KIND" export kubeconfig --name "$CLUSTER" --kubeconfig "$KUBECONFIG" >/dev/null 2>&1
+else
+	say "creating cluster $CLUSTER"
+	"$KIND" create cluster --name "$CLUSTER" --config "$HERE/cluster.yaml" --kubeconfig "$KUBECONFIG" --wait 120s
+fi
+
+# ---------------------------------------------------------------- 2. gVisor
+# containerd's runsc runtime comes from cluster.yaml, at creation; only the binaries go in here.
+docker exec "$NODE" grep -q 'runtimes.runsc' /etc/containerd/config.toml ||
+	die "containerd in $NODE has no runsc runtime: the cluster was made without cluster.yaml's. Remove it (see the top of this script) and run this again"
+want="release-$GVISOR_RELEASE"
+runsc_version() { docker exec "$NODE" runsc --version 2>/dev/null || true; }
+if grep -q "$want" <<<"$(runsc_version)" && docker exec "$NODE" test -x /usr/local/bin/gvisor-bin/gvisor_sentry; then
+	say "gVisor $want is in the node"
+else
+	arch=$(docker exec "$NODE" uname -m)
+	sum=$(gvisor_sha512 "$arch") || die "no pinned gVisor checksum for $arch"
+	cache="$ROOT/.tmp/gvisor/$want/$arch"
+	tarball="$cache/gvisor.tar.bz2"
+	mkdir -p "$cache"
+	if [[ ! -f "$tarball" || "$(sha512 "$tarball")" != "$sum" ]]; then
+		say "downloading gVisor $want for $arch"
+		curl -fsSL -o "$tarball" "https://storage.googleapis.com/gvisor/releases/release/$GVISOR_RELEASE/$arch/gvisor.tar.bz2"
+		[[ "$(sha512 "$tarball")" == "$sum" ]] || die "$tarball doesn't match its pinned checksum"
+	fi
+	say "installing gVisor $want into the node"
+	# runsc, containerd-shim-runsc-v1, and gvisor-bin/ (the sentry and helpers), which must sit
+	# next to runsc.
+	unpacked=$(mktemp -d)
+	trap 'rm -rf "$unpacked"' EXIT
+	tar -xjf "$tarball" -C "$unpacked"
+	docker cp "$unpacked/." "$NODE:/usr/local/bin/"
+	grep -q "$want" <<<"$(runsc_version)" || die "runsc in the node isn't $want"
+fi
+
+# ---------------------------------------------------------------- 3. agent-sandbox
+say "applying agent-sandbox"
+kubectl apply --server-side --force-conflicts -f "$HERE/agent-sandbox-v1.0.13.yaml" >/dev/null
+kubectl wait --for=condition=Established --timeout=60s \
+	crd/sandboxes.agents.x-k8s.io crd/sandboxclaims.extensions.agents.x-k8s.io \
+	crd/sandboxtemplates.extensions.agents.x-k8s.io crd/sandboxwarmpools.extensions.agents.x-k8s.io >/dev/null
+kubectl -n agent-sandbox-system rollout status deploy/agent-sandbox-controller --timeout=300s >/dev/null
+
+# ---------------------------------------------------------------- 4. images
+image() { docker image inspect "$1" >/dev/null 2>&1; }
+if $build || ! image yard-system:dev; then
+	say "building yard-system:dev"
+	docker build -q -t yard-system:dev --target system -f "$ROOT/images/Dockerfile" "$ROOT" >/dev/null
+fi
+if $build || ! image yard-base:dev; then
+	say "building yard-base:dev"
+	docker build -q -t yard-base:dev -f "$ROOT/images/Dockerfile" "$ROOT" >/dev/null
+fi
+say "loading the images into the node"
+out=$("$KIND" load docker-image yard-system:dev yard-base:dev --name "$CLUSTER" 2>&1) || die "loading the images failed: $out"
+
+# ---------------------------------------------------------------- 5. Yard
+say "applying Yard's manifests"
+kubectl apply -f "$HERE/gvisor.yaml" -f "$HERE/base.yaml" -f "$HERE/system.yaml" -f "$HERE/warmpool.yaml" >/dev/null
+if $build; then
+	# Same tags, new images: the system's pods take them only when they start again.
+	kubectl -n "$NS" rollout restart deploy/yard-gw deploy/yard-controller deploy/yard-egress >/dev/null
+fi
+
+# ---------------------------------------------------------------- 6. ready
+say "waiting for the gateway, the idle controller and the egress proxy"
+kubectl -n "$NS" rollout status deploy/yard-gw deploy/yard-controller deploy/yard-egress --timeout=180s >/dev/null
+kubectl -n "$NS" wait --for=condition=Available --timeout=180s deploy/yard-gw deploy/yard-controller deploy/yard-egress >/dev/null
+# The gateway's NodePort, published by kind; it can take a few seconds to route after the pod is ready.
+for _ in $(seq 1 30); do
+	curl -fsS -m 2 http://127.0.0.1:7300/healthz >/dev/null 2>&1 && break
+	sleep 1
+done
+curl -fsS -m 5 http://127.0.0.1:7300/healthz >/dev/null || die "the gateway doesn't answer on 127.0.0.1:7300"
+
+say "waiting for the warm pool's spare"
+ready=0
+for _ in $(seq 1 120); do
+	ready=$(kubectl -n "$NS" get sandboxwarmpool rex-claude -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)
+	[[ "${ready:-0}" -ge 1 ]] && break
+	sleep 2
+done
+[[ "${ready:-0}" -ge 1 ]] || die "the warm pool has no ready spare after 4 minutes: kubectl -n $NS get sandboxwarmpools,sandboxes,pods"
+
+say "up. Next: scripts/yard up NAME [--gvisor]"

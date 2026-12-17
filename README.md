@@ -42,3 +42,18 @@ The images, for linux/arm64, from the repository root:
 docker build -t yard-system:dev --target system -f images/Dockerfile .
 docker build -t yard-base:dev -f images/Dockerfile .
 ```
+
+## A local cluster
+
+Docker, `kubectl`, and Go (once, to install kind into `.bin/`). From the repository root:
+
+```sh
+deploy/kind/up                     # kind cluster `yard`, gVisor, agent-sandbox, the images, Yard
+export KUBECONFIG=$PWD/.kube/config
+scripts/yard up sb1 --gvisor       # a sandbox, through the gateway on 127.0.0.1:7300
+scripts/yard rex sb1 ls
+```
+
+`deploy/kind/up` is safe to run again, and `--build` rebuilds the images. Everything stays in
+this repository (`.bin/`, `.kube/`, `.tmp/`) and in the `kind-yard` cluster. The rest of the
+commands, and what the proof of concept found, are in [docs/poc.md](docs/poc.md).

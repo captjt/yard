@@ -1,4 +1,4 @@
-# Throwaway local cluster for Yard.
+# Throwaway local cluster for Yard: deploy/kind/up creates it from this file.
 # Only the gateway's NodePort is published, and only on 127.0.0.1.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
@@ -10,3 +10,10 @@ nodes:
         hostPort: 7300
         listenAddress: "127.0.0.1"
         protocol: TCP
+# gVisor: containerd's runsc runtime, passing a pod's dev.gvisor.* annotations through (the mount
+# hints that let containers share Rex's socket). deploy/kind/up puts the binaries in the node.
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc]
+      runtime_type = "io.containerd.runsc.v1"
+      pod_annotations = ["dev.gvisor.*"]
