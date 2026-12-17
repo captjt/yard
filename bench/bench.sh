@@ -5,6 +5,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export KUBECONFIG="$ROOT/.kube/config"
 bundle=${1:?usage: bench.sh BUNDLE}
+# The benchmark's image: built if missing, and loaded into the node (kind skips it if it's there).
+docker image inspect yard-bench:dev >/dev/null 2>&1 || docker build -q -t yard-bench:dev "$ROOT/bench" >/dev/null
+out=$("$ROOT/.bin/kind" load docker-image yard-bench:dev --name yard 2>&1) || { echo "$out" >&2; exit 1; }
 docker exec yard-control-plane mkdir -p /var/local/yard-bench
 docker cp "$bundle" yard-control-plane:/var/local/yard-bench/repo.bundle >/dev/null
 docker exec yard-control-plane chmod -R a+rX /var/local/yard-bench
