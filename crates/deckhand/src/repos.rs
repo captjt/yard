@@ -101,10 +101,10 @@ impl Repos {
             if let Some(b) = r.strip_prefix("refs/heads/") {
                 let ahead = git(Some(&dir), &["rev-list", "--count", r, "--not", "--remotes=origin"]).await.unwrap_or_default();
                 branches.push(json!({ "branch": b, "commit": sha, "subject": subject, "ahead": ahead.parse::<u64>().unwrap_or(0) }));
-            } else if let Some(b) = r.strip_prefix("refs/remotes/origin/") {
-                if b != "HEAD" {
-                    origin.push(json!({ "branch": b, "commit": sha }));
-                }
+            } else if let Some(b) = r.strip_prefix("refs/remotes/origin/")
+                && b != "HEAD"
+            {
+                origin.push(json!({ "branch": b, "commit": sha }));
             }
         }
         let mut worktrees = Vec::new();

@@ -69,10 +69,10 @@ impl Deckhand {
 
     /// Drop a connection Rex closed, so the next call opens a new one.
     async fn check<T>(&self, r: anyhow::Result<T>) -> anyhow::Result<T> {
-        if let Err(e) = &r {
-            if let Some(rex::Error::ConnectionLost(_) | rex::Error::Closed) = e.downcast_ref::<rex::Error>() {
-                *self.client.lock().await = None;
-            }
+        if let Err(e) = &r
+            && let Some(rex::Error::ConnectionLost(_) | rex::Error::Closed) = e.downcast_ref::<rex::Error>()
+        {
+            *self.client.lock().await = None;
         }
         r
     }
@@ -136,11 +136,12 @@ fn classify(lines: &[String], state: Option<&str>) -> Input {
     let n = lines.len();
     for i in n.saturating_sub(8)..n {
         let l = lines[i].trim();
-        if let Some(rest) = l.strip_prefix('❯') {
-            if i > 0 && is_rule(lines[i - 1].trim()) {
-                let rest = rest.trim();
-                return if rest.is_empty() || rest.starts_with("Try \"") { Input::Ready } else { Input::Draft };
-            }
+        if let Some(rest) = l.strip_prefix('❯')
+            && i > 0
+            && is_rule(lines[i - 1].trim())
+        {
+            let rest = rest.trim();
+            return if rest.is_empty() || rest.starts_with("Try \"") { Input::Ready } else { Input::Draft };
         }
     }
     Input::Unknown
@@ -487,13 +488,13 @@ async fn task(State(d): State<Shared>, Json(t): Json<TaskReq>) -> ApiResult {
     // restart (seen in the POC), so the record, not the key, is what makes a retry safe.
     let record = d.tasks.join(format!("{}.json", t.id));
     let prev: Option<Value> = std::fs::read_to_string(&record).ok().and_then(|s| serde_json::from_str(&s).ok());
-    if let Some(v) = &prev {
-        if v["delivered"] == json!(true) {
-            // Already delivered: a retry must not type the prompt twice.
-            let mut v = v.clone();
-            v["existing"] = json!(true);
-            return Ok(Json(v));
-        }
+    if let Some(v) = &prev
+        && v["delivered"] == json!(true)
+    {
+        // Already delivered: a retry must not type the prompt twice.
+        let mut v = v.clone();
+        v["existing"] = json!(true);
+        return Ok(Json(v));
     }
     d.touch();
     let home = std::env::var("HOME").unwrap_or_else(|_| "/home/agent".into());
@@ -524,17 +525,16 @@ async fn task(State(d): State<Shared>, Json(t): Json<TaskReq>) -> ApiResult {
         // after a restart Rex brings its pane back as a shell; the prompt was never delivered,
         // so that session is replaced rather than typed into.
         let mut found = None;
-        if let Some(v) = &prev {
-            if let (Some(s), Some(b)) = (v["session_id"].as_str(), v["block_id"].as_str()) {
-                if d.attach(&c, s).await.is_ok() {
-                    let fg = foreground(&c, &BlockRef::new(s, b)).await;
-                    if fg.as_deref().is_some_and(is_agent_process) {
-                        found = Some((s.to_string(), b.to_string()));
-                    } else {
-                        log("replacing a task session whose agent isn't running", json!({ "id": t.id, "foreground": fg }));
-                        let _ = c.call_raw("session.destroy", json!({ "session_id": s })).await;
-                    }
-                }
+        if let Some(v) = &prev
+            && let (Some(s), Some(b)) = (v["session_id"].as_str(), v["block_id"].as_str())
+            && d.attach(&c, s).await.is_ok()
+        {
+            let fg = foreground(&c, &BlockRef::new(s, b)).await;
+            if fg.as_deref().is_some_and(is_agent_process) {
+                found = Some((s.to_string(), b.to_string()));
+            } else {
+                log("replacing a task session whose agent isn't running", json!({ "id": t.id, "foreground": fg }));
+                let _ = c.call_raw("session.destroy", json!({ "session_id": s })).await;
             }
         }
         let (session_id, block_id) = match found {
@@ -546,7 +546,6 @@ async fn task(State(d): State<Shared>, Json(t): Json<TaskReq>) -> ApiResult {
                         label: Some(format!("task {}", t.id)),
                         initial_windows: vec![api::session::create::InitialWindow { window_label: Some(agent.clone()), layout }],
                         idempotency_key: Some(format!("yard-task-{}", t.id)),
-                        ..Default::default()
                     })
                     .await?;
                 let block_id = created.initial_windows.first().and_then(|w| w.block_ids.first()).cloned().unwrap_or_default();
