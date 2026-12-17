@@ -3,6 +3,11 @@ name = "yard-types"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
-description = "Yard API v0: the types its server and clients share, and its OpenAPI"
+description = "Yard API v0: the types its server and clients share, their validation, and its OpenAPI"
 
 [dependencies]
+base64 = "0.23.1"
+jiff = { version = "1.1.1", features = ["serde"] }
+schemars = "1.2.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"

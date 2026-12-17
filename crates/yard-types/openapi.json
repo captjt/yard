@@ -1,0 +1,3062 @@
+{
+  "components": {
+    "schemas": {
+      "AgentName": {
+        "maxLength": 32,
+        "pattern": "^[a-z][-a-z0-9]{0,31}$",
+        "type": "string"
+      },
+      "BundleHead": {
+        "properties": {
+          "commit": {
+            "type": "string"
+          },
+          "name": {
+            "description": "`refs/heads/main`, or `HEAD`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "commit"
+        ],
+        "type": "object"
+      },
+      "Capabilities": {
+        "description": "What a sandbox of the template has, in Yard's own words.",
+        "properties": {
+          "agents": {
+            "default": [],
+            "description": "The agents a task may name.",
+            "items": {
+              "$ref": "#/components/schemas/AgentName"
+            },
+            "type": "array"
+          },
+          "arch": {
+            "description": "`arm64` or `amd64`.",
+            "type": "string"
+          },
+          "os": {
+            "description": "`linux`.",
+            "type": "string"
+          },
+          "tools": {
+            "default": [],
+            "description": "Tools installed, by name (`git`, `node`, `cargo`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "os",
+          "arch"
+        ],
+        "type": "object"
+      },
+      "Cursor": {
+        "maxLength": 256,
+        "type": "string"
+      },
+      "ErrorBody": {
+        "description": "Every error answer: `{error: {code, message}}`. A 409 or 412 about a sandbox or a task also\ncarries it as it is now, so a client needn't read it again.",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          },
+          "sandbox": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sandbox"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "task": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Task"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "ErrorCode": {
+        "description": "What went wrong, in a word a client can rely on. Each has one HTTP status.",
+        "oneOf": [
+          {
+            "const": "invalid_request",
+            "description": "400: the request is malformed, or a value breaks a rule. The message says which.",
+            "type": "string"
+          },
+          {
+            "const": "unknown_template",
+            "description": "400: no template by that name.",
+            "type": "string"
+          },
+          {
+            "const": "unauthenticated",
+            "description": "401: no token, or not one Yard knows.",
+            "type": "string"
+          },
+          {
+            "const": "forbidden",
+            "description": "403: the token lacks the scope the route needs.",
+            "type": "string"
+          },
+          {
+            "const": "template_not_allowed",
+            "description": "403: the tenant isn't allowed that template.",
+            "type": "string"
+          },
+          {
+            "const": "not_found",
+            "description": "404: no such sandbox, task, template or route (for this token's tenant).",
+            "type": "string"
+          },
+          {
+            "const": "spec_mismatch",
+            "description": "409: something by that name is there with a different spec. The answer carries it as it is.",
+            "type": "string"
+          },
+          {
+            "const": "wrong_phase",
+            "description": "409: the action can't be taken in the sandbox's (or task's) phase. The answer carries it.",
+            "type": "string"
+          },
+          {
+            "const": "tasks_disabled",
+            "description": "409: the sandbox's template has `tasks: false`.",
+            "type": "string"
+          },
+          {
+            "const": "unknown_repo",
+            "description": "409: the task names a repository that hasn't been put in its sandbox.",
+            "type": "string"
+          },
+          {
+            "const": "no_branch",
+            "description": "409: the task has no repository, so it has no branch to bundle.",
+            "type": "string"
+          },
+          {
+            "const": "cursor_expired",
+            "description": "410: the cursor is from before the oldest event kept, or from before a restart. List again.",
+            "type": "string"
+          },
+          {
+            "const": "revision_mismatch",
+            "description": "412: `If-Match` names a revision the sandbox has moved on from. The answer carries it.",
+            "type": "string"
+          },
+          {
+            "const": "too_large",
+            "description": "413: the body, or the sandbox's files together, are too big.",
+            "type": "string"
+          },
+          {
+            "const": "revision_required",
+            "description": "428: the change needs `If-Match` with the revision it was based on.",
+            "type": "string"
+          },
+          {
+            "const": "internal",
+            "description": "500: Yard's own fault.",
+            "type": "string"
+          },
+          {
+            "const": "unavailable",
+            "description": "503: Yard can't answer now. Try again.",
+            "type": "string"
+          },
+          {
+            "const": "wake_timeout",
+            "description": "504: the gateway held a connection for a sandbox that didn't become ready in time.",
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "A code this version of the types doesn't know.",
+            "type": "string"
+          }
+        ]
+      },
+      "ErrorDetail": {
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "message": {
+            "description": "For people: what went wrong, and what to do about it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "Event": {
+        "description": "An event: `object` says whether it's about a sandbox or a task.",
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/SandboxEvent",
+            "properties": {
+              "object": {
+                "const": "sandbox",
+                "type": "string"
+              }
+            },
+            "required": [
+              "object"
+            ],
+            "type": "object"
+          },
+          {
+            "$ref": "#/components/schemas/TaskEvent",
+            "properties": {
+              "object": {
+                "const": "task",
+                "type": "string"
+              }
+            },
+            "required": [
+              "object"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "EventPage": {
+        "description": "`GET /v1/events`: the events after the cursor given, oldest first, and the cursor to give\nnext. A poll that found nothing answers the cursor it was given.",
+        "properties": {
+          "cursor": {
+            "$ref": "#/components/schemas/Cursor"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "events",
+          "cursor"
+        ],
+        "type": "object"
+      },
+      "FileContent": {
+        "contentEncoding": "base64",
+        "description": "The file's bytes, as standard base64.",
+        "type": "string"
+      },
+      "FileKey": {
+        "maxLength": 63,
+        "pattern": "^[a-z0-9]([-a-z0-9_.]{0,61}[a-z0-9])?$",
+        "type": "string"
+      },
+      "FileSlot": {
+        "description": "One file a sandbox of the template takes.",
+        "properties": {
+          "containers": {
+            "default": [],
+            "description": "The containers that see it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "key": {
+            "$ref": "#/components/schemas/FileKey"
+          },
+          "required": {
+            "default": false,
+            "description": "Whether a sandbox must be given it when it's made.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      },
+      "FileStatus": {
+        "description": "One of a sandbox's files, as its status shows it: never its contents or its hash.",
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/FileKey"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision",
+            "description": "Moves when the file's contents change, and only then."
+          }
+        },
+        "required": [
+          "key",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "GitRef": {
+        "maxLength": 255,
+        "type": "string"
+      },
+      "IdleOverrides": {
+        "additionalProperties": false,
+        "description": "Idle overrides in a sandbox's spec. Each one left out comes from the template.",
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Limit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "release_after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Limit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "waiting_after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Limit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "Isolation": {
+        "enum": [
+          "gvisor",
+          "runc",
+          "microvm"
+        ],
+        "type": "string"
+      },
+      "LabelSelector": {
+        "description": "`key=value`: the label `key` must be there with the value `value`.",
+        "type": "string"
+      },
+      "LabelValue": {
+        "maxLength": 63,
+        "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$",
+        "type": "string"
+      },
+      "Limit": {
+        "description": "A duration (90s, 15m, 2h, 7d), or never.",
+        "pattern": "^([0-9]{1,9}[smhd]|never)$",
+        "type": "string"
+      },
+      "Phase": {
+        "description": "Where a sandbox is in its life.\n\n```text\n            ┌──────────── resume ────────────┐\n            ▼                                │\n queued ─▶ starting ─▶ ready ─── pause ─▶ paused ─── DELETE keep ─▶ released\n   │          │          │                   │                          │\n   └──────────┴──────────┴─── DELETE ────────┴──────────────────────────┴─▶ deleted\n              └─▶ failed (with a reason)\n```",
+        "oneOf": [
+          {
+            "const": "queued",
+            "description": "Waiting for admission: its template's `max` is reached. No pod, no volume.",
+            "type": "string"
+          },
+          {
+            "const": "starting",
+            "description": "A pod is being started on its volume.",
+            "type": "string"
+          },
+          {
+            "const": "ready",
+            "description": "Its pod is up, and Rex answers.",
+            "type": "string"
+          },
+          {
+            "const": "paused",
+            "description": "No pod; its volume is kept, and it keeps its place under `max`. A connection to its Rex\nthrough the gateway wakes it.",
+            "type": "string"
+          },
+          {
+            "const": "released",
+            "description": "No pod; its volume is kept, but it has given up its place. Deleted after its `ttl`.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "It couldn't start (see `reason`). Its volume is kept if it had one. Deleted after `ttl`.",
+            "type": "string"
+          },
+          {
+            "const": "deleted",
+            "description": "Gone, with its volume. Its record is kept as long as events are.",
+            "type": "string"
+          }
+        ]
+      },
+      "RepoName": {
+        "maxLength": 64,
+        "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$",
+        "type": "string"
+      },
+      "RepoReceipt": {
+        "description": "`PUT /v1/sandboxes/{name}/repos/{repo}`: a git bundle went in.",
+        "properties": {
+          "bundle_bytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "created": {
+            "description": "Whether this made the repository (`true`), or fetched into one already there.",
+            "type": "boolean"
+          },
+          "heads": {
+            "description": "The refs the bundle carried.",
+            "items": {
+              "$ref": "#/components/schemas/BundleHead"
+            },
+            "type": "array"
+          },
+          "repo": {
+            "$ref": "#/components/schemas/RepoName"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/SandboxName"
+          }
+        },
+        "required": [
+          "sandbox",
+          "repo",
+          "created",
+          "bundle_bytes",
+          "heads"
+        ],
+        "type": "object"
+      },
+      "Revision": {
+        "maxLength": 256,
+        "type": "string"
+      },
+      "Sandbox": {
+        "description": "A sandbox, as it is.",
+        "properties": {
+          "annotations": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "type": "object"
+          },
+          "created_at": {
+            "$ref": "#/components/schemas/Time"
+          },
+          "deletes_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "In `released` or `failed`: when it will be deleted."
+          },
+          "env": {
+            "additionalProperties": false,
+            "default": {},
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]{0,127}$": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "files": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/FileStatus"
+            },
+            "type": "array"
+          },
+          "generation": {
+            "description": "Raised each time a pod starts for it: 0 before the first.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "idle": {
+            "$ref": "#/components/schemas/TemplateIdle",
+            "description": "The idle rules that apply to it: its spec's over its template's."
+          },
+          "labels": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LabelValue"
+            },
+            "default": {},
+            "type": "object"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "$ref": "#/components/schemas/SandboxName"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/Phase"
+          },
+          "phase_at": {
+            "$ref": "#/components/schemas/Time",
+            "description": "When it entered its phase."
+          },
+          "position": {
+            "description": "In `queued`: its place in its template's queue, from 1.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ready_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it last became ready."
+          },
+          "reason": {
+            "description": "Why it's in this phase: `created`, `admitted`, `resumed`, `restarted`, `requested`, `idle`,\n`release_after`, `ttl`, `external`, `start_failed`. More may come.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "releases_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "In `paused`: when it will be released, unless something wakes it."
+          },
+          "repos": {
+            "default": [],
+            "description": "The repositories put in it through `PUT /v1/sandboxes/{name}/repos/{repo}`.",
+            "items": {
+              "$ref": "#/components/schemas/RepoName"
+            },
+            "type": "array"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision",
+            "description": "Moves when its annotations or a file change, and only then: a phase change never moves it."
+          },
+          "template": {
+            "$ref": "#/components/schemas/TemplateName"
+          },
+          "ttl": {
+            "$ref": "#/components/schemas/Limit"
+          },
+          "uid": {
+            "description": "New each time the name is made again after a delete.",
+            "type": "string"
+          },
+          "volume": {
+            "$ref": "#/components/schemas/VolumeState"
+          }
+        },
+        "required": [
+          "name",
+          "uid",
+          "template",
+          "revision",
+          "phase",
+          "generation",
+          "volume",
+          "idle",
+          "ttl",
+          "created_at",
+          "phase_at"
+        ],
+        "type": "object"
+      },
+      "SandboxEvent": {
+        "description": "One event about a sandbox.",
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Time"
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/Phase",
+            "description": "Its phase after the event."
+          },
+          "position": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/SandboxName"
+          },
+          "seq": {
+            "description": "Its place in the stream: rises by one with each event of the tenant's.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "$ref": "#/components/schemas/SandboxEventType"
+          },
+          "uid": {
+            "type": "string"
+          },
+          "volume": {
+            "$ref": "#/components/schemas/VolumeState"
+          }
+        },
+        "required": [
+          "seq",
+          "at",
+          "type",
+          "sandbox",
+          "uid",
+          "phase",
+          "generation",
+          "volume",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "SandboxEventType": {
+        "description": "What happened to a sandbox.",
+        "oneOf": [
+          {
+            "enum": [
+              "ready",
+              "paused",
+              "released",
+              "deleted",
+              "failed"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "queued",
+            "description": "Made, or resumed, and waiting for admission.",
+            "type": "string"
+          },
+          {
+            "const": "starting",
+            "description": "A pod is starting: made and admitted, a place came free, or a pod died and another starts.",
+            "type": "string"
+          },
+          {
+            "const": "resumed",
+            "description": "A resume, or a connection that woke it. `phase` says whether it's `starting` or `queued`.",
+            "type": "string"
+          },
+          {
+            "const": "updated",
+            "description": "Its annotations or a file changed: `revision` is the new one.",
+            "type": "string"
+          }
+        ]
+      },
+      "SandboxList": {
+        "description": "`GET /v1/sandboxes`: the sandboxes that aren't deleted, and the cursor to watch from, taken\nat the same moment, so nothing falls between the list and the watch.",
+        "properties": {
+          "cursor": {
+            "$ref": "#/components/schemas/Cursor"
+          },
+          "sandboxes": {
+            "items": {
+              "$ref": "#/components/schemas/Sandbox"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sandboxes",
+          "cursor"
+        ],
+        "type": "object"
+      },
+      "SandboxName": {
+        "maxLength": 63,
+        "pattern": "^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$",
+        "type": "string"
+      },
+      "SandboxPatch": {
+        "additionalProperties": false,
+        "description": "`PATCH /v1/sandboxes/{name}`: change annotations. A value sets one, `null` removes one, and\nthose left out stay as they are. Needs `If-Match: <revision>`.",
+        "properties": {
+          "annotations": {
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "default": {},
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "SandboxSpec": {
+        "additionalProperties": false,
+        "description": "`PUT /v1/sandboxes/{name}`: create a sandbox, or get the one there.\n\nThe spec a `PUT` compares is everything but `annotations`, with each file compared by its\ncontents. Left-out collections are empty; a left-out `ttl` or\nidle override is different from one given with the default's value.",
+        "properties": {
+          "annotations": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Changed later with `PATCH`. Not compared.",
+            "type": "object"
+          },
+          "env": {
+            "additionalProperties": false,
+            "description": "Not for secrets: those are files.",
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]{0,127}$": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "files": {
+            "additionalProperties": false,
+            "description": "Fill the template's file slots.",
+            "patternProperties": {
+              "^[a-z0-9]([-a-z0-9_.]{0,61}[a-z0-9])?$": {
+                "$ref": "#/components/schemas/FileContent"
+              }
+            },
+            "type": "object"
+          },
+          "idle": {
+            "$ref": "#/components/schemas/IdleOverrides"
+          },
+          "labels": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LabelValue"
+            },
+            "description": "Fixed once it's made.",
+            "type": "object"
+          },
+          "template": {
+            "$ref": "#/components/schemas/TemplateName"
+          },
+          "ttl": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Limit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long it's kept once released or failed (default 7d)."
+          }
+        },
+        "required": [
+          "template"
+        ],
+        "type": "object"
+      },
+      "Task": {
+        "description": "A task, as it is.",
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/AgentName"
+          },
+          "branch": {
+            "description": "`yard/<id>`, when it has a repository.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "$ref": "#/components/schemas/Time"
+          },
+          "delivered_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "$ref": "#/components/schemas/TaskId"
+          },
+          "labels": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LabelValue"
+            },
+            "default": {},
+            "type": "object"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pane": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "phase": {
+            "$ref": "#/components/schemas/TaskPhase"
+          },
+          "phase_at": {
+            "$ref": "#/components/schemas/Time"
+          },
+          "position": {
+            "description": "In `queued`: its sandbox's place in the queue.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why it's in this phase: `interrupted`, `sandbox_failed`, `sandbox_deleted`, `unknown_ref`,\n`agent_failed`, `requested`. More may come.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GitRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RepoName"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/SandboxName"
+          },
+          "sandbox_phase": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Phase"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its sandbox's phase now, while the sandbox exists."
+          },
+          "session": {
+            "description": "The Rex session and pane its agent runs in, once delivered.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uid": {
+            "description": "New each time the ID is used again after its record is gone.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "uid",
+          "sandbox",
+          "agent",
+          "prompt",
+          "phase",
+          "created_at",
+          "phase_at"
+        ],
+        "type": "object"
+      },
+      "TaskEvent": {
+        "description": "One event about a task: it moved to `phase`.",
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Time"
+          },
+          "position": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/SandboxName"
+          },
+          "seq": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "task": {
+            "$ref": "#/components/schemas/TaskId"
+          },
+          "type": {
+            "$ref": "#/components/schemas/TaskPhase",
+            "description": "The phase it moved to."
+          },
+          "uid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "seq",
+          "at",
+          "type",
+          "task",
+          "uid",
+          "sandbox"
+        ],
+        "type": "object"
+      },
+      "TaskId": {
+        "maxLength": 63,
+        "pattern": "^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$",
+        "type": "string"
+      },
+      "TaskList": {
+        "description": "`GET /v1/tasks`: the tasks, and the cursor to watch from.",
+        "properties": {
+          "cursor": {
+            "$ref": "#/components/schemas/Cursor"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/Task"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tasks",
+          "cursor"
+        ],
+        "type": "object"
+      },
+      "TaskPhase": {
+        "description": "Where a task is.",
+        "oneOf": [
+          {
+            "const": "queued",
+            "description": "Its sandbox is waiting for admission (`position` says where).",
+            "type": "string"
+          },
+          {
+            "const": "starting",
+            "description": "Its sandbox is starting or resuming.",
+            "type": "string"
+          },
+          {
+            "const": "delivered",
+            "description": "deckhand typed the prompt.",
+            "type": "string"
+          },
+          {
+            "const": "working",
+            "description": "The agent is working.",
+            "type": "string"
+          },
+          {
+            "const": "waiting",
+            "description": "The agent is waiting on a person. It stays `waiting` across a pause, and\n`sandbox_phase` shows it.",
+            "type": "string"
+          },
+          {
+            "const": "done",
+            "description": "The agent was seen working, then back at an empty prompt, all in one pod (one\n`generation` of its sandbox). Its commits come back as a bundle.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "It ended without finishing (see `reason`).",
+            "type": "string"
+          },
+          {
+            "const": "canceled",
+            "description": "A client canceled it: never delivered if it hadn't been, else its agent was interrupted.",
+            "type": "string"
+          }
+        ]
+      },
+      "TaskSpec": {
+        "additionalProperties": false,
+        "description": "`PUT /v1/tasks/{id}`: give an agent a prompt in a sandbox.\n\nThe spec a `PUT` compares is everything but `create`, which is used only to make the sandbox\nwhen there's none by that name, and never compared.",
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/AgentName",
+            "description": "One of the template's agents."
+          },
+          "create": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SandboxSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What to make the sandbox with, when there's none by that name (or only a deleted one)."
+          },
+          "labels": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LabelValue"
+            },
+            "type": "object"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GitRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The branch it starts from (needs `repo`); left out, the repository's default."
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RepoName"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A repository already put in the sandbox: the task works on a branch of its own,\n`yard/<id>`, in a worktree of its own."
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/SandboxName",
+            "description": "The sandbox it runs in."
+          }
+        },
+        "required": [
+          "sandbox",
+          "agent",
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "Template": {
+        "description": "A template: what its sandboxes can do, how many a tenant may have at once, and the file slots\na sandbox of it takes.",
+        "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/Capabilities"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "files": {
+            "default": [],
+            "description": "The files a sandbox of this template takes, each mounted read only at\n`/run/yard/files/<key>` in the containers the slot names.",
+            "items": {
+              "$ref": "#/components/schemas/FileSlot"
+            },
+            "type": "array"
+          },
+          "idle": {
+            "$ref": "#/components/schemas/TemplateIdle"
+          },
+          "isolation": {
+            "$ref": "#/components/schemas/Isolation"
+          },
+          "max": {
+            "description": "A tenant's sandboxes of this template at once: those `starting`, `ready` or `paused`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "name": {
+            "$ref": "#/components/schemas/TemplateName"
+          },
+          "tasks": {
+            "description": "Whether its sandboxes take tasks. With `false`, `PUT /v1/tasks` to one answers 409\n`tasks_disabled`.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "capabilities",
+          "isolation",
+          "max",
+          "idle",
+          "tasks"
+        ],
+        "type": "object"
+      },
+      "TemplateIdle": {
+        "description": "A template's idle rules. A sandbox's spec can override each.",
+        "properties": {
+          "after": {
+            "$ref": "#/components/schemas/Limit",
+            "description": "How long a ready sandbox may sit idle before it's paused."
+          },
+          "release_after": {
+            "$ref": "#/components/schemas/Limit",
+            "description": "How long a paused sandbox keeps its place before it's released."
+          },
+          "waiting_after": {
+            "$ref": "#/components/schemas/Limit",
+            "description": "The same, while an agent in it is waiting on a person."
+          }
+        },
+        "required": [
+          "after",
+          "waiting_after",
+          "release_after"
+        ],
+        "type": "object"
+      },
+      "TemplateList": {
+        "description": "`GET /v1/templates`: the templates this token may use.",
+        "properties": {
+          "templates": {
+            "items": {
+              "$ref": "#/components/schemas/Template"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "templates"
+        ],
+        "type": "object"
+      },
+      "TemplateName": {
+        "maxLength": 63,
+        "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+        "type": "string"
+      },
+      "Time": {
+        "format": "date-time",
+        "type": "string"
+      },
+      "VolumeChoice": {
+        "description": "`DELETE /v1/sandboxes/{name}?volume=`: what happens to its volume. There's no default.",
+        "oneOf": [
+          {
+            "const": "keep",
+            "description": "Release it: no pod, the volume kept, its place under `max` given up.",
+            "type": "string"
+          },
+          {
+            "const": "delete",
+            "description": "Delete it, volume and all.",
+            "type": "string"
+          }
+        ]
+      },
+      "VolumeState": {
+        "description": "What has become of a sandbox's home volume.",
+        "oneOf": [
+          {
+            "const": "none",
+            "description": "It hasn't had one yet (it's never started), or never will.",
+            "type": "string"
+          },
+          {
+            "const": "kept",
+            "description": "It has one, in use or kept.",
+            "type": "string"
+          },
+          {
+            "const": "deleted",
+            "description": "It had one, and it's been deleted.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "description": "Rex servers as Kubernetes sandboxes. Every route takes `Authorization: Bearer <token>`; a token belongs to one tenant and holds scopes (`read`, `manage`, `attach`). Errors answer `{error: {code, message}}`. Durations are written 90s, 15m, 2h, 7d.",
+    "title": "Yard API",
+    "version": "v0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/s/{name}/api/{path}": {
+      "get": {
+        "description": "Passed to the sandbox's Rex. A connection to a paused sandbox wakes it and is held until it's ready.",
+        "operationId": "gatewayRex",
+        "parameters": [
+          {
+            "description": "The sandbox's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SandboxName"
+            }
+          },
+          {
+            "description": "The rest of the path, passed on.",
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "*/*": {}
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {}
+            },
+            "description": "Whatever the sandbox answers."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`not_found`: no such sandbox, or it's deleted."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`wrong_phase`: it's queued, released or failed (for deckhand: anything but ready). The answer carries it."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`wake_timeout`: it didn't become ready in time."
+          }
+        },
+        "summary": "A sandbox's Rex",
+        "x-yard-any-method": true,
+        "x-yard-scope": "attach"
+      }
+    },
+    "/s/{name}/deckhand/{path}": {
+      "get": {
+        "description": "Passed to the sandbox's deckhand (screens, `say`). It never wakes or waits for a sandbox: 409 unless it's ready.",
+        "operationId": "gatewayDeckhand",
+        "parameters": [
+          {
+            "description": "The sandbox's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SandboxName"
+            }
+          },
+          {
+            "description": "The rest of the path, passed on.",
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "*/*": {}
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "*/*": {}
+            },
+            "description": "Whatever the sandbox answers."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`not_found`: no such sandbox, or it's deleted."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`wrong_phase`: it's queued, released or failed (for deckhand: anything but ready). The answer carries it."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`wake_timeout`: it didn't become ready in time."
+          }
+        },
+        "summary": "A sandbox's deckhand",
+        "x-yard-any-method": true,
+        "x-yard-scope": "attach"
+      }
+    },
+    "/v1/events": {
+      "get": {
+        "description": "Oldest first. With no cursor, it starts from now. It waits up to `wait` seconds (at most 30) for an event; one that finds none answers the cursor it was given. Events are kept at least 10 minutes; a cursor older than that, or from before Yard restarted, answers 410: list again.",
+        "operationId": "pollEvents",
+        "parameters": [
+          {
+            "description": "From a list, or the last poll.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Cursor"
+            }
+          },
+          {
+            "description": "Seconds to wait for an event, at most 30.",
+            "in": "query",
+            "name": "wait",
+            "required": false,
+            "schema": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "`key=value`: only those with that label. Give it more than once, and all must match.",
+            "explode": true,
+            "in": "query",
+            "name": "label",
+            "required": false,
+            "schema": {
+              "items": {
+                "$ref": "#/components/schemas/LabelSelector"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventPage"
+                }
+              }
+            },
+            "description": "The events, and the cursor to give next."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`invalid_request`: a cursor that isn't one of Yard's."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`cursor_expired`: list again."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          }
+        },
+        "summary": "Events after a cursor, waiting for some",
+        "x-yard-scope": "read"
+      }
+    },
+    "/v1/sandboxes": {
+      "get": {
+        "description": "Deleted sandboxes are left out. The cursor is taken with the list: watching from it misses nothing.",
+        "operationId": "listSandboxes",
+        "parameters": [
+          {
+            "description": "`key=value`: only those with that label. Give it more than once, and all must match.",
+            "explode": true,
+            "in": "query",
+            "name": "label",
+            "required": false,
+            "schema": {
+              "items": {
+                "$ref": "#/components/schemas/LabelSelector"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxList"
+                }
+              }
+            },
+            "description": "The sandboxes."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`invalid_request`: a value breaks a rule; the message says which."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          }
+        },
+        "summary": "The sandboxes, and a cursor to watch from",
+        "x-yard-scope": "read"
+      }
+    },
+    "/v1/sandboxes/{name}": {
+      "delete": {
+        "description": "`volume` must be given. `keep` releases it: no pod, the volume kept, its place given up. `delete` deletes it.",
+        "operationId": "deleteSandbox",
+        "parameters": [
+          {
+            "description": "The sandbox's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SandboxName"
+            }
+          },
+          {
+            "description": "`keep` or `delete`.",
+            "in": "query",
+            "name": "volume",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/VolumeChoice"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            },
+            "description": "The sandbox as it is."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`invalid_request`: no `volume`, or not `keep` or `delete`."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`not_found`: no such sandbox in this tenant (or none this token can see)."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          }
+        },
+        "summary": "Release a sandbox (keep its volume) or delete it",
+        "x-yard-scope": "manage"
+      },
+      "get": {
+        "description": "A deleted one is answered while its record is kept.",
+        "operationId": "getSandbox",
+        "parameters": [
+          {
+            "description": "The sandbox's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SandboxName"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            },
+            "description": "The sandbox as it is."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`not_found`: no such sandbox in this tenant (or none this token can see)."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          }
+        },
+        "summary": "One sandbox",
+        "x-yard-scope": "read"
+      },
+      "patch": {
+        "description": "Needs `If-Match` with the revision the change is based on. Only annotation and file changes move the revision; a phase change never does.",
+        "operationId": "patchSandbox",
+        "parameters": [
+          {
+            "description": "The sandbox's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SandboxName"
+            }
+          },
+          {
+            "description": "The revision read.",
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Revision"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            },
+            "description": "The sandbox as it is."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`invalid_request`: a value breaks a rule; the message says which."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`not_found`: no such sandbox in this tenant (or none this token can see)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`wrong_phase`: it's deleted."
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`revision_mismatch`: it has moved on. The answer carries it."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`too_large`."
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`revision_required`: no `If-Match`."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          }
+        },
+        "summary": "Change a sandbox's annotations",
+        "x-yard-scope": "manage"
+      },
+      "put": {
+        "description": "201 when it made one; 200 when one is there with the same spec; 409 `spec_mismatch` when its spec differs. Each answers the sandbox as it is. The spec is everything but annotations, with each file compared by its contents. It never resumes or changes one that exists. A deleted one's name makes a new one, with a new `uid` and an empty volume.",
+        "operationId": "putSandbox",
+        "parameters": [
+          {
+            "description": "The sandbox's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SandboxName"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SandboxSpec"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            },
+            "description": "One was there with the same spec."
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            },
+            "description": "It made one."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`invalid_request`, or `unknown_template`."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`template_not_allowed`: the tenant isn't allowed that template. Or `forbidden`: the token lacks the route's scope."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`spec_mismatch`: one is there with a different spec. The answer carries it."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`too_large`: its files together are over 512 KiB."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          }
+        },
+        "summary": "Make a sandbox, or get the one there",
+        "x-yard-scope": "manage"
+      }
+    },
+    "/v1/sandboxes/{name}/files/{key}": {
+      "put": {
+        "description": "A running pod sees it within about a minute. `If-Match` is optional: given, it must name the current revision. The revision moves only if the contents change.",
+        "operationId": "putSandboxFile",
+        "parameters": [
+          {
+            "description": "The sandbox's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SandboxName"
+            }
+          },
+          {
+            "description": "The file's slot.",
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/FileKey"
+            }
+          },
+          {
+            "description": "The revision read.",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Revision"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "contentMediaType": "application/octet-stream",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            },
+            "description": "The sandbox as it is."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`invalid_request`: not one of its template's slots."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`not_found`: no such sandbox in this tenant (or none this token can see)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`wrong_phase`: it's deleted."
+          },
+          "412": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`revision_mismatch`."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`too_large`: its files together would be over 512 KiB."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          }
+        },
+        "summary": "Replace one of a sandbox's files",
+        "x-yard-scope": "manage"
+      }
+    },
+    "/v1/sandboxes/{name}/pause": {
+      "post": {
+        "description": "Its pod goes; its volume and its place stay. Idempotent.",
+        "operationId": "pauseSandbox",
+        "parameters": [
+          {
+            "description": "The sandbox's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SandboxName"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            },
+            "description": "The sandbox as it is."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`not_found`: no such sandbox in this tenant (or none this token can see)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`wrong_phase`: not in this phase. The answer carries the sandbox."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          }
+        },
+        "summary": "Pause a sandbox",
+        "x-yard-scope": "manage"
+      }
+    },
+    "/v1/sandboxes/{name}/repos/{repo}": {
+      "put": {
+        "description": "Clones it at `~/work/<repo>`, or fetches into the one there. Wakes a paused sandbox and waits for one that's starting.",
+        "operationId": "putSandboxRepo",
+        "parameters": [
+          {
+            "description": "The sandbox's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SandboxName"
+            }
+          },
+          {
+            "description": "The repository's name in the sandbox.",
+            "in": "path",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RepoName"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/x-git-bundle": {
+              "schema": {
+                "contentMediaType": "application/x-git-bundle",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepoReceipt"
+                }
+              }
+            },
+            "description": "It went in."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`invalid_request`: not a git bundle."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`not_found`: no such sandbox in this tenant (or none this token can see)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`wrong_phase`: it's queued, released, failed or deleted."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`wake_timeout`: it didn't become ready in time."
+          }
+        },
+        "summary": "Put a repository in a sandbox, as a git bundle",
+        "x-yard-scope": "manage"
+      }
+    },
+    "/v1/sandboxes/{name}/resume": {
+      "post": {
+        "description": "From `paused`, it's `starting` at once. From `released` or `failed`, it goes through admission and can be `queued`. Idempotent.",
+        "operationId": "resumeSandbox",
+        "parameters": [
+          {
+            "description": "The sandbox's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SandboxName"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sandbox"
+                }
+              }
+            },
+            "description": "The sandbox as it is."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`not_found`: no such sandbox in this tenant (or none this token can see)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`wrong_phase`: not in this phase. The answer carries the sandbox."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          }
+        },
+        "summary": "Bring back a paused, released or failed sandbox",
+        "x-yard-scope": "manage"
+      }
+    },
+    "/v1/tasks": {
+      "get": {
+        "operationId": "listTasks",
+        "parameters": [
+          {
+            "description": "`key=value`: only those with that label. Give it more than once, and all must match.",
+            "explode": true,
+            "in": "query",
+            "name": "label",
+            "required": false,
+            "schema": {
+              "items": {
+                "$ref": "#/components/schemas/LabelSelector"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "Only this sandbox's.",
+            "in": "query",
+            "name": "sandbox",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SandboxName"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskList"
+                }
+              }
+            },
+            "description": "The tasks."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`invalid_request`: a value breaks a rule; the message says which."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          }
+        },
+        "summary": "The tasks, and a cursor to watch from",
+        "x-yard-scope": "read"
+      }
+    },
+    "/v1/tasks/{id}": {
+      "delete": {
+        "description": "Never delivered if it hadn't been; else its agent is interrupted. A finished task stays as it is.",
+        "operationId": "cancelTask",
+        "parameters": [
+          {
+            "description": "The task's ID.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TaskId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            },
+            "description": "The task as it is."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`not_found`."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          }
+        },
+        "summary": "Cancel a task",
+        "x-yard-scope": "manage"
+      },
+      "get": {
+        "operationId": "getTask",
+        "parameters": [
+          {
+            "description": "The task's ID.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TaskId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            },
+            "description": "The task."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`not_found`."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          }
+        },
+        "summary": "One task",
+        "x-yard-scope": "read"
+      },
+      "put": {
+        "description": "201, 200 or 409 `spec_mismatch`, as for sandboxes; the spec is everything but `create`. The sandbox is made from `create` when there's none by that name (or only a deleted one); resumed if it's paused, released or failed; and the prompt is delivered once it's ready. A finished task stays as it is: a `PUT` with its ID answers it, and a client that wants another go uses a new ID.",
+        "operationId": "putTask",
+        "parameters": [
+          {
+            "description": "The task's ID.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TaskId"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskSpec"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            },
+            "description": "One was there with the same spec."
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Task"
+                }
+              }
+            },
+            "description": "It made one."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`invalid_request`, or `unknown_template`."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`template_not_allowed`, for `create`. Or `forbidden`: the token lacks the route's scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`not_found`: no sandbox by that name (or only a deleted one), and no `create`."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`spec_mismatch` (carries the task), `tasks_disabled`, `unknown_repo`, or for `create`, as for `PUT /v1/sandboxes`."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`too_large`."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          }
+        },
+        "summary": "Give an agent a prompt in a sandbox, or get the task there",
+        "x-yard-scope": "manage"
+      }
+    },
+    "/v1/tasks/{id}/bundle": {
+      "get": {
+        "description": "Its branch's commits that weren't in what came in. Wakes a paused sandbox and waits for one that's starting.",
+        "operationId": "getTaskBundle",
+        "parameters": [
+          {
+            "description": "The task's ID.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TaskId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/x-git-bundle": {
+                "schema": {
+                  "contentMediaType": "application/x-git-bundle",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The bundle."
+          },
+          "204": {
+            "description": "Its branch has nothing new."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`not_found`."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`wrong_phase` (not delivered yet, or its sandbox is queued, released, failed or deleted), or `no_branch` (it has no repository)."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          },
+          "504": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`wake_timeout`."
+          }
+        },
+        "summary": "A task's commits, as a git bundle",
+        "x-yard-scope": "manage"
+      }
+    },
+    "/v1/templates": {
+      "get": {
+        "description": "Templates are cluster configuration: the API only reads them.",
+        "operationId": "listTemplates",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateList"
+                }
+              }
+            },
+            "description": "The templates."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          }
+        },
+        "summary": "The templates the tenant is allowed",
+        "x-yard-scope": "read"
+      }
+    },
+    "/v1/templates/{template}": {
+      "get": {
+        "operationId": "getTemplate",
+        "parameters": [
+          {
+            "description": "The template's name.",
+            "in": "path",
+            "name": "template",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/TemplateName"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Template"
+                }
+              }
+            },
+            "description": "The template."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`not_found`: no such template, or not one the tenant is allowed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          }
+        },
+        "summary": "One template",
+        "x-yard-scope": "read"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearer": []
+    }
+  ]
+}

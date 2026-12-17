@@ -1,1 +1,30 @@
-//! The types of Yard's public API, shared by its server, the `yard` CLI and other clients.
+//! The types of Yard's public API (v0), shared by its server, the `yard` CLI and other clients:
+//! every request, answer, phase, event and error, the checks a client and a server both make on
+//! them, and the route table the OpenAPI document (`openapi.json`) is generated from.
+//!
+//! Values of the name and duration types are valid by construction: they check their rules when
+//! they're parsed, deserialized or made. Rules that span fields (limits on labels, annotations,
+//! environment and files) are `validate` functions, and the rules a template sets are
+//! `validate_for`.
+
+pub mod api;
+mod error;
+mod event;
+mod fields;
+mod names;
+mod sandbox;
+mod task;
+mod template;
+pub mod time;
+
+pub use error::{ErrorBody, ErrorCode, ErrorDetail, ValidationError};
+pub use event::{Event, EventPage, MAX_WAIT_SECS, MIN_EVENT_RETENTION_SECS, SandboxEvent, SandboxEventType, Scope, TaskEvent, parse_if_match, parse_wait};
+pub use fields::{
+    Annotations, Env, FileContent, Files, LabelSelector, Labels, MAX_ANNOTATION_BYTES, MAX_ANNOTATIONS_TOTAL_BYTES, MAX_ENV, MAX_ENV_TOTAL_BYTES, MAX_ENV_VALUE_BYTES,
+    MAX_FILES_TOTAL_BYTES, MAX_LABELS, MAX_PROMPT_BYTES, files_total_bytes, is_reserved_env, validate_annotations, validate_env, validate_files_size, validate_labels,
+};
+pub use names::{AgentName, AnnotationKey, Cursor, EnvName, FileKey, GitRef, LabelKey, LabelValue, QualifiedName, RepoName, Revision, SandboxName, TaskId, TemplateName};
+pub use sandbox::{BundleHead, DEFAULT_TTL, FileStatus, IdleOverrides, Phase, RepoReceipt, Sandbox, SandboxList, SandboxPatch, SandboxSpec, VolumeChoice, VolumeState, reasons};
+pub use task::{Task, TaskList, TaskPhase, TaskSpec, task_reasons};
+pub use template::{Capabilities, FileSlot, Isolation, Template, TemplateIdle, TemplateList};
+pub use time::{Duration, Limit, Time};

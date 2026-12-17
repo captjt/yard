@@ -1,0 +1,221 @@
+//! Tasks: Yard's own scheduling. One agent, one prompt, in a sandbox.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{AgentName, Cursor, GitRef, Labels, Phase, RepoName, SandboxName, SandboxSpec, TaskId, Template, Time, ValidationError, fields};
+
+/// Where a task is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskPhase {
+    /// Its sandbox is waiting for admission (`position` says where).
+    Queued,
+    /// Its sandbox is starting or resuming.
+    Starting,
+    /// deckhand typed the prompt.
+    Delivered,
+    /// The agent is working.
+    Working,
+    /// The agent is waiting on a person. It stays `waiting` across a pause, and
+    /// `sandbox_phase` shows it.
+    Waiting,
+    /// The agent was seen working, then back at an empty prompt, all in one pod (one
+    /// `generation` of its sandbox). Its commits come back as a bundle.
+    Done,
+    /// It ended without finishing (see `reason`).
+    Failed,
+    /// A client canceled it: never delivered if it hadn't been, else its agent was interrupted.
+    Canceled,
+}
+
+impl TaskPhase {
+    pub const ALL: [TaskPhase; 8] =
+        [TaskPhase::Queued, TaskPhase::Starting, TaskPhase::Delivered, TaskPhase::Working, TaskPhase::Waiting, TaskPhase::Done, TaskPhase::Failed, TaskPhase::Canceled];
+
+    /// Whether it has ended: nothing moves it after.
+    pub fn is_finished(self) -> bool {
+        matches!(self, TaskPhase::Done | TaskPhase::Failed | TaskPhase::Canceled)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskPhase::Queued => "queued",
+            TaskPhase::Starting => "starting",
+            TaskPhase::Delivered => "delivered",
+            TaskPhase::Working => "working",
+            TaskPhase::Waiting => "waiting",
+            TaskPhase::Done => "done",
+            TaskPhase::Failed => "failed",
+            TaskPhase::Canceled => "canceled",
+        }
+    }
+}
+
+impl std::fmt::Display for TaskPhase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Why a task ended as it did: the `reason` field's known values. More may come.
+pub mod task_reasons {
+    /// `failed`: its sandbox was deleted under it.
+    pub const SANDBOX_DELETED: &str = "sandbox_deleted";
+    /// `failed`: its sandbox couldn't start.
+    pub const SANDBOX_FAILED: &str = "sandbox_failed";
+    /// `failed`: its sandbox's pod went (a pause, a pod that died) while it was `delivered` or
+    /// `working`; or it was `waiting`, and after the resume what it waited on was gone.
+    pub const INTERRUPTED: &str = "interrupted";
+    /// `failed`: its `ref` isn't a branch of its repository.
+    pub const UNKNOWN_REF: &str = "unknown_ref";
+    /// `failed`: the agent stopped with an error.
+    pub const AGENT_FAILED: &str = "agent_failed";
+    /// `canceled`: a client canceled it.
+    pub const REQUESTED: &str = "requested";
+}
+
+/// `PUT /v1/tasks/{id}`: give an agent a prompt in a sandbox.
+///
+/// The spec a `PUT` compares is everything but `create`, which is used only to make the sandbox
+/// when there's none by that name, and never compared.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TaskSpec {
+    /// The sandbox it runs in.
+    pub sandbox: SandboxName,
+    /// What to make the sandbox with, when there's none by that name (or only a deleted one).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create: Option<SandboxSpec>,
+    /// One of the template's agents.
+    pub agent: AgentName,
+    pub prompt: String,
+    /// A repository already put in the sandbox: the task works on a branch of its own,
+    /// `yard/<id>`, in a worktree of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<RepoName>,
+    /// The branch it starts from (needs `repo`); left out, the repository's default.
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<GitRef>,
+    #[serde(default, skip_serializing_if = "Labels::is_empty")]
+    pub labels: Labels,
+}
+
+impl TaskSpec {
+    /// The checks that need no template.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.prompt.trim().is_empty() {
+            return Err(ValidationError::new("prompt", "is empty"));
+        }
+        if self.prompt.len() > fields::MAX_PROMPT_BYTES {
+            return Err(ValidationError::too_large("prompt", format!("is {} bytes; the most is {}", self.prompt.len(), fields::MAX_PROMPT_BYTES)));
+        }
+        if self.prompt.contains('\0') {
+            return Err(ValidationError::new("prompt", "holds a NUL byte"));
+        }
+        if self.git_ref.is_some() && self.repo.is_none() {
+            return Err(ValidationError::new("ref", "needs repo"));
+        }
+        fields::validate_labels(&self.labels)?;
+        if let Some(c) = &self.create {
+            c.validate().map_err(|e| e.within("create"))?;
+        }
+        Ok(())
+    }
+
+    /// The checks against its sandbox's template: the agent is one of its agents.
+    pub fn validate_for(&self, template: &Template) -> Result<(), ValidationError> {
+        if !template.capabilities.agents.contains(&self.agent) {
+            return Err(ValidationError::new("agent", format!("{} isn't one of template {}'s agents", self.agent, template.name)));
+        }
+        Ok(())
+    }
+
+    /// Whether `other` asks for the same task: everything but `create` is equal.
+    pub fn same_spec(&self, other: &TaskSpec) -> bool {
+        self.sandbox == other.sandbox
+            && self.agent == other.agent
+            && self.prompt == other.prompt
+            && self.repo == other.repo
+            && self.git_ref == other.git_ref
+            && self.labels == other.labels
+    }
+
+    /// The branch it works on, when it has a repository.
+    pub fn branch(id: &TaskId) -> String {
+        format!("yard/{id}")
+    }
+}
+
+/// A task, as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Task {
+    pub id: TaskId,
+    /// New each time the ID is used again after its record is gone.
+    pub uid: String,
+    pub sandbox: SandboxName,
+    pub agent: AgentName,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<RepoName>,
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<GitRef>,
+    #[serde(default)]
+    pub labels: Labels,
+    pub phase: TaskPhase,
+    /// In `queued`: its sandbox's place in the queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
+    /// Why it's in this phase: `interrupted`, `sandbox_failed`, `sandbox_deleted`, `unknown_ref`,
+    /// `agent_failed`, `requested`. More may come.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Its sandbox's phase now, while the sandbox exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_phase: Option<Phase>,
+    /// The Rex session and pane its agent runs in, once delivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<String>,
+    /// `yard/<id>`, when it has a repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub created_at: Time,
+    pub phase_at: Time,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_at: Option<Time>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<Time>,
+}
+
+/// `GET /v1/tasks`: the tasks, and the cursor to watch from.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TaskList {
+    pub tasks: Vec<Task>,
+    pub cursor: Cursor,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn specs() {
+        let a: TaskSpec = serde_json::from_value(serde_json::json!({"sandbox": "sb1", "agent": "claude", "prompt": "hi", "repo": "r", "ref": "main"})).unwrap();
+        assert!(a.validate().is_ok());
+        let mut b = a.clone();
+        b.create = Some(SandboxSpec::new("t".parse().unwrap()));
+        assert!(a.same_spec(&b), "create isn't compared");
+        b.prompt = "other".into();
+        assert!(!a.same_spec(&b));
+        let no_repo: TaskSpec = serde_json::from_value(serde_json::json!({"sandbox": "sb1", "agent": "claude", "prompt": "hi", "ref": "main"})).unwrap();
+        assert!(no_repo.validate().is_err());
+        let empty: TaskSpec = serde_json::from_value(serde_json::json!({"sandbox": "sb1", "agent": "claude", "prompt": "  "})).unwrap();
+        assert!(empty.validate().is_err());
+        assert_eq!(TaskSpec::branch(&"t1".parse().unwrap()), "yard/t1");
+        assert!(serde_json::to_value(&a).unwrap().get("ref").is_some());
+    }
+}
