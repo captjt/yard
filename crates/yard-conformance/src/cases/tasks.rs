@@ -34,11 +34,13 @@ pub(crate) fn cases() -> Vec<Case> {
         c("tasks.sandbox-failed", "a task whose sandbox can't start fails", sandbox_failed),
         c("tasks.failed-not-retried", "a failed task isn't retried under its id: a PUT with it answers the failed task", failed_not_retried),
         c("tasks.repos", "PUT …/repos/{repo} takes a git bundle: created, then fetched into; 400 for what isn't one", repos),
-        c("tasks.repos-phases", "the repos route wakes a paused sandbox, and is 409 for one that's queued, released or failed", repos_phases),
+        c("tasks.repos-phases", "the repos route wakes a paused sandbox, waits for a starting one, and is 409 for one that's released, failed or deleted", repos_phases),
+        c("tasks.repos-queued", "the repos route is 409 for a queued sandbox", repos_queued).alone(),
         c("tasks.unknown-ref", "a ref that isn't a branch of the repository fails the task", unknown_ref),
         c("tasks.bundle-no-branch", "a task with no repository has no branch: 409 no_branch", bundle_no_branch),
         c("tasks.bundle-undelivered", "no bundle from a task that was never delivered: 409", bundle_undelivered).alone(),
         c("tasks.bundle-nothing-new", "a bundle with nothing new is 204", bundle_nothing_new),
+        c("tasks.bundle-phases", "the bundle route is 409 when the task's sandbox is released or deleted", bundle_phases),
         a("tasks.agent-done", "done once the agent was seen working, then back at an empty prompt", agent_done),
         a("tasks.agent-waiting", "waiting while the agent waits on a person, then done", agent_waiting),
         a("tasks.agent-error", "an agent that stops with an error fails the task", agent_error),
@@ -223,6 +225,9 @@ async fn repos_phases(cx: Ctx) -> R {
     let p = cx.in_phase(At::Paused).await?;
     cx.put_repo(p.name(), "repo").await?.expect(200)?;
     ensure_eq!(cx.get(p.name()).await?.phase, Phase::Ready, "it woke the paused sandbox");
+    let s = cx.create(&cx.fx().basic.clone()).await?;
+    ensure_eq!(s.sandbox.phase, Phase::Starting, "a new sandbox");
+    cx.put_repo(s.name(), "repo").await?.expect(200)?;
     for at in [At::Released, At::Failed, At::Deleted] {
         let m = cx.in_phase(at).await?;
         super::wrong_phase(&cx.put_repo(m.name(), "repo").await?, at.phase())?;
@@ -247,6 +252,21 @@ async fn bundle_no_branch(cx: Ctx) -> R {
     let (_, id) = cx.delivered_task().await?;
     let e = cx.api().get(&format!("/v1/tasks/{id}/bundle")).await?.expect_error(409, ErrorCode::NoBranch)?;
     ensure!(e.task.is_some(), "a task's 409 carries the task");
+    Ok(())
+}
+
+async fn repos_queued(cx: Ctx) -> R {
+    let m = cx.in_phase(At::Queued).await?;
+    super::wrong_phase(&cx.put_repo(m.name(), "repo").await?, Phase::Queued)
+}
+
+async fn bundle_phases(cx: Ctx) -> R {
+    for (volume, phase) in [("keep", Phase::Released), ("delete", Phase::Deleted)] {
+        let (name, id) = repo_task(&cx).await?;
+        cx.delete(&name, volume).await?.expect(200)?;
+        let e = cx.api().get(&format!("/v1/tasks/{id}/bundle")).await?.expect_error(409, ErrorCode::WrongPhase)?;
+        ensure_eq!(e.sandbox.map(|s| s.phase), Some(phase), "the 409 carries the sandbox");
+    }
     Ok(())
 }
 
