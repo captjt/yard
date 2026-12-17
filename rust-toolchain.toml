@@ -1,0 +1,6 @@
+# The Rust toolchain CI builds with (rustup reads this file). Raise it on purpose, when a new
+# release's lints are dealt with, not when a runner picks up a new stable.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
