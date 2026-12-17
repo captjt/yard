@@ -132,8 +132,8 @@ pub fn validate_labels(labels: &Labels) -> Result<(), ValidationError> {
     Ok(())
 }
 
-/// Annotations a client sets: each value at most 4 KiB, all of them at most 64 KiB, and none of
-/// Yard's own keys.
+/// Annotations a client sets: each value at most 4 KiB, all of them at most 64 KiB (413 past
+/// either), and none of Yard's own keys.
 pub fn validate_annotations(annotations: &Annotations) -> Result<(), ValidationError> {
     let mut total = 0;
     for (k, v) in annotations {
@@ -141,12 +141,12 @@ pub fn validate_annotations(annotations: &Annotations) -> Result<(), ValidationE
             return Err(ValidationError::new("annotations", format!("{k} is under yard.dev/, which is Yard's own")));
         }
         if v.len() > MAX_ANNOTATION_BYTES {
-            return Err(ValidationError::new("annotations", format!("{k} is {} bytes; the most is {MAX_ANNOTATION_BYTES}", v.len())));
+            return Err(ValidationError::too_large("annotations", format!("{k} is {} bytes; the most is {MAX_ANNOTATION_BYTES}", v.len())));
         }
         total += k.as_str().len() + v.len();
     }
     if total > MAX_ANNOTATIONS_TOTAL_BYTES {
-        return Err(ValidationError::new("annotations", format!("{total} bytes in all; the most is {MAX_ANNOTATIONS_TOTAL_BYTES}")));
+        return Err(ValidationError::too_large("annotations", format!("{total} bytes in all; the most is {MAX_ANNOTATIONS_TOTAL_BYTES}")));
     }
     Ok(())
 }
@@ -158,8 +158,8 @@ pub fn is_reserved_env(name: &EnvName) -> bool {
     upper.starts_with("YARD_") || matches!(upper.as_str(), "HTTP_PROXY" | "HTTPS_PROXY" | "NO_PROXY" | "ALL_PROXY")
 }
 
-/// A sandbox's environment: at most [`MAX_ENV`] variables, values at most 4 KiB, 32 KiB in all,
-/// and none of Yard's own.
+/// A sandbox's environment: at most [`MAX_ENV`] variables, values at most 4 KiB, 32 KiB in all
+/// (413 past either), and none of Yard's own.
 pub fn validate_env(env: &Env) -> Result<(), ValidationError> {
     if env.len() > MAX_ENV {
         return Err(ValidationError::new("env", format!("{} variables; the most is {MAX_ENV}", env.len())));
@@ -170,7 +170,7 @@ pub fn validate_env(env: &Env) -> Result<(), ValidationError> {
             return Err(ValidationError::new("env", format!("{k} is Yard's to set")));
         }
         if v.len() > MAX_ENV_VALUE_BYTES {
-            return Err(ValidationError::new("env", format!("{k} is {} bytes; the most is {MAX_ENV_VALUE_BYTES}", v.len())));
+            return Err(ValidationError::too_large("env", format!("{k} is {} bytes; the most is {MAX_ENV_VALUE_BYTES}", v.len())));
         }
         if v.contains('\0') {
             return Err(ValidationError::new("env", format!("{k} holds a NUL byte")));
@@ -178,7 +178,7 @@ pub fn validate_env(env: &Env) -> Result<(), ValidationError> {
         total += k.as_str().len() + v.len();
     }
     if total > MAX_ENV_TOTAL_BYTES {
-        return Err(ValidationError::new("env", format!("{total} bytes in all; the most is {MAX_ENV_TOTAL_BYTES}")));
+        return Err(ValidationError::too_large("env", format!("{total} bytes in all; the most is {MAX_ENV_TOTAL_BYTES}")));
     }
     Ok(())
 }
@@ -223,7 +223,7 @@ mod tests {
         a.insert(key("k"), "x".repeat(MAX_ANNOTATION_BYTES));
         assert!(validate_annotations(&a).is_ok());
         a.insert(key("k"), "x".repeat(MAX_ANNOTATION_BYTES + 1));
-        assert!(validate_annotations(&a).is_err());
+        assert!(validate_annotations(&a).unwrap_err().too_large);
         let a: Annotations = (0..17).map(|i| (key(&format!("k{i:02}")), "x".repeat(4000))).collect();
         assert!(validate_annotations(&a).is_err());
         let mut l = Labels::new();
