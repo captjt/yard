@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn names() {
         assert!(valid_name("rex-rs"));
-        assert!(valid_name("wheelhouse_2.0"));
+        assert!(valid_name("yard_2.0"));
         assert!(!valid_name(".git"));
         assert!(!valid_name("a/b"));
         assert!(!valid_name(""));

@@ -33,6 +33,7 @@ cargo build --workspace
 cargo test --workspace
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+scripts/check-words      # Yard names no product built on it: see the script
 ```
 
 The images, for linux/arm64, from the repository root:

@@ -29,7 +29,7 @@
 #   yard deploy               load the images into kind, apply the manifests, restart the system pods
 #   yard tailnet-key NAME FILE  store a tagged Tailscale auth key; then: yard up NAME --tailnet
 #
-# It never adds to `rex hosts` (Wheelhouse follows that list), and every rex call checks first
+# It never adds to `rex hosts` (anything that follows a Rex host reads that list), and every rex call checks first
 # that the server answering is not this Mac's own.
 set -euo pipefail
 

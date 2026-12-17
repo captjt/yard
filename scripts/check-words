@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Yard's word rule: Yard stands on its own, and never names a product built on top of it. No
+# tracked file, and no tracked path, may contain one of the words below, in any case.
+#
+# Cargo.lock is a tracked file like any other, so a dependency on such a product's crate fails
+# here too: its name, or its git source, carries the word.
+#
+# The words are spelled in pieces, so this script doesn't contain them itself.
+#   scripts/check-words        exits 1 and prints each hit when the rule is broken
+set -euo pipefail
+cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+
+words=("wheel""house" "wh""sbx" "wh""run" "dock""et")
+pattern=$(
+	IFS='|'
+	echo "${words[*]}"
+)
+
+failed=0
+
+# report WHAT STATUS HITS: grep's status 0 is a hit, 1 is none, anything else an error.
+report() {
+	case $2 in
+	0)
+		echo "check-words: tracked $1 name what Yard must not:" >&2
+		echo "$3" >&2
+		failed=1
+		;;
+	1) ;;
+	*)
+		echo "check-words: searching tracked $1 failed ($2)" >&2
+		exit 2
+		;;
+	esac
+}
+
+# Contents of every tracked file, binary ones too (--text).
+rc=0
+hits=$(git grep --text -n -i -E -e "$pattern" -- . | tr -d '\000' | cut -c1-200) || rc=$?
+report files "$rc" "$hits"
+
+# The tracked paths themselves.
+rc=0
+hits=$(git ls-files | grep -i -E -e "$pattern") || rc=$?
+report paths "$rc" "$hits"
+
+if [[ $failed -eq 0 ]]; then
+	echo "check-words: $(git ls-files | wc -l | tr -d ' ') tracked files, none breaks the word rule"
+fi
+exit $failed

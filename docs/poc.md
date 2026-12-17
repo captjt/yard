@@ -4,8 +4,8 @@ Rex servers as Kubernetes sandboxes, on this Mac, in a throwaway kind cluster. B
 to prove the plan (a planning page kept out of the repository) locally. The code has since moved
 from `poc/` into the workspace; the paths below are where each piece lives now.
 
-Nothing here touches your own Rex server, `rex hosts` (which Wheelhouse follows), `~/.kube/config`,
-Homebrew or your tailnet. Everything lives in this repository and in the `kind-yard` cluster.
+Nothing here touches your own Rex server, `rex hosts` (which anything that follows a Rex host reads),
+`~/.kube/config`, Homebrew or your tailnet. Everything lives in this repository and in the `kind-yard` cluster.
 
 ## The pieces
 
@@ -78,8 +78,8 @@ kubectl -n yard create secret generic yard-llm-sb5 --from-file=token=FILE   # th
 variables, and refuses if the server that answers has this Mac's `host_id`.
 
 `sb1`'s Claude Code was in session `agents`, window `claude`. To see it in Rex.app you would add
-`http://127.0.0.1:7300/s/sb1` as a remote host, but Wheelhouse follows every host, so that is
-deliberately not done.
+`http://127.0.0.1:7300/s/sb1` as a remote host, but anything that follows Rex hosts would then follow
+it too and keep it awake, so that is deliberately not done.
 
 ## What it proved
 
@@ -106,7 +106,7 @@ deliberately not done.
 ## What it taught us
 
 - **A resumed Claude Code can show a one-time dialog** (a "try flicker-free output?" prompt) that
-  swallows the next thing typed. Anything that sends prompts (deckhand, Wheelhouse) must read the
+  swallows the next thing typed. Anything that sends prompts (deckhand, or a supervisor of its own) must read the
   screen or the program status before typing, and the image should pre-seed Claude Code's
   settings so first-run and promo screens don't appear.
 - **First run needs onboarding**: theme, login method, the sign-in code, security notes, folder
@@ -150,7 +150,7 @@ deliberately not done.
 - **"Busy" has to include people and programs, not just agents.** deckhand counts a client
   connected for more than 5 s (Rex.app, an attached CLI) and any foreground program that isn't a
   shell or an idle agent (a build someone left running). So a sandbox open in Rex.app never
-  pauses, and neither would one Wheelhouse keeps a connection to.
+  pauses, and neither would one that anything following its Rex host keeps a connection to.
 - **A claim that started this way needs claiming again to pick up template changes.** Claim `c1`
   was bound before deckhand joined the template, so the idle controller couldn't read it and kept
   it awake. Deleting the claim and claiming again bound the current spare (re-claimed 10 Dec).
