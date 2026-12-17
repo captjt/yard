@@ -26,7 +26,7 @@ where
     F: Fn(Ctx) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = R> + Send + 'static,
 {
-    Case { id: id.into(), group, also: vec![], doc: doc.into(), alone: false, run: Arc::new(move |cx| Box::pin(f(cx))) }
+    Case { id: id.into(), group, also: vec![], doc: doc.into(), alone: false, slow: false, hooks: vec![], run: Arc::new(move |cx| Box::pin(f(cx))) }
 }
 
 impl Case {
@@ -41,6 +41,22 @@ impl Case {
         self.also.push(g);
         self
     }
+
+    /// Waits out event retention or the wake timeout.
+    pub(crate) fn slow(mut self) -> Self {
+        self.slow = true;
+        self
+    }
+
+    pub(crate) fn hook(mut self, h: crate::Hook) -> Self {
+        self.hooks.push(h);
+        self
+    }
+}
+
+/// A duration as the API writes one, in whole seconds.
+pub(crate) fn secs(d: std::time::Duration) -> String {
+    format!("{}s", d.as_secs().max(1))
 }
 
 /// The answer is 200 and the sandbox is as it was: "Same" in the action table.

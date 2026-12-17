@@ -24,6 +24,8 @@ pub struct Resp {
     pub status: u16,
     pub bytes: Vec<u8>,
     pub what: String,
+    /// `Allow`, when the answer has one.
+    pub allow: Option<String>,
 }
 
 impl Api {
@@ -44,8 +46,9 @@ impl Api {
         let what = format!("{method} {path}");
         let r = req.send().await.map_err(|e| format!("{what}: {e}"))?;
         let status = r.status().as_u16();
+        let allow = r.headers().get("allow").and_then(|v| v.to_str().ok()).map(String::from);
         let bytes = r.bytes().await.map_err(|e| format!("{what}: {e}"))?.to_vec();
-        Ok(Resp { status, bytes, what })
+        Ok(Resp { status, bytes, what, allow })
     }
 
     pub async fn get(&self, path: &str) -> Result<Resp, String> {

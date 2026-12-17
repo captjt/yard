@@ -4,7 +4,7 @@
 use yard_types::{ErrorCode, Event, Phase, SandboxEventType, TaskPhase, VolumeState};
 
 use super::{R, case, wrong_phase};
-use crate::{Case, Ctx, Group, ctx::At, ensure, ensure_eq};
+use crate::{Case, Ctx, Group, Hook, ctx::At, ensure, ensure_eq};
 
 fn c<F: Fn(Ctx) -> Fut + Send + Sync + 'static, Fut: std::future::Future<Output = R> + Send + 'static>(id: &str, doc: &str, f: F) -> Case {
     case(id, Group::Faults, doc, f).alone()
@@ -12,14 +12,14 @@ fn c<F: Fn(Ctx) -> Fut + Send + Sync + 'static, Fut: std::future::Future<Output 
 
 pub(crate) fn cases() -> Vec<Case> {
     vec![
-        c("faults.api-down", "Errors: Yard that can't answer says 503 unavailable", api_down),
-        c("faults.start-fails", "Phases: one that can't start goes failed with a reason and keeps its volume; a resume tries again", start_fails),
-        c("faults.first-start-fails", "Phases: one that fails before it had a volume has none, and DELETE keep deletes it", first_start_fails),
-        c("faults.pod-dies", "Phases: a ready sandbox whose pod dies is starting again, its generation raised, on the same volume", pod_dies),
-        c("faults.pod-dies-task", "Tasks: a working task whose pod dies fails (interrupted)", pod_dies_task).also(Group::Agent),
-        c("faults.deleted-outside", "Events: a sandbox deleted outside the API is deleted (reason external), and a watcher hears it", deleted_outside),
-        c("faults.restart", "A watch: a cursor from before a restart is 410; sandboxes are kept", restart),
-        c("faults.failed-while-held", "The gateway: a sandbox that fails while a connection is held answers 409", failed_while_held),
+        c("faults.api-down", "Errors: Yard that can't answer says 503 unavailable", api_down).hook(Hook::ApiDown),
+        c("faults.start-fails", "Phases: one that can't start goes failed with a reason and keeps its volume; a resume tries again", start_fails).hook(Hook::FailNextStart),
+        c("faults.first-start-fails", "Phases: one that fails before it had a volume has none, and DELETE keep deletes it", first_start_fails).hook(Hook::FailNextStart),
+        c("faults.pod-dies", "Phases: a ready sandbox whose pod dies is starting again, its generation raised, on the same volume", pod_dies).hook(Hook::KillPod),
+        c("faults.pod-dies-task", "Tasks: a working task whose pod dies fails (interrupted)", pod_dies_task).also(Group::Agent).hook(Hook::KillPod),
+        c("faults.deleted-outside", "Events: a sandbox deleted outside the API is deleted (reason external), and a watcher hears it", deleted_outside).hook(Hook::DeleteOutside),
+        c("faults.restart", "A watch: a cursor from before a restart is 410; sandboxes are kept", restart).hook(Hook::Restart),
+        c("faults.failed-while-held", "The gateway: a sandbox that fails while a connection is held answers 409", failed_while_held).hook(Hook::FailNextStart),
     ]
 }
 
@@ -65,8 +65,9 @@ async fn pod_dies(cx: Ctx) -> R {
     let m = cx.in_phase(At::Ready).await?;
     let cursor = cx.cursor().await?;
     cx.hooks().kill_pod(&tenant(&cx), m.name()).await?;
-    let s = cx.get(m.name()).await?;
-    ensure_eq!((s.phase, s.generation, s.volume), (Phase::Starting, m.sandbox.generation + 1, VolumeState::Kept), "starting again, on a new pod and the same volume");
+    // A real target hears of the pod's death a moment later.
+    let s = cx.wait_for(m.name(), "a new generation", |s| s.generation > m.sandbox.generation).await?;
+    ensure_eq!((s.generation, s.volume), (m.sandbox.generation + 1, VolumeState::Kept), "on a new pod and the same volume");
     cx.wait_phase(m.name(), Phase::Ready).await?;
     let events = cx.events_until(&cursor, "starting, then ready", |es| es.iter().any(|e| matches!(e, Event::Sandbox(x) if x.kind == SandboxEventType::Ready))).await?;
     let first = match &events[0] {

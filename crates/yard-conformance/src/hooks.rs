@@ -1,17 +1,56 @@
 //! What a case needs beyond the API: moving the target's clock, scripting an agent, injecting
-//! faults. [`FakeHooks`] does each through `yard-fake`'s control surface; a real target needs
-//! its own (waiting instead of moving a clock, deleting a pod, restarting the controller).
+//! faults. [`ControlHooks`] does each through the control protocol: `yard-fake`'s control
+//! surface, or a real target's own (waiting instead of moving a clock, deleting a pod,
+//! restarting the controller).
 
-use std::{future::Future, pin::Pin, time::Duration};
-
-use crate::Group;
+use std::{collections::BTreeSet, future::Future, pin::Pin, time::Duration};
 
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 type R = Result<(), String>;
 
+/// One thing a case may need of the target beyond its API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Hook {
+    /// Move its clock forward, or wait that long.
+    Advance,
+    /// Script a task's agent.
+    Agent,
+    /// Make a sandbox's next start fail.
+    FailNextStart,
+    /// Kill a sandbox's pod.
+    KillPod,
+    /// Delete a sandbox outside the API.
+    DeleteOutside,
+    /// Make the API answer 503.
+    ApiDown,
+    /// Restart the controller.
+    Restart,
+}
+
+impl Hook {
+    pub const ALL: [Hook; 7] = [Hook::Advance, Hook::Agent, Hook::FailNextStart, Hook::KillPod, Hook::DeleteOutside, Hook::ApiDown, Hook::Restart];
+
+    /// Its name in the control protocol (`GET /control/hooks`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Hook::Advance => "advance",
+            Hook::Agent => "agent",
+            Hook::FailNextStart => "fail-next-start",
+            Hook::KillPod => "kill-pod",
+            Hook::DeleteOutside => "delete",
+            Hook::ApiDown => "api",
+            Hook::Restart => "restart",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Hook> {
+        Hook::ALL.into_iter().find(|h| h.as_str() == s)
+    }
+}
+
 pub trait Hooks: Send + Sync {
-    /// Whether it can do what the group's cases need.
-    fn supports(&self, group: Group) -> bool;
+    /// Whether it offers the hook.
+    fn supports(&self, hook: Hook) -> bool;
     /// Moves the target's clock forward (or waits that long).
     fn advance(&self, by: Duration) -> BoxFut<'_, R>;
     /// The task's agent: `working`, `waiting`, `idle` (back at an empty prompt) or `error`.
@@ -22,25 +61,39 @@ pub trait Hooks: Send + Sync {
     fn agent_commits(&self, tenant: &str, task: &str, bundle: Vec<u8>) -> BoxFut<'_, R>;
     /// The sandbox's next start fails, with its volume made or before.
     fn fail_next_start(&self, tenant: &str, sandbox: &str, volume: bool) -> BoxFut<'_, R>;
-    /// Its pod dies.
+    /// Its pod dies. Returns once the pod is gone.
     fn kill_pod(&self, tenant: &str, sandbox: &str) -> BoxFut<'_, R>;
     /// It's deleted outside the API.
     fn delete_outside(&self, tenant: &str, sandbox: &str) -> BoxFut<'_, R>;
     /// The API answers 503 while down.
     fn api_down(&self, down: bool) -> BoxFut<'_, R>;
-    /// The controller restarts: in-memory events are lost.
+    /// The controller restarts: in-memory events are lost. Returns once it answers again.
     fn restart(&self) -> BoxFut<'_, R>;
 }
 
-/// `yard-fake`'s control surface, over HTTP.
-pub struct FakeHooks {
+/// The control protocol over HTTP: `yard-fake`'s control surface, or a target's own (such as
+/// `yard-kind-hooks` for the kind cluster), which says at `GET /control/hooks` what it offers.
+pub struct ControlHooks {
     base: String,
     http: reqwest::Client,
+    offers: BTreeSet<Hook>,
 }
 
-impl FakeHooks {
-    pub fn new(control_url: &str) -> Self {
-        FakeHooks { base: control_url.trim_end_matches('/').into(), http: reqwest::Client::new() }
+impl ControlHooks {
+    /// One that offers every hook, as `yard-fake` does.
+    pub fn all(control_url: &str) -> Self {
+        ControlHooks { base: control_url.trim_end_matches('/').into(), http: reqwest::Client::new(), offers: Hook::ALL.into_iter().collect() }
+    }
+
+    /// Asks the control surface which hooks it offers.
+    pub async fn discover(control_url: &str) -> Result<Self, String> {
+        let mut h = Self::all(control_url);
+        let url = format!("{}/control/hooks", h.base);
+        let r = h.http.get(&url).send().await.map_err(|e| format!("{url}: {e}"))?;
+        let bytes = r.bytes().await.map_err(|e| format!("{url}: {e}"))?;
+        let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| format!("{url}: {e}"))?;
+        h.offers = v["hooks"].as_array().ok_or_else(|| format!("{url}: no hooks list"))?.iter().filter_map(|n| n.as_str().and_then(Hook::from_name)).collect();
+        Ok(h)
     }
 
     fn call(&self, method: reqwest::Method, path: String, body: Vec<u8>) -> BoxFut<'_, R> {
@@ -63,9 +116,9 @@ impl FakeHooks {
     }
 }
 
-impl Hooks for FakeHooks {
-    fn supports(&self, _: Group) -> bool {
-        true
+impl Hooks for ControlHooks {
+    fn supports(&self, hook: Hook) -> bool {
+        self.offers.contains(&hook)
     }
 
     fn advance(&self, by: Duration) -> BoxFut<'_, R> {

@@ -12,9 +12,14 @@
 //! - `faults`: needs faults injected: the API down, a start that fails, a pod that dies, a
 //!   sandbox deleted outside the API, a restart.
 //!
-//! A case that needs hooks the target doesn't have is skipped, and says so. Cases that change
-//! what other cases see (the clock, faults, the `max: 1` template, the tenant's whole event
-//! stream) run alone, after the rest.
+//! A case needs the hooks its groups imply (`timing`: [`Hook::Advance`]; `agent`:
+//! [`Hook::Agent`]) and any it names; one whose hooks the target doesn't offer is skipped, and
+//! says which. Cases that change what other cases see (the clock, faults, the `max: 1` template,
+//! the tenant's whole event stream) run alone, after the rest. Cases that must wait out event
+//! retention or the gateway's wake timeout are `slow`: a real target runs them only when asked.
+//!
+//! A target's `margin` is how far either side of a deadline a case looks: a minute on the fake,
+//! whose clock jumps, and a few seconds more than the controller's polling on a real one.
 
 mod cases;
 mod client;
@@ -30,7 +35,7 @@ use std::{
 
 pub use client::{Api, Body, Resp};
 pub use ctx::Ctx;
-pub use hooks::{BoxFut, FakeHooks, Hooks};
+pub use hooks::{BoxFut, ControlHooks, Hook, Hooks};
 
 /// What a case needs beyond the API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -145,6 +150,8 @@ pub struct Target {
     pub deckhand_path: String,
     /// Cases run at once, outside those that run alone.
     pub concurrency: usize,
+    /// How far either side of a deadline a case looks for what happens at it.
+    pub margin: Duration,
 }
 
 impl Target {
@@ -156,13 +163,14 @@ impl Target {
             other_tenant: "other".into(),
             tokens: Tokens { full: "yard-full".into(), read: "yard-read".into(), manage: "yard-manage".into(), attach: "yard-attach".into(), other: "other-full".into() },
             fixtures: Fixtures::example(),
-            hooks: Some(Arc::new(FakeHooks::new(control_url))),
+            hooks: Some(Arc::new(ControlHooks::all(control_url))),
             ready_timeout: Duration::from_secs(10),
             wake_timeout: Duration::from_secs(120),
             event_retention: Duration::from_secs(600),
             rex_path: "control".into(),
             deckhand_path: "healthz".into(),
             concurrency: 8,
+            margin: Duration::from_secs(60),
         }
     }
 }
@@ -180,12 +188,26 @@ pub struct Case {
     pub doc: String,
     /// Runs alone, after the rest.
     pub alone: bool,
+    /// Waits out event retention or the wake timeout: a real target runs it only when asked.
+    pub slow: bool,
+    /// Hooks it needs beyond those its groups imply.
+    pub hooks: Vec<Hook>,
     run: Run,
 }
 
 impl Case {
-    pub fn needs(&self) -> BTreeSet<Group> {
-        std::iter::once(self.group).chain(self.also.iter().copied()).filter(|g| *g != Group::Core).collect()
+    pub fn groups(&self) -> BTreeSet<Group> {
+        std::iter::once(self.group).chain(self.also.iter().copied()).collect()
+    }
+
+    /// Every hook it needs.
+    pub fn needs(&self) -> BTreeSet<Hook> {
+        let implied = self.groups().into_iter().filter_map(|g| match g {
+            Group::Timing => Some(Hook::Advance),
+            Group::Agent => Some(Hook::Agent),
+            Group::Core | Group::Faults => None,
+        });
+        implied.chain(self.hooks.iter().copied()).collect()
     }
 }
 
@@ -247,18 +269,30 @@ impl fmt::Display for Report {
     }
 }
 
-/// Which cases to run.
+/// Which cases to run. A case left out by `skip` or `slow` is reported as skipped, with why.
 #[derive(Clone, Debug, Default)]
 pub struct Filter {
     /// Only these groups (all, when empty).
     pub groups: Vec<Group>,
     /// Only IDs starting with one of these (all, when empty).
     pub prefixes: Vec<String>,
+    /// Not IDs starting with one of these.
+    pub skip: Vec<String>,
+    /// Run the slow cases too.
+    pub slow: bool,
 }
 
 impl Filter {
     fn keeps(&self, c: &Case) -> bool {
         (self.groups.is_empty() || self.groups.contains(&c.group)) && (self.prefixes.is_empty() || self.prefixes.iter().any(|p| c.id.starts_with(p.as_str())))
+    }
+
+    /// Why a kept case isn't run.
+    fn holds_back(&self, c: &Case) -> Option<String> {
+        if let Some(p) = self.skip.iter().find(|p| c.id.starts_with(p.as_str())) {
+            return Some(format!("left out by --skip {p}"));
+        }
+        (c.slow && !self.slow).then(|| "slow: --slow runs it".to_string())
     }
 }
 
@@ -268,8 +302,13 @@ pub async fn run(target: Target, filter: &Filter) -> Report {
     let target = Arc::new(target);
     let run_id = ctx::run_id();
     let chosen: Vec<Case> = cases().into_iter().filter(|c| filter.keeps(c)).collect();
-    let (shared, alone): (Vec<_>, Vec<_>) = chosen.into_iter().partition(|c| !c.alone);
     let mut results = Vec::new();
+    let (held, chosen): (Vec<_>, Vec<_>) = chosen.into_iter().partition(|c| filter.holds_back(c).is_some());
+    for c in held {
+        let why = filter.holds_back(&c).unwrap_or_default();
+        results.push(CaseResult { id: c.id, group: c.group, doc: c.doc, outcome: Outcome::Skipped(why), took: Duration::ZERO });
+    }
+    let (shared, alone): (Vec<_>, Vec<_>) = chosen.into_iter().partition(|c| !c.alone);
     let limit = Arc::new(tokio::sync::Semaphore::new(target.concurrency.max(1)));
     let mut set = tokio::task::JoinSet::new();
     for (i, case) in shared.into_iter().enumerate() {
@@ -294,12 +333,15 @@ pub async fn run(target: Target, filter: &Filter) -> Report {
 async fn run_case(target: &Arc<Target>, run_id: &str, case: Case) -> CaseResult {
     let start = Instant::now();
     let result = |outcome| CaseResult { id: case.id.clone(), group: case.group, doc: case.doc.clone(), outcome, took: start.elapsed() };
-    let supported = |g: &Group| target.hooks.as_ref().is_some_and(|h| h.supports(*g));
-    if let Some(g) = case.needs().iter().find(|g| !supported(g)) {
-        return result(Outcome::Skipped(format!("the target has no {} hooks", g.as_str())));
+    let supported = |h: &Hook| target.hooks.as_ref().is_some_and(|hooks| hooks.supports(*h));
+    let missing: Vec<&str> = case.needs().iter().filter(|h| !supported(h)).map(|h| h.as_str()).collect();
+    if !missing.is_empty() {
+        return result(Outcome::Skipped(format!("the target doesn't offer the hook {}", missing.join(", "))));
     }
     let cx = Ctx::new(target.clone(), run_id, &case.id);
-    let limit = target.ready_timeout * 6 + target.wake_timeout + Duration::from_secs(60);
+    // A case that waits out the target's deadlines gets as long as they take.
+    let waits = if case.group == Group::Timing || case.slow { target.event_retention * 3 + target.wake_timeout + target.margin * 20 } else { Duration::ZERO };
+    let limit = target.ready_timeout * 6 + target.wake_timeout + Duration::from_secs(60) + waits;
     let outcome = match tokio::time::timeout(limit, (case.run)(cx.clone())).await {
         Ok(Ok(())) => Outcome::Passed,
         Ok(Err(m)) => Outcome::Failed(m),

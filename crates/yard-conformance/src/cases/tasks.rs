@@ -32,6 +32,8 @@ pub(crate) fn cases() -> Vec<Case> {
         c("tasks.undelivered-across-pause", "an undelivered task stays starting while its sandbox is paused, showing the sandbox's phase", undelivered_across_pause),
         c("tasks.cancel", "DELETE cancels it, delivered or not; a finished task stays as it is", cancel),
         c("tasks.list", "GET /v1/tasks?label&sandbox, with a cursor", list),
+        c("tasks.sandbox-uid", "a task shows its sandbox's uid, so the tasks of a name made again are told apart", sandbox_uid),
+        case("tasks.retention", Group::Timing, format!("{DOC}: a finished task's record is kept 7 days, then removed, and its ID is free again"), retention).alone(),
         c("tasks.sandbox-deleted", "a task whose sandbox is deleted fails", sandbox_deleted),
         c("tasks.sandbox-failed", "a task whose sandbox can't start fails", sandbox_failed),
         c("tasks.failed-not-retried", "a failed task isn't retried under its id: a PUT with it answers the failed task", failed_not_retried),
@@ -186,6 +188,44 @@ async fn cancel(cx: Ctx) -> R {
     let t = cx.api().delete(&format!("/v1/tasks/{id}")).await?.expect(200)?.task()?;
     ensure_eq!(t.phase, TaskPhase::Canceled, "canceled after delivery");
     cx.api().delete(&format!("/v1/tasks/{}", cx.name())).await?.expect_error(404, ErrorCode::NotFound)?;
+    Ok(())
+}
+
+async fn sandbox_uid(cx: Ctx) -> R {
+    let basic = cx.fx().basic.clone();
+    let first = cx.create(&basic).await?;
+    let a = cx.name();
+    let ta = cx.put_task(&a, cx.task_spec(first.name())).await?.expect(201)?.task()?;
+    ensure_eq!(ta.sandbox_uid, first.sandbox.uid, "the task shows its sandbox's uid");
+    cx.delete(first.name(), "delete").await?.expect(200)?;
+    let second = cx.put(first.name(), cx.spec(&basic)).await?.expect(201)?.sandbox()?;
+    ensure!(second.uid != first.sandbox.uid, "the name made again has a new uid");
+    let b = cx.name();
+    let tb = cx.put_task(&b, cx.task_spec(first.name())).await?.expect(201)?.task()?;
+    ensure_eq!(tb.sandbox_uid, second.uid, "the new task shows the new sandbox's uid");
+    let list = cx.api().get(&format!("/v1/tasks?{}&sandbox={}", cx.label_query(), first.name())).await?.expect(200)?.json()?;
+    let mut uids: Vec<(String, String)> =
+        list["tasks"].as_array().ok_or("a task list")?.iter().map(|t| (t["id"].as_str().unwrap_or("").to_string(), t["sandbox_uid"].as_str().unwrap_or("").to_string())).collect();
+    uids.sort();
+    let mut want = vec![(a, first.sandbox.uid.clone()), (b, second.uid.clone())];
+    want.sort();
+    ensure_eq!(uids, want, "both of the name's tasks, each with its own sandbox's uid");
+    Ok(())
+}
+
+async fn retention(cx: Ctx) -> R {
+    let m = cx.create(&cx.fx().stuck.clone()).await?;
+    let id = cx.name();
+    let first = cx.put_task(&id, cx.task_spec(m.name())).await?.expect(201)?.task()?;
+    cx.api().delete(&format!("/v1/tasks/{id}")).await?.expect(200)?;
+    let keep = yard_types::TASK_RETENTION.std();
+    let margin = cx.target().margin;
+    cx.advance(keep - margin).await?;
+    ensure_eq!(cx.task(&id).await?.phase, TaskPhase::Canceled, "kept, finished, for 7 days");
+    cx.advance(2 * margin).await?;
+    cx.api().get(&format!("/v1/tasks/{id}")).await?.expect_error(404, ErrorCode::NotFound)?;
+    let again = cx.put_task(&id, cx.task_spec(m.name())).await?.expect(201)?.task()?;
+    ensure!(again.uid != first.uid, "the ID is free again: a new task");
     Ok(())
 }
 

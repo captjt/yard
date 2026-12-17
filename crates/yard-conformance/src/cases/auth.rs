@@ -24,7 +24,40 @@ pub(crate) fn cases() -> Vec<Case> {
         c("auth.one-scope-is-enough", "a token with only the route's scope may use it", one_scope_is_enough),
         c("auth.tenant-wall-sandboxes", "names are the tenant's own, and every read, action and list is too", tenant_wall_sandboxes),
         c("auth.tenant-wall-tasks", "a tenant's tasks are its own", tenant_wall_tasks),
+        case(
+            "routes.method-not-allowed",
+            Group::Core,
+            "Yard API v0, Sandboxes: a method a route doesn't take is 405 method_not_allowed, with Allow listing the ones it takes",
+            method_not_allowed,
+        ),
+        case("routes.no-route", Group::Core, "Yard API v0: a path that isn't a route is 404 not_found", no_route),
     ]
+}
+
+/// Every route's path, with a method it doesn't take: 405, and `Allow` is the route table's.
+async fn method_not_allowed(cx: Ctx) -> R {
+    let all = routes();
+    let mut paths: Vec<&str> = all.iter().filter(|r| r.method != Method::Any).map(|r| r.path).collect();
+    paths.sort();
+    paths.dedup();
+    for path in paths {
+        let mut takes: Vec<&str> = all.iter().filter(|r| r.path == path).map(|r| r.method.as_str()).collect();
+        takes.sort();
+        let wrong = ["POST", "PUT", "GET", "DELETE", "PATCH"].into_iter().find(|m| !takes.contains(m)).ok_or("a route that takes every method")?;
+        let r = cx.api().call(wrong, &fill(&cx, path, "c-nowhere", "t-nowhere"), Body::None, &[]).await?;
+        r.expect_error(405, ErrorCode::MethodNotAllowed)?;
+        let mut allow: Vec<&str> = r.allow.as_deref().unwrap_or("").split(',').map(str::trim).filter(|m| !m.is_empty()).collect();
+        allow.sort();
+        ensure_eq!(allow, takes, "Allow on {wrong} {path}");
+    }
+    Ok(())
+}
+
+async fn no_route(cx: Ctx) -> R {
+    for path in ["/v1/nothing", "/v2/sandboxes", "/v1/sandboxes/c-nowhere/nothing", "/s/c-nowhere/other"] {
+        cx.api().get(path).await?.expect_error(404, ErrorCode::NotFound)?;
+    }
+    Ok(())
 }
 
 /// Each route's path, with a real sandbox, task and so on in it.

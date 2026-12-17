@@ -2,49 +2,70 @@
 //!
 //! ```text
 //! yard-conformance --list [--markdown]
-//! yard-conformance --fake API_URL CONTROL_URL [--group G]... [--only PREFIX]...
-//! yard-conformance --target FILE [--group G]... [--only PREFIX]...
+//! yard-conformance --fake API_URL CONTROL_URL [OPTIONS]
+//! yard-conformance --target FILE [OPTIONS]
+//!
+//! OPTIONS: --group G... --only PREFIX... --skip PREFIX... --slow
 //! ```
 //!
 //! `--fake` is `yard-fake` with its example config, every hook included. `--target` reads a JSON
-//! file: `base_url`, `tenant`, `other_tenant`, `tokens` (`full`, `read`, `manage`, `attach`,
-//! `other`), and optionally `fixtures` (the template names, as `Fixtures::example`),
-//! `ready_timeout_secs`, `wake_timeout_secs`, `event_retention_secs`, `rex_path`,
-//! `deckhand_path` and `concurrency`. Tokens go in the file, never in arguments. Such a target
-//! has no hooks, so only the core group runs; the rest are listed as skipped.
+//! file:
+//!
+//! - `base_url`, `tenant`, `other_tenant`;
+//! - `tokens` (`full`, `read`, `manage`, `attach`, `other`), or `token_files` naming a file for
+//!   each (relative to the target file). Tokens go in files, never in arguments;
+//! - optionally `control_url`, a control surface whose hooks it asks for (`GET /control/hooks`);
+//!   without one, only cases that need no hooks run;
+//! - optionally `fixtures` (the template names, as `Fixtures::example`), `ready_timeout_secs`,
+//!   `wake_timeout_secs`, `event_retention_secs`, `margin_secs`, `rex_path`, `deckhand_path`
+//!   and `concurrency`.
+//!
+//! Slow cases (they wait out event retention or the wake timeout) run with `--slow`; `--fake`
+//! always runs them, since the fake's clock jumps.
 
-use std::{process::ExitCode, time::Duration};
+use std::{path::Path, process::ExitCode, sync::Arc, time::Duration};
 
 use serde_json::Value;
-use yard_conformance::{Filter, Fixtures, Group, Target, Tokens, cases, run};
+use yard_conformance::{ControlHooks, Filter, Fixtures, Group, Target, Tokens, cases, run};
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: yard-conformance --list [--markdown]\n       yard-conformance --fake API_URL CONTROL_URL [--group G]... [--only PREFIX]...\n       yard-conformance --target FILE [--group G]... [--only PREFIX]..."
+        "usage: yard-conformance --list [--markdown]\n       yard-conformance --fake API_URL CONTROL_URL [OPTIONS]\n       yard-conformance --target FILE [OPTIONS]\n\nOPTIONS: --group G  --only PREFIX  --skip PREFIX  --slow"
     );
     ExitCode::from(2)
 }
 
 fn list(markdown: bool) {
     if markdown {
-        println!("| Case | Group | Alone | Checks |\n| --- | --- | --- | --- |");
+        println!("| Case | Groups | Hooks | Runs | Checks |\n| --- | --- | --- | --- | --- |");
     }
     for c in cases() {
-        let groups: Vec<&str> = std::iter::once(c.group).chain(c.also.iter().copied()).map(Group::as_str).collect();
+        let groups: Vec<&str> = c.groups().into_iter().map(Group::as_str).collect();
+        let hooks: Vec<&str> = c.needs().into_iter().map(|h| h.as_str()).collect();
+        let runs = [c.alone.then_some("alone"), c.slow.then_some("slow")].into_iter().flatten().collect::<Vec<_>>().join(", ");
         if markdown {
-            println!("| `{}` | {} | {} | {} |", c.id, groups.join(", "), if c.alone { "yes" } else { "" }, c.doc.replace('|', "\\|"));
+            println!("| `{}` | {} | {} | {} | {} |", c.id, groups.join(", "), hooks.join(", "), runs, c.doc.replace('|', "\\|"));
         } else {
-            println!("{:<46} {:<14} {:<5} {}", c.id, groups.join(","), if c.alone { "alone" } else { "" }, c.doc);
+            println!("{:<46} {:<14} {:<18} {:<11} {}", c.id, groups.join(","), hooks.join(","), runs, c.doc);
         }
     }
 }
 
-fn target_from_file(path: &str) -> Result<Target, String> {
+async fn target_from_file(path: &str) -> Result<Target, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
+    let dir = Path::new(path).parent().unwrap_or(Path::new("."));
     let s = |v: &Value, k: &str| v[k].as_str().map(String::from).ok_or_else(|| format!("{path}: {k} is missing"));
     let secs = |k: &str, default: u64| Duration::from_secs(v[k].as_u64().unwrap_or(default));
-    let t = &v["tokens"];
+    let token = |k: &str| -> Result<String, String> {
+        if let Some(t) = v["tokens"][k].as_str() {
+            return Ok(t.to_string());
+        }
+        let file = v["token_files"][k].as_str().ok_or_else(|| format!("{path}: no token or token file for {k}"))?;
+        let file = dir.join(file);
+        let t = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        Ok(t.trim().to_string())
+    };
     let mut fixtures = Fixtures::example();
     if let Some(f) = v["fixtures"].as_object() {
         let set = |slot: &mut String, k: &str| {
@@ -64,19 +85,24 @@ fn target_from_file(path: &str) -> Result<Target, String> {
         set(&mut fixtures.file, "file");
         set(&mut fixtures.required_file, "required_file");
     }
+    let hooks = match v["control_url"].as_str() {
+        Some(url) => Some(Arc::new(ControlHooks::discover(url).await?) as Arc<dyn yard_conformance::Hooks>),
+        None => None,
+    };
     Ok(Target {
         base_url: s(&v, "base_url")?.trim_end_matches('/').into(),
         tenant: s(&v, "tenant")?,
         other_tenant: s(&v, "other_tenant")?,
-        tokens: Tokens { full: s(t, "full")?, read: s(t, "read")?, manage: s(t, "manage")?, attach: s(t, "attach")?, other: s(t, "other")? },
+        tokens: Tokens { full: token("full")?, read: token("read")?, manage: token("manage")?, attach: token("attach")?, other: token("other")? },
         fixtures,
-        hooks: None,
+        hooks,
         ready_timeout: secs("ready_timeout_secs", 120),
         wake_timeout: secs("wake_timeout_secs", 120),
         event_retention: secs("event_retention_secs", 600),
         rex_path: v["rex_path"].as_str().unwrap_or("control").into(),
         deckhand_path: v["deckhand_path"].as_str().unwrap_or("healthz").into(),
         concurrency: v["concurrency"].as_u64().unwrap_or(4) as usize,
+        margin: secs("margin_secs", 15),
     })
 }
 
@@ -96,11 +122,12 @@ async fn main() -> ExitCode {
             "--fake" => {
                 let (Some(api), Some(control)) = (next(1), next(2)) else { return usage() };
                 target = Some(Target::fake(&api, &control));
+                filter.slow = true;
                 i += 2;
             }
             "--target" => {
                 let Some(path) = next(1) else { return usage() };
-                match target_from_file(&path) {
+                match target_from_file(&path).await {
                     Ok(t) => target = Some(t),
                     Err(e) => {
                         eprintln!("yard-conformance: {e}");
@@ -114,11 +141,16 @@ async fn main() -> ExitCode {
                 filter.groups.push(g);
                 i += 1;
             }
-            "--only" => {
+            "--only" | "--skip" => {
                 let Some(p) = next(1) else { return usage() };
-                filter.prefixes.push(p);
+                if args[i] == "--only" {
+                    filter.prefixes.push(p)
+                } else {
+                    filter.skip.push(p)
+                }
                 i += 1;
             }
+            "--slow" => filter.slow = true,
             _ => return usage(),
         }
         i += 1;
