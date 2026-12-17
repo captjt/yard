@@ -1,0 +1,19 @@
+[package]
+name = "yard-fake"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "Yard API v0 over HTTP, in memory: for clients' tests, and for the conformance suite to hold to the contract"
+
+[dependencies]
+axum = "0.8.9"
+base64 = "0.23.1"
+jiff = "1.1.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+yard-types = { path = "../yard-types" }
+
+[dev-dependencies]
+reqwest = { version = "0.13.5", default-features = false }
