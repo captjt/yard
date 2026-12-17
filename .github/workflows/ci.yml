@@ -1,5 +1,5 @@
-# On every push and pull request: formatting, lints, the OpenAPI document, the conformance suite
-# against the fake, the rest of the tests, and the word rule.
+# On every push and pull request: scripts/ci, the same gates a change passes locally. The
+# repository is private for now and runs no Actions; this takes over when it's public.
 name: CI
 
 on:
@@ -17,17 +17,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  words:
-    name: Word rule
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: scripts/check-words
-
-  rust:
-    name: Rust
+  gates:
+    name: Gates (scripts/ci)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,11 +29,4 @@ jobs:
           rustup toolchain install
           rustc --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: OpenAPI is what the types generate
-        run: cargo test -p yard-types --locked --test openapi
-      - name: Conformance, against the fake
-        run: cargo test -p yard-fake --locked --test conformance -- --nocapture
-      - name: The rest of the tests
-        run: cargo test --workspace --locked -- --skip openapi_json_is_what_the_types_generate --skip the_fake_passes_the_conformance_suite
+      - run: scripts/ci

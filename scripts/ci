@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Every gate a change to Yard must pass, in one place: run it before a commit is called done.
+# The GitHub workflow runs this same script, so the two can't drift.
+#
+#   scripts/ci
+#
+# 1. the word rule (scripts/check-words)
+# 2. formatting, and lints with warnings as errors
+# 3. the OpenAPI document is what yard-types generates (UPDATE_OPENAPI=1 regenerates it)
+# 4. the conformance suite, every group, against yard-fake
+# 5. the rest of the tests
+#
+# Each step's time is shown; the first failure stops it.
+set -euo pipefail
+cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+
+t0=$(date +%s)
+step() {
+	local name=$1 s
+	shift
+	s=$(date +%s)
+	printf '\n== %s\n' "$name"
+	"$@"
+	printf '== %s: ok (%ss)\n' "$name" "$(($(date +%s) - s))"
+}
+
+step "word rule" scripts/check-words
+step "formatting" cargo fmt --all --check
+step "lints" cargo clippy --workspace --all-targets --locked -- -D warnings
+step "OpenAPI is what the types generate" cargo test -q -p yard-types --locked --test openapi
+step "conformance, against the fake" cargo test -q -p yard-fake --locked --test conformance -- --nocapture
+step "the rest of the tests" cargo test -q --workspace --locked -- --skip openapi_json_is_what_the_types_generate --skip the_fake_passes_the_conformance_suite
+
+printf '\nscripts/ci: every gate passes (%ss)\n' "$(($(date +%s) - t0))"
