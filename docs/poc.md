@@ -1,81 +1,83 @@
 # Yard POC (local)
 
 Rex servers as Kubernetes sandboxes, on this Mac, in a throwaway kind cluster. Built 10 Dec 2026
-to prove the plan (`docs/yard-plan.html`, kept out of the repository) locally.
+to prove the plan (a planning page kept out of the repository) locally. The code has since moved
+from `poc/` into the workspace; the paths below are where each piece lives now.
 
 Nothing here touches your own Rex server, `rex hosts` (which Wheelhouse follows), `~/.kube/config`,
-Homebrew or your tailnet. Everything lives in this folder and in the `kind-yard` cluster.
+Homebrew or your tailnet. Everything lives in this repository and in the `kind-yard` cluster.
 
-## What's running
+## The pieces
 
 | Piece | Where |
 | --- | --- |
-| kind v0.33.0 | `../.bin/kind` (installed with `go install`, not Homebrew) |
-| Cluster `kind-yard` (Kubernetes 1.37, containerd 2.3) | kubeconfig in `../.kube/config` |
-| agent-sandbox v1.0.13 (`v1beta1`) | `k8s/agent-sandbox-v1.0.13.yaml`, namespace `agent-sandbox-system` |
-| Image `yard-base:dev` (Debian trixie, Rex 1.0.1, Claude Code 2.1.341, uid 1000) | `image/` |
-| Gateway `yard-gw` (Rust, `yard-controller gateway`): `/s/<sandbox>/api/*` and `/deckhand/*`, wakes paused sandboxes | `controller/`, `k8s/system.yaml`, published on `127.0.0.1:7300` only (nginx version kept in `k8s/gw-nginx.yaml`) |
-| Idle controller (`yard-controller idle`): pauses sandboxes idle past `yard.dev/idle-after` (default 15m) | `controller/`, `k8s/system.yaml` |
-| Egress proxy `yard-egress`: the only way out, HTTPS to an allowlist, every decision logged | `egress/`, `k8s/system.yaml` (allowlist in ConfigMap `yard-egress`) |
-| NetworkPolicies: in, only the gateway (and the controller to deckhand); out, only DNS and the proxy | `k8s/base.yaml` |
-| gVisor release-20261130 in the kind node, RuntimeClass `gvisor` | `k8s/gvisor.yaml` (binaries copied in by hand; containerd passes `dev.gvisor.*` pod annotations) |
-| SandboxTemplate + SandboxWarmPool `rex-claude` (1 warm) | `k8s/warmpool.yaml` |
-| deckhand: a second container in each sandbox, on Rex's socket, HTTP on :7298 | `deckhand/` (Rust, rex-rs 0.1.1), routed at `/s/<name>/deckhand/` |
-| Image `yard-system:dev` (183 MB): `yard-controller` and `yard-egress` | `image/Dockerfile --target system` |
+| kind v0.33.0 | `.bin/kind` (installed with `go install`, not Homebrew) |
+| Cluster `kind-yard` (Kubernetes 1.37, containerd 2.3) | kubeconfig in `.kube/config` |
+| agent-sandbox v1.0.13 (`v1beta1`) | `deploy/kind/agent-sandbox-v1.0.13.yaml`, namespace `agent-sandbox-system` |
+| Image `yard-base:dev` (Debian trixie, Rex 1.0.1, Claude Code 2.1.341, uid 1000) | `images/` |
+| Gateway `yard-gw` (Rust, `yard-controller gateway`): `/s/<sandbox>/api/*` and `/deckhand/*`, wakes paused sandboxes | `crates/yard-controller/`, `deploy/kind/system.yaml`, published on `127.0.0.1:7300` only (nginx version kept in `deploy/kind/gw-nginx.yaml`) |
+| Idle controller (`yard-controller idle`): pauses sandboxes idle past `yard.dev/idle-after` (default 15m) | `crates/yard-controller/`, `deploy/kind/system.yaml` |
+| Egress proxy `yard-egress`: the only way out, HTTPS to an allowlist, every decision logged | `crates/yard-egress/`, `deploy/kind/system.yaml` (allowlist in ConfigMap `yard-egress`) |
+| NetworkPolicies: in, only the gateway (and the controller to deckhand); out, only DNS and the proxy | `deploy/kind/base.yaml` |
+| gVisor release-20261130 in the kind node, RuntimeClass `gvisor` | `deploy/kind/gvisor.yaml` (binaries copied in by hand; containerd passes `dev.gvisor.*` pod annotations) |
+| SandboxTemplate + SandboxWarmPool `rex-claude` (1 warm) | `deploy/kind/warmpool.yaml` |
+| deckhand: a second container in each sandbox, on Rex's socket, HTTP on :7298 | `crates/deckhand/` (Rust, rex-rs 0.1.1), routed at `/s/<name>/deckhand/` |
+| Image `yard-system:dev` (183 MB): `yard-controller` and `yard-egress` | `images/Dockerfile --target system` |
 | Build benchmark: rex-rs under runc and gVisor | `bench/` |
-| Sandboxes `sb1` (Claude Code signed in, rex-rs in `~/work`), `sb2`, `sb3` (gVisor), `sb4` (dummy model token), claim `c1` | |
+| Sandboxes the POC ran, which the record below refers to: `sb1` (Claude Code signed in, rex-rs in `~/work`), `sb2`, `sb3` (gVisor), `sb4` (dummy model token), claim `c1` | Gone with that cluster |
 
-The Rust is one workspace (`Cargo.toml`): `deckhand`, `controller` (yard-controller), `egress` (yard-egress).
+The Rust is one workspace (`Cargo.toml` at the root): `crates/deckhand`, `crates/yard-controller`, `crates/yard-egress`.
 `cargo test --workspace` runs the unit tests, including a git bundle round trip.
 
 ## Driving it
 
 ```sh
 cd yard                                       # the repository root
-poc/yard ls                                   # sandboxes, mode, sessions
-poc/yard up sb4 [--gvisor]                    # a new sandbox, ready in ~6 s
-poc/yard rex sb1 ls                           # any rex command, against that sandbox
-poc/yard rex sb1 capture -s SESSION -b BLOCK --trim
-poc/yard pause sb1 && poc/yard resume sb1     # pod deleted, volume kept; Claude Code resumes
-poc/yard up sb5 --idle 10m                    # paused after 10 idle minutes (default 15m; never: --idle never)
-poc/yard idle                                 # the idle controller's view: busy or idle, for how long, why
-poc/yard logs sb1
-poc/yard rm sb4
+export KUBECONFIG=$PWD/.kube/config           # the kind cluster's, never ~/.kube/config
+scripts/yard ls                               # sandboxes, mode, sessions
+scripts/yard up sb4 [--gvisor]                # a new sandbox, ready in ~6 s
+scripts/yard rex sb1 ls                       # any rex command, against that sandbox
+scripts/yard rex sb1 capture -s SESSION -b BLOCK --trim
+scripts/yard pause sb1 && scripts/yard resume sb1 # pod deleted, volume kept; Claude Code resumes
+scripts/yard up sb5 --idle 10m                # paused after 10 idle minutes (default 15m; never: --idle never)
+scripts/yard idle                             # the idle controller's view: busy or idle, for how long, why
+scripts/yard logs sb1
+scripts/yard rm sb4
 
 # a paused sandbox wakes when something connects to its Rex: any rex command just works, ~1 s later
-poc/yard rex sb2 ls
+scripts/yard rex sb2 ls
 
 # repositories in and out as git bundles: no credentials in the sandbox
-poc/yard repo-in sb1 ~/some/clone rex-rs                     # clones ~/work/rex-rs (or fetches into it)
-poc/yard task sb1 t5 "fix the typo in …, then commit" --repo rex-rs   # own worktree, branch yard/t5
-poc/yard repos sb1                                           # branches and commits ahead of what came in
-poc/yard repo-out sb1 rex-rs ~/some/clone                    # fetched as refs/remotes/yard-sb1/yard/t5
-poc/yard repo-out sb1 rex-rs out.bundle                      # or kept as a file
+scripts/yard repo-in sb1 ~/some/clone rex-rs                 # clones ~/work/rex-rs (or fetches into it)
+scripts/yard task sb1 t5 "fix the typo in …, then commit" --repo rex-rs # own worktree, branch yard/t5
+scripts/yard repos sb1                                       # branches and commits ahead of what came in
+scripts/yard repo-out sb1 rex-rs ~/some/clone                # fetched as refs/remotes/yard-sb1/yard/t5
+scripts/yard repo-out sb1 rex-rs out.bundle                  # or kept as a file
 
 # deckhand: types into an agent only after reading its screen and status
-poc/yard agents sb1                               # each agent: state, and input ready/busy/dialog/draft/sign_in
-poc/yard task sb1 t3 "Summarize ~/work/demo" /home/agent/work/demo   # start Claude Code, deliver once per id
-poc/yard say sb1 SESSION BLOCK "next instruction" 30                 # waits up to 30 s for the agent to take input
-poc/yard screen sb1 SESSION BLOCK
-poc/yard activity sb1                             # what the idle controller sees
+scripts/yard agents sb1                           # each agent: state, and input ready/busy/dialog/draft/sign_in
+scripts/yard task sb1 t3 "Summarize ~/work/demo" /home/agent/work/demo # start Claude Code, deliver once per id
+scripts/yard say sb1 SESSION BLOCK "next instruction" 30             # waits up to 30 s for the agent to take input
+scripts/yard screen sb1 SESSION BLOCK
+scripts/yard activity sb1                         # what the idle controller sees
 
 # egress: what left, what was refused
-poc/yard egress sb1 20
+scripts/yard egress sb1 20
 kubectl -n yard edit configmap yard-egress        # the allowlist; picked up within a minute
 
 # after changing the Rust or the manifests
-docker build -t yard-system:dev --target system -f image/Dockerfile .   # from poc/
-docker build -t yard-base:dev -f image/Dockerfile .
-poc/yard deploy                                   # load into kind, apply, restart the system pods
+docker build -t yard-system:dev --target system -f images/Dockerfile .   # from the repository root
+docker build -t yard-base:dev -f images/Dockerfile .
+scripts/yard deploy                               # load into kind, apply, restart the system pods
 
 # a model token instead of signing in (Phase 1: a per-sandbox gateway token)
 kubectl -n yard create secret generic yard-llm-sb5 --from-file=token=FILE   # then up, or pause/resume
 ```
 
-`poc/yard rex` runs `rex -S http://127.0.0.1:7300/s/<name>` without this pane's `REX_*`
+`scripts/yard rex` runs `rex -S http://127.0.0.1:7300/s/<name>` without this pane's `REX_*`
 variables, and refuses if the server that answers has this Mac's `host_id`.
 
-`sb1`'s Claude Code is in session `agents`, window `claude`. To see it in Rex.app you would add
+`sb1`'s Claude Code was in session `agents`, window `claude`. To see it in Rex.app you would add
 `http://127.0.0.1:7300/s/sb1` as a remote host, but Wheelhouse follows every host, so that is
 deliberately not done.
 
@@ -161,13 +163,13 @@ deliberately not done.
 
 ## Next: a sandbox on the tailnet
 
-`poc/yard up NAME --tailnet` gives the sandbox Rex's built-in Tailscale: it joins as
+`scripts/yard up NAME --tailnet` gives the sandbox Rex's built-in Tailscale: it joins as
 `yard-NAME`, tagged `tag:yard-sandbox`, and Rex checks each caller's Tailscale identity. It needs:
 
 1. In the tailnet policy, a tag owner for `tag:yard-sandbox` (and, if your policy isn't allow-all,
    a rule letting your devices reach it on 443).
 2. An auth key: tagged `tag:yard-sandbox`, pre-approved, ephemeral, single use, saved to a file only
-   you can read. Then `poc/yard tailnet-key NAME FILE` and `poc/yard up NAME --tailnet`.
+   you can read. Then `scripts/yard tailnet-key NAME FILE` and `scripts/yard up NAME --tailnet`.
 
 It's reached with `rex -S https://yard-NAME.<tailnet>.ts.net`, never added to `rex hosts`.
 
