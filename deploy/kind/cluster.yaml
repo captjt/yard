@@ -1,4 +1,4 @@
-# Throwaway local cluster for the Yard POC.
+# Throwaway local cluster for Yard.
 # Only the gateway's NodePort is published, and only on 127.0.0.1.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4

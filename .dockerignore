@@ -1,0 +1,8 @@
+# The build context is the repository root (images/Dockerfile). Only what the images are built
+# from goes in: never .kube/, .bin/, .git/ or docs/.
+*
+!Cargo.toml
+!Cargo.lock
+!crates/
+!images/
+**/target

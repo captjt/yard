@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# yard: the POC's command line. Sandboxes in the local kind cluster, reached through yard-gw.
+# yard: the POC's command line, until the yard CLI replaces it. Sandboxes in the local kind cluster, reached through yard-gw.
 #
 #   yard up NAME [--gvisor] [--tailnet] [--idle 15m|never]   create a sandbox, wait until its Rex answers
 #   yard ls                   sandboxes, their mode, and what their Rex holds
@@ -37,7 +37,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export KUBECONFIG="$ROOT/.kube/config"
 NS=yard
 GW="${YARD_GATEWAY:-http://127.0.0.1:7300}"
-TPL="$ROOT/poc/k8s/sandbox.yaml.tpl"
+KIND_DIR="$ROOT/deploy/kind"
+TPL="$KIND_DIR/sandbox.yaml.tpl"
 
 die() { echo "yard: $*" >&2; exit 1; }
 need_name() { [[ "${1:-}" =~ ^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$ ]] || die "a sandbox name is lowercase letters, digits and dashes: ${1:-<none>}"; }
@@ -263,7 +264,7 @@ deploy)
 	for img in yard-system:dev yard-base:dev; do
 		"$ROOT/.bin/kind" load docker-image "$img" --name yard 2>&1 | grep -v 'not yet present' || true
 	done
-	kubectl apply -f "$ROOT/poc/k8s/base.yaml" -f "$ROOT/poc/k8s/system.yaml" -f "$ROOT/poc/k8s/warmpool.yaml" >/dev/null
+	kubectl apply -f "$KIND_DIR/base.yaml" -f "$KIND_DIR/system.yaml" -f "$KIND_DIR/warmpool.yaml" >/dev/null
 	kubectl -n "$NS" rollout restart deploy/yard-gw deploy/yard-controller deploy/yard-egress >/dev/null
 	kubectl -n "$NS" rollout status deploy/yard-gw deploy/yard-controller deploy/yard-egress --timeout=120s >/dev/null
 	echo "deployed. Running sandboxes keep their pods until paused and resumed (yard pause/resume)."

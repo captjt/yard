@@ -1,13 +1,11 @@
-# Yard POC images (linux/arm64), from one Dockerfile. Build from poc/:
-#   docker build -t yard-base:dev -f image/Dockerfile .                    a sandbox: Rex, deckhand, Claude Code
-#   docker build -t yard-system:dev --target system -f image/Dockerfile .  gateway, idle controller, egress proxy
+# Yard's images (linux/arm64), from one Dockerfile. Build from the repository root:
+#   docker build -t yard-base:dev -f images/Dockerfile .                    a sandbox: Rex, deckhand, Claude Code
+#   docker build -t yard-system:dev --target system -f images/Dockerfile .  gateway, idle controller, egress proxy
 
 FROM rust:1-slim-trixie AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
-COPY deckhand ./deckhand
-COPY controller ./controller
-COPY egress ./egress
+COPY crates ./crates
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked --workspace --bins \
@@ -50,7 +48,7 @@ RUN useradd --create-home --uid 1000 --shell /bin/bash agent \
  && install -d -o agent -g agent /run/rex
 
 COPY --from=build /out/deckhand /usr/local/bin/deckhand
-COPY image/yard-entrypoint image/yard-llm-token /usr/local/bin/
+COPY images/base/yard-entrypoint images/base/yard-llm-token /usr/local/bin/
 
 ENV HOME=/home/agent \
     SHELL=/bin/bash \

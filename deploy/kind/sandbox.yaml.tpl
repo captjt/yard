@@ -1,5 +1,5 @@
 # One sandbox: one pod running one Rex server, with its home on its own volume.
-# __NAME__ is replaced by poc/yard. __RUNTIME_CLASS__ is a runtimeClassName line or nothing.
+# __NAME__ is replaced by scripts/yard. __RUNTIME_CLASS__ is a runtimeClassName line or nothing.
 apiVersion: agents.x-k8s.io/v1beta1
 kind: Sandbox
 metadata:
