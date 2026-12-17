@@ -147,6 +147,13 @@ impl TaskSpec {
     }
 }
 
+/// How long a finished task's record is kept, then removed, which frees its ID. Never shorter
+/// than events are kept. An unfinished task is kept as long as it takes.
+pub const TASK_RETENTION: crate::Duration = match crate::Duration::from_secs_const(7 * 86_400) {
+    Some(d) => d,
+    None => panic!("7d is a duration"),
+};
+
 /// A task, as it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Task {
@@ -154,6 +161,8 @@ pub struct Task {
     /// New each time the ID is used again after its record is gone.
     pub uid: String,
     pub sandbox: SandboxName,
+    /// That sandbox's `uid`: a name can be made again after a delete, and this tells the two apart.
+    pub sandbox_uid: String,
     pub agent: AgentName,
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

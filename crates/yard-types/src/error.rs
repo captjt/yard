@@ -62,6 +62,8 @@ pub enum ErrorCode {
     TemplateNotAllowed,
     /// 404: no such sandbox, task, template or route (for this token's tenant).
     NotFound,
+    /// 405: the route doesn't take that method. `Allow` lists the ones it takes.
+    MethodNotAllowed,
     /// 409: something by that name is there with a different spec. The answer carries it as it is.
     SpecMismatch,
     /// 409: the action can't be taken in the sandbox's (or task's) phase. The answer carries it.
@@ -99,6 +101,7 @@ impl ErrorCode {
             Unauthenticated => 401,
             Forbidden | TemplateNotAllowed => 403,
             NotFound => 404,
+            MethodNotAllowed => 405,
             SpecMismatch | WrongPhase | TasksDisabled | UnknownRepo | NoBranch => 409,
             CursorExpired => 410,
             RevisionMismatch => 412,
@@ -119,6 +122,7 @@ impl ErrorCode {
             Forbidden => "forbidden",
             TemplateNotAllowed => "template_not_allowed",
             NotFound => "not_found",
+            MethodNotAllowed => "method_not_allowed",
             SpecMismatch => "spec_mismatch",
             WrongPhase => "wrong_phase",
             TasksDisabled => "tasks_disabled",

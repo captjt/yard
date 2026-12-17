@@ -60,6 +60,11 @@
         "maxLength": 256,
         "type": "string"
       },
+      "Duration": {
+        "description": "A whole number and one unit: 90s, 15m, 2h, 7d. At least 1s, at most 365d.",
+        "pattern": "^[0-9]{1,9}[smhd]$",
+        "type": "string"
+      },
       "ErrorBody": {
         "description": "Every error answer: `{error: {code, message}}`. A 409 or 412 about a sandbox or a task also\ncarries it as it is now, so a client needn't read it again.",
         "properties": {
@@ -123,6 +128,11 @@
           {
             "const": "not_found",
             "description": "404: no such sandbox, task, template or route (for this token's tenant).",
+            "type": "string"
+          },
+          {
+            "const": "method_not_allowed",
+            "description": "405: the route doesn't take that method. `Allow` lists the ones it takes.",
             "type": "string"
           },
           {
@@ -928,6 +938,10 @@
             ],
             "description": "Its sandbox's phase now, while the sandbox exists."
           },
+          "sandbox_uid": {
+            "description": "That sandbox's `uid`: a name can be made again after a delete, and this tells the two apart.",
+            "type": "string"
+          },
           "session": {
             "description": "The Rex session and pane its agent runs in, once delivered.",
             "type": [
@@ -944,6 +958,7 @@
           "id",
           "uid",
           "sandbox",
+          "sandbox_uid",
           "agent",
           "prompt",
           "phase",
@@ -1167,6 +1182,10 @@
           "name": {
             "$ref": "#/components/schemas/TemplateName"
           },
+          "start_timeout": {
+            "$ref": "#/components/schemas/Duration",
+            "description": "How long a start may take before the sandbox is `failed` (reason `start_timeout`). Yard\nmay say so sooner for what waiting won't fix."
+          },
           "tasks": {
             "description": "Whether its sandboxes take tasks. With `false`, `PUT /v1/tasks` to one answers 409\n`tasks_disabled`.",
             "type": "boolean"
@@ -1177,6 +1196,7 @@
           "capabilities",
           "isolation",
           "max",
+          "start_timeout",
           "idle",
           "tasks"
         ],

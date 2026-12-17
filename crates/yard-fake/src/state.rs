@@ -9,52 +9,17 @@ use std::{
     time::Duration as StdDuration,
 };
 
+pub use yard_server::{ApiError, Principal};
 use yard_types::{
-    Annotations, BundleHead, ErrorBody, ErrorCode, Event, FileContent, FileKey, FileStatus, LabelSelector, Labels, Phase, RepoName, RepoReceipt, Revision, Sandbox, SandboxEvent,
-    SandboxEventType, SandboxName, SandboxPatch, SandboxSpec, Scope, Task, TaskEvent, TaskId, TaskPhase, TaskSpec, Time, ValidationError, VolumeChoice, VolumeState,
-    files_total_bytes, reasons, task_reasons, validate_files_size,
+    Annotations, BundleHead, ErrorCode, Event, FileContent, FileKey, FileStatus, LabelSelector, Labels, Phase, RepoName, RepoReceipt, Revision, Sandbox, SandboxEvent,
+    SandboxEventType, SandboxName, SandboxPatch, SandboxSpec, TASK_RETENTION, Task, TaskEvent, TaskId, TaskPhase, TaskSpec, Time, VolumeChoice, VolumeState, files_total_bytes,
+    reasons, task_reasons, validate_files_size,
 };
 
 use crate::{
     clock::plus,
     config::{AgentMode, FakeTemplate, Start, Timing},
 };
-
-/// An error answer: a status and its body.
-#[derive(Debug)]
-pub struct ApiError {
-    pub status: u16,
-    pub body: ErrorBody,
-}
-
-impl ApiError {
-    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
-        Self { status: code.status(), body: ErrorBody::new(code, message) }
-    }
-
-    pub(crate) fn with_sandbox(mut self, s: Sandbox) -> Self {
-        self.body = self.body.with_sandbox(s);
-        self
-    }
-
-    pub(crate) fn with_task(mut self, t: Task) -> Self {
-        self.body = self.body.with_task(t);
-        self
-    }
-}
-
-impl From<ValidationError> for ApiError {
-    fn from(e: ValidationError) -> Self {
-        ApiError::new(e.code(), e.to_string())
-    }
-}
-
-/// Who a token is.
-#[derive(Clone, Debug)]
-pub struct Principal {
-    pub tenant: String,
-    pub scopes: BTreeSet<Scope>,
-}
 
 pub struct State {
     pub tenants: BTreeMap<String, Tenant>,
@@ -138,6 +103,8 @@ enum Due {
     Release(SandboxName),
     TtlDelete(SandboxName),
     DropRecord(SandboxName),
+    StartTimeout(SandboxName),
+    DropTask(TaskId),
     Deliver(TaskId),
     AutoWork(TaskId),
     AutoDone(TaskId),
@@ -285,6 +252,7 @@ impl Tenant {
             id: t.id.clone(),
             uid: t.uid.clone(),
             sandbox: t.spec.sandbox.clone(),
+            sandbox_uid: t.sandbox_uid.clone(),
             agent: t.spec.agent.clone(),
             prompt: t.spec.prompt.clone(),
             repo: t.spec.repo.clone(),
@@ -484,13 +452,13 @@ impl Tenant {
         }
     }
 
-    fn fail_start(&mut self, name: &SandboxName, at: Time, volume: bool) {
+    fn fail_start(&mut self, name: &SandboxName, at: Time, volume: bool, reason: &str, message: &str) {
         let s = self.sbx(name);
         s.phase = Phase::Failed;
         s.phase_at = at;
         s.volume = if volume || s.volume_before_start == VolumeState::Kept { VolumeState::Kept } else { VolumeState::None };
-        s.reason = Some(reasons::START_FAILED.into());
-        s.message = Some("its pod couldn't start".into());
+        s.reason = Some(reason.into());
+        s.message = Some(message.into());
         s.failing = None;
         let template = s.spec.template.clone();
         self.emit(name, at, SandboxEventType::Failed);
@@ -666,7 +634,12 @@ impl Tenant {
                         (None, Start::Ready { after_ms } | Start::Fail { after_ms, .. }) => Some(after_ms),
                         (None, Start::Never) => None,
                     };
-                    consider(ends.map(|n| plus(s.phase_at, ms(n))), Due::StartEnds(s.name.clone()));
+                    // A start that would end after its template's start_timeout fails at the timeout.
+                    let timeout = s.phase_at.plus(template.template.start_timeout);
+                    match ends.map(|n| plus(s.phase_at, ms(n))) {
+                        Some(at) if at <= timeout => consider(Some(at), Due::StartEnds(s.name.clone())),
+                        _ => consider(Some(timeout), Due::StartTimeout(s.name.clone())),
+                    }
                 }
                 Phase::Ready => {
                     let tasks: Vec<&Tsk> = self.tasks.values().filter(|t| t.spec.sandbox == s.name && t.sandbox_uid == s.uid).collect();
@@ -684,6 +657,10 @@ impl Tenant {
             }
         }
         for t in self.tasks.values() {
+            if let Some(finished) = t.finished_at {
+                let keep = std::time::Duration::from_secs(TASK_RETENTION.secs()).max(self.retention());
+                consider(Some(plus(finished, keep)), Due::DropTask(t.id.clone()));
+            }
             let Some(s) = self.sandboxes.get(&t.spec.sandbox).filter(|s| s.uid == t.sandbox_uid) else { continue };
             match t.phase {
                 TaskPhase::Queued | TaskPhase::Starting if s.phase == Phase::Ready => {
@@ -716,7 +693,7 @@ impl Tenant {
             Due::StartEnds(name) => {
                 let s = &self.sandboxes[&name];
                 match (s.failing, self.template(s).start) {
-                    (Some(volume), _) | (None, Start::Fail { volume, .. }) => self.fail_start(&name, at, volume),
+                    (Some(volume), _) | (None, Start::Fail { volume, .. }) => self.fail_start(&name, at, volume, reasons::START_FAILED, "its pod couldn't start"),
                     _ => self.become_ready(&name, at),
                 }
             }
@@ -725,6 +702,14 @@ impl Tenant {
             Due::TtlDelete(name) => self.delete(&name, at, reasons::TTL),
             Due::DropRecord(name) => {
                 self.sandboxes.remove(&name);
+                self.dirty = true;
+            }
+            Due::StartTimeout(name) => {
+                let message = format!("it wasn't ready within its template's start_timeout of {}", self.template(&self.sandboxes[&name]).template.start_timeout);
+                self.fail_start(&name, at, true, reasons::START_TIMEOUT, &message);
+            }
+            Due::DropTask(id) => {
+                self.tasks.remove(&id);
                 self.dirty = true;
             }
             Due::Deliver(id) => self.deliver(&id, at),

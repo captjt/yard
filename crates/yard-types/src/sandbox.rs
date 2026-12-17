@@ -113,6 +113,8 @@ pub mod reasons {
     pub const EXTERNAL: &str = "external";
     /// `failed`: its pod couldn't start. `message` says more.
     pub const START_FAILED: &str = "start_failed";
+    /// `failed`: it wasn't ready within its template's `start_timeout`.
+    pub const START_TIMEOUT: &str = "start_timeout";
 }
 
 /// Idle overrides in a sandbox's spec. Each one left out comes from the template.
@@ -342,7 +344,7 @@ mod tests {
 
     fn template() -> Template {
         serde_json::from_value(serde_json::json!({
-            "name": "t", "capabilities": {"os": "linux", "arch": "arm64"}, "isolation": "runc", "max": 2,
+            "name": "t", "capabilities": {"os": "linux", "arch": "arm64"}, "isolation": "runc", "max": 2, "start_timeout": "5m",
             "idle": {"after": "15m", "waiting_after": "15m", "release_after": "1d"}, "tasks": true,
             "files": [{"key": "seed", "required": true}, {"key": "token"}],
         }))

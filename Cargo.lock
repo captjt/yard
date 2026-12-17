@@ -2302,6 +2302,21 @@ dependencies = [
  "tokio",
  "uuid",
  "yard-conformance",
+ "yard-server",
+ "yard-types",
+]
+
+[[package]]
+name = "yard-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "http-body-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
  "yard-types",
 ]
 

@@ -20,6 +20,7 @@ type Answer = Result<Response, crate::ApiError>;
 
 pub fn router(shared: Arc<Shared>) -> Router {
     Router::new()
+        .route("/control/hooks", get(hooks))
         .route("/control/now", get(now))
         .route("/control/advance", post(advance))
         .route("/control/api", post(api))
@@ -136,4 +137,9 @@ async fn survives_restart(State(c): State<Control>, Path((tenant, id)): Path<(St
 async fn commits(State(c): State<Control>, Path((tenant, id)): Path<(String, String)>, body: Bytes) -> Answer {
     c.agent_commits(&tenant, &task(&id)?, body.to_vec())?;
     done()
+}
+
+/// Every hook the conformance suite knows: the fake offers them all.
+async fn hooks() -> Json<serde_json::Value> {
+    Json(serde_json::json!({"hooks": ["advance", "agent", "fail-next-start", "kill-pod", "delete", "api", "restart"]}))
 }

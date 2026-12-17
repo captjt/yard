@@ -5,7 +5,13 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentName, FileKey, Limit, TemplateName};
+use crate::{AgentName, Duration, FileKey, Limit, TemplateName};
+
+/// A template's `start_timeout` when it doesn't give one.
+pub const DEFAULT_START_TIMEOUT: Duration = match Duration::from_secs_const(5 * 60) {
+    Some(d) => d,
+    None => panic!("5m is a duration"),
+};
 
 /// A template: what its sandboxes can do, how many a tenant may have at once, and the file slots
 /// a sandbox of it takes.
@@ -18,6 +24,9 @@ pub struct Template {
     pub isolation: Isolation,
     /// A tenant's sandboxes of this template at once: those `starting`, `ready` or `paused`.
     pub max: u32,
+    /// How long a start may take before the sandbox is `failed` (reason `start_timeout`). Yard
+    /// may say so sooner for what waiting won't fix.
+    pub start_timeout: Duration,
     pub idle: TemplateIdle,
     /// Whether its sandboxes take tasks. With `false`, `PUT /v1/tasks` to one answers 409
     /// `tasks_disabled`.

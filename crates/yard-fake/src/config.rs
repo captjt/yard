@@ -124,6 +124,7 @@ impl Config {
                 "capabilities": {"os": "linux", "arch": "arm64", "agents": ["claude"], "tools": ["git"]},
                 "isolation": "runc",
                 "max": max,
+                "start_timeout": if matches!(start, Start::Never) { "1h" } else { "5m" },
                 "idle": {"after": "15m", "waiting_after": "2h", "release_after": "1d"},
                 "tasks": tasks,
                 "files": files,
