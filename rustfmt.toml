@@ -1,0 +1,6 @@
+# How the Rust is formatted (cargo fmt). Closest to how the code was written by hand: wide lines,
+# short constructs kept on one, and lists of short values packed rather than one a line.
+style_edition = "2024"
+max_width = 180
+use_small_heuristics = "Max"
+short_array_element_width_threshold = 24

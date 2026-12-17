@@ -60,9 +60,7 @@ fn parse_allowlist(text: &str) -> Vec<Rule> {
 
 fn allowed(rules: &[Rule], host: &str, port: u16) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    rules.iter().any(|r| {
-        r.port == port && (host == r.host || (r.suffix && host.ends_with(&format!(".{}", r.host))))
-    })
+    rules.iter().any(|r| r.port == port && (host == r.host || (r.suffix && host.ends_with(&format!(".{}", r.host)))))
 }
 
 /// Addresses a sandbox must never reach through the proxy: the cluster, the node, link-local

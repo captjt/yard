@@ -32,11 +32,7 @@ pub struct Sandbox {
 impl Sandbox {
     fn from_object(o: &DynamicObject) -> Self {
         let mode = o.data["spec"]["operatingMode"].as_str().unwrap_or("Running");
-        let ready = o.data["status"]["conditions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|c| c["type"] == "Ready" && c["status"] == "True");
+        let ready = o.data["status"]["conditions"].as_array().into_iter().flatten().any(|c| c["type"] == "Ready" && c["status"] == "True");
         let warm_spare = o.metadata.owner_references.iter().flatten().any(|r| r.kind == "SandboxWarmPool");
         Sandbox {
             name: o.metadata.name.clone().unwrap_or_default(),
@@ -56,11 +52,7 @@ impl Sandboxes {
     pub fn new(client: kube::Client, namespace: &str) -> Self {
         let gvk = GroupVersionKind::gvk("agents.x-k8s.io", "v1beta1", "Sandbox");
         let ar = ApiResource::from_gvk_with_plural(&gvk, "sandboxes");
-        Sandboxes {
-            namespace: namespace.to_string(),
-            api: Api::namespaced_with(client.clone(), namespace, &ar),
-            pods: Api::namespaced(client, namespace),
-        }
+        Sandboxes { namespace: namespace.to_string(), api: Api::namespaced_with(client.clone(), namespace, &ar), pods: Api::namespaced(client, namespace) }
     }
 
     pub async fn list(&self) -> anyhow::Result<Vec<Sandbox>> {

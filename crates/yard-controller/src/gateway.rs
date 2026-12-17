@@ -78,11 +78,8 @@ struct Route {
 fn route(path_and_query: &str) -> Option<Route> {
     let rest = path_and_query.strip_prefix("/s/")?;
     let (name, rest) = rest.split_once('/')?;
-    let valid = !name.is_empty()
-        && name.len() <= 63
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        && !name.starts_with('-')
-        && !name.ends_with('-');
+    let valid =
+        !name.is_empty() && name.len() <= 63 && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && !name.starts_with('-') && !name.ends_with('-');
     if !valid {
         return None;
     }
@@ -110,8 +107,7 @@ fn json_reply(status: StatusCode, v: serde_json::Value) -> Response<Body> {
 }
 
 fn is_upgrade(req: &Request<Incoming>) -> bool {
-    req.headers().get(header::CONNECTION).and_then(|v| v.to_str().ok()).is_some_and(|v| v.to_ascii_lowercase().contains("upgrade"))
-        && req.headers().contains_key(header::UPGRADE)
+    req.headers().get(header::CONNECTION).and_then(|v| v.to_str().ok()).is_some_and(|v| v.to_ascii_lowercase().contains("upgrade")) && req.headers().contains_key(header::UPGRADE)
 }
 
 const HOP_BY_HOP: &[&str] = &["connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"];
@@ -218,10 +214,7 @@ impl Gw {
             };
         }
         // Running but not answering yet: starting up, or just resumed by someone else.
-        self.sandboxes
-            .wait_port(&r.sandbox, r.port, self.wake_timeout)
-            .await
-            .map_err(|e| text(StatusCode::GATEWAY_TIMEOUT, format!("{e:#}\n")))
+        self.sandboxes.wait_port(&r.sandbox, r.port, self.wake_timeout).await.map_err(|e| text(StatusCode::GATEWAY_TIMEOUT, format!("{e:#}\n")))
     }
 }
 
