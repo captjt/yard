@@ -40,26 +40,29 @@ else YARD_TOKEN_FILE, else YARD_TOKEN, else the current context. There's no --to
 never goes in an argument.";
 
 /// The command line for a Yard: sandboxes, tasks and their code, through API v0 alone.
+/// The heading the options every command takes go under, after the command's own.
+const CONNECTION: &str = "Connection and output";
+
 #[derive(Parser)]
 #[command(name = "yard", version, disable_version_flag = true, after_long_help = EXIT_CODES, after_help = "Exit codes and how yard finds the API: yard --help")]
 struct Cli {
     /// The API's address (else YARD_API, else the current context).
-    #[arg(long, global = true, value_name = "URL")]
+    #[arg(long, global = true, help_heading = CONNECTION, value_name = "URL")]
     api: Option<String>,
     /// A file holding the token, mode 0600 (else YARD_TOKEN_FILE, YARD_TOKEN, the context).
-    #[arg(long, global = true, value_name = "PATH")]
+    #[arg(long, global = true, help_heading = CONNECTION, value_name = "PATH")]
     token_file: Option<PathBuf>,
     /// The context to use (else YARD_CONTEXT, else the current one).
-    #[arg(long, global = true, value_name = "NAME")]
+    #[arg(long, global = true, help_heading = CONNECTION, value_name = "NAME")]
     context: Option<String>,
     /// Allow plain HTTP to an address that isn't this machine. A token sent so can be taken.
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = CONNECTION)]
     insecure_http: bool,
     /// table for people; json for the API's answer exactly as it came.
-    #[arg(short, long, global = true, value_enum, default_value_t = Format::Table)]
+    #[arg(short, long, global = true, help_heading = CONNECTION, value_enum, default_value_t = Format::Table)]
     output: Format,
     /// Show each request's method, address and answer on standard error (never a header).
-    #[arg(short, long, global = true)]
+    #[arg(short, long, global = true, help_heading = CONNECTION)]
     verbose: bool,
     #[command(subcommand)]
     cmd: Cmd,
