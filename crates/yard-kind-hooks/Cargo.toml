@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 description = "Dev only: the conformance suite's control protocol for Yard on the local kind cluster"
+repository.workspace = true
+keywords = ["yard", "kind", "kubernetes", "conformance", "testing"]
+categories = ["development-tools::testing"]
 
 [dependencies]
 anyhow = "1.0.105"

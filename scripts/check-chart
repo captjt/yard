@@ -8,6 +8,8 @@
 #    (each tenant's namespace, YardTenant and sandbox policies) is kept; bad values, and a Kubernetes
 #    older than the chart's kubeVersion, are refused
 # 4. the CRDs it renders are the ones yard-controller's types generate
+# 5. Artifact Hub's annotations say what it holds: the image is the registry's yard-system at this
+#    version, and the CRDs are crds/'s, by name, kind and version
 set -euo pipefail
 cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 
@@ -69,4 +71,16 @@ cargo run -q --locked -p yard-controller -- crds | jq -S '.items | sort_by(.meta
 [[ "$(jq length "$out/rendered-crds.json")" -eq 4 ]] || fail "the chart renders $(jq length "$out/rendered-crds.json") CRDs, not 4"
 diff -u "$out/types-crds.json" "$out/rendered-crds.json" >&2 || fail "the chart's CRDs aren't what the types generate: UPDATE_CRDS=1 cargo test -p yard-controller crds"
 
-echo "check-chart: version $version; lint, renders (default, kind, ingress, DNS on the node, another namespace), what's kept, refusals and CRDs pass"
+# 5. Artifact Hub's annotations: each a block under its key, one entry's fields a line each
+annotation() { awk -v k="  artifacthub.io/$1: |" '$0 == k { p = 1; next } p && /^  [^ ]/ { exit } p' "$CHART/Chart.yaml"; }
+registry=$(awk '/^registry:/ { print $2; exit }' "$CHART/values.yaml")
+images=$(annotation images | awk '$1 == "image:" { print $2 }')
+[[ "$images" == "$registry/yard-system:$version" ]] || fail "Chart.yaml's artifacthub.io/images says '$images', not $registry/yard-system:$version"
+listed=$(annotation crds | awk '$1 == "-" && $2 == "kind:" { k = $3 } $1 == "version:" { v = $2 } $1 == "name:" { print $2, k, v }' | sort)
+held=$(for f in "$CHART"/crds/*.json; do jq -r '"\(.metadata.name) \(.spec.names.kind) \(.spec.versions[] | select(.storage) | .name)"' "$f"; done | sort)
+[[ "$listed" == "$held" ]] || fail "Chart.yaml's artifacthub.io/crds lists
+$listed
+but crds/ holds
+$held"
+
+echo "check-chart: version $version; lint, renders (default, kind, ingress, DNS on the node, another namespace), what's kept, refusals, CRDs and Artifact Hub's annotations pass"

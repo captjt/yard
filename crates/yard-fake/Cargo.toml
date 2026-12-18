@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 description = "Yard API v0 over HTTP, in memory: for clients' tests, and for the conformance suite to hold to the contract"
+repository.workspace = true
+keywords = ["yard", "fake", "testing", "api", "in-memory"]
+categories = ["development-tools::testing", "web-programming::http-server"]
 
 [dependencies]
 axum = "0.8.9"

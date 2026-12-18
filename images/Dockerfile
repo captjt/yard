@@ -26,6 +26,7 @@ LABEL org.opencontainers.image.title="yard-system" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.description="Yard's controller, egress proxy and deckhand" \
       org.opencontainers.image.source="https://github.com/captjt/yard" \
+      org.opencontainers.image.url="https://github.com/captjt/yard" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}"
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git tini && rm -rf /var/lib/apt/lists/*
@@ -44,6 +45,7 @@ LABEL org.opencontainers.image.title="yard-fake" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.description="Yard API v0, in memory, for clients' tests" \
       org.opencontainers.image.source="https://github.com/captjt/yard" \
+      org.opencontainers.image.url="https://github.com/captjt/yard" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}"
 COPY --from=build /out/yard-fake /usr/local/bin/yard-fake
@@ -59,6 +61,7 @@ ARG REVISION=unknown
 LABEL org.opencontainers.image.title="yard-base" \
       org.opencontainers.image.description="A Yard sandbox: Rex and Claude Code" \
       org.opencontainers.image.source="https://github.com/captjt/yard" \
+      org.opencontainers.image.url="https://github.com/captjt/yard" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}"
 

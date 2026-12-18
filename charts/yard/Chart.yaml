@@ -8,9 +8,52 @@ appVersion: "0.1.0"
 # The oldest Kubernetes the client library (kube 5.3) is tested against. Yard itself has run only
 # on 1.37, kind's.
 kubeVersion: ">=1.33.0-0"
+keywords:
+  - sandbox
+  - coding-agents
+  - ai-agents
+  - claude-code
+  - gvisor
+  - agent-sandbox
+home: https://github.com/captjt/yard
 sources:
   - https://github.com/captjt/yard
-# Helm has no licence field: Artifact Hub reads this annotation. It's the workspace's license
-# (scripts/check-license), and scripts/release packages the chart with LICENSE.
+# Artifact Hub's. Helm has no licence field: Artifact Hub reads the annotation, the workspace's
+# license (scripts/check-license), and scripts/release packages the chart with LICENSE. The image
+# and the CRDs are what the chart holds, and scripts/check-chart checks they stay so: yard-system at
+# this version (yard-base is published only when a release says so), and crds/'s four.
 annotations:
   artifacthub.io/license: Apache-2.0
+  artifacthub.io/category: ai-machine-learning
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://github.com/captjt/yard/tree/main/docs
+    - name: support
+      url: https://github.com/captjt/yard/issues
+  artifacthub.io/images: |
+    - name: yard-system
+      image: ghcr.io/captjt/yard-system:0.1.0
+      platforms:
+        - linux/amd64
+        - linux/arm64
+  artifacthub.io/crds: |
+    - kind: YardTenant
+      version: v1alpha1
+      name: yardtenants.yard.dev
+      displayName: Yard tenant
+      description: A Yard tenant, its namespace, and the templates it may use.
+    - kind: YardTemplate
+      version: v1alpha1
+      name: yardtemplates.yard.dev
+      displayName: Yard template
+      description: A Yard template, applied by the operator.
+    - kind: YardSandbox
+      version: v1alpha1
+      name: yardsandboxes.yard.dev
+      displayName: Yard sandbox
+      description: A Yard sandbox's record. Only the controller writes it.
+    - kind: YardTask
+      version: v1alpha1
+      name: yardtasks.yard.dev
+      displayName: Yard task
+      description: A Yard task's record. Only the controller writes it.

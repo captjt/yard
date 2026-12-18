@@ -11,6 +11,8 @@ version = "0.1.0"
 edition = "2024"
 # Every crate's, the chart's and the images'; the text is LICENSE (scripts/check-license).
 license = "Apache-2.0"
+# Where Yard lives, every crate's. What each crate is (description, keywords, categories) is its own.
+repository = "https://github.com/captjt/yard"
 publish = false
 
 [profile.release]
