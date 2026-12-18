@@ -740,10 +740,19 @@ async fn run_with_a_used_id_makes_and_pushes_nothing() {
     let r = h.yard(&args).await;
     assert!(r.stderr.contains("hello is a finished task (done ") && r.stderr.contains("a new run needs another --id"), "{r:?}");
     assert!(!r.stderr.contains("made from") && !r.stderr.contains("pushing"), "{r:?}");
-    // Its outcome is the exit status. Its sandbox is gone, so its commits can't come back: the
-    // run says so, and leaves nothing.
-    assert_eq!(r.code, 0, "{r:?}");
-    assert!(r.stderr.contains("its commits couldn't be brought back: task hello's sandbox was deleted (wrong_phase)"), "{r:?}");
+    // Its sandbox is gone, so its commits can't come back. With --fetch, 0 would mean they're in
+    // the repository: it's 1, as for a failed fetch in a first run (the lead's rule, #294). The
+    // first run's fetch put them on yard/hello, but the record names no commit to check them by,
+    // so that doesn't count.
+    assert_eq!(r.code, 1, "{r:?}");
+    assert!(r.stderr.contains("yard: its commits couldn't be brought back: task hello's sandbox was deleted (wrong_phase)"), "{r:?}");
+    assert!(r.stdout.contains("phase") && r.stdout.contains("done"), "the outcome is still shown: {r:?}");
+    assert_eq!(git(&app, &["log", "-1", "--format=%s", "yard/hello"]), "from the sandbox");
+    // Not here at all: the same.
+    git(&app, &["branch", "-D", "yard/hello"]);
+    let r = h.yard(&args).await;
+    assert_eq!(r.code, 1, "{r:?}");
+    assert!(r.stderr.contains("its commits couldn't be brought back"), "{r:?}");
     let j = h.yard(&["get", "second", "-o", "json"]).await.ok().json();
     assert_eq!(j["phase"], "deleted", "{j}");
     let j = h.yard(&["ls", "-o", "json"]).await.ok().json();

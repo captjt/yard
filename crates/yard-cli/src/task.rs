@@ -253,7 +253,9 @@ pub async fn run(api: &Api, out: &Out, a: RunArgs) -> R<i32> {
 /// A run given the ID of a task that has ended: an ID names one task, so this is that task's
 /// result, and its outcome is the exit status (done 0, failed 3, canceled 4). Nothing is made or
 /// pushed. With --fetch, a done task's commits are brought back, as the run that made it would
-/// have (a retry after a dropped connection needs them); if they can't be, it says why.
+/// have (a retry after a dropped connection needs them). With --fetch, 0 means they're in the
+/// repository, so if they can't come back the exit is 1, as for a failed fetch in a first run.
+/// The record names a branch but no commit, so a copy fetched before can't be told from none.
 async fn finished(api: &Api, out: &Out, a: &RunArgs, id: &TaskId, got: Got<Task>, stop: &mut Signal) -> R<i32> {
     let t = &got.value;
     let code = watch::task_exit(t.phase);
@@ -261,8 +263,9 @@ async fn finished(api: &Api, out: &Out, a: &RunArgs, id: &TaskId, got: Got<Task>
     out.progress(format!("{id} is a finished task ({} {} ago): a new run needs another --id. Nothing was made or pushed", t.phase, ago(watch::ended_at(t))));
     if let (Some(path), true, exit::OK, Some(_)) = (&a.repo, a.fetch, code, &t.branch) {
         tokio::select! {
-            r = git::fetch(api, out, id, Some(path)) => if let Err(f) = r {
-                out.progress(format!("its commits couldn't be brought back: {f}"));
+            r = git::fetch(api, out, id, Some(path)) => if let Err(mut f) = r {
+                f.message = format!("its commits couldn't be brought back: {}", f.message);
+                return Err(f);
             },
             _ = stop.recv() => {
                 out.progress(format!("\nyard: stopped: its commits: yard fetch {id} {}", path.display()));
