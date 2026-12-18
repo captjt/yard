@@ -52,7 +52,8 @@ Without gVisor, set `gvisor.enabled: false`: templates that need it are left out
 `rex-claude`'s sandboxes run `yard-base`: Rex, Claude Code, git and the usual tools. A release
 publishes it with Yard's other images, as `ghcr.io/captjt/yard-base` tagged with the release's
 version, for amd64 and arm64. Rex and Claude Code in it come under their own terms, which Yard's
-licence doesn't cover.
+licence doesn't cover. The chart runs that image, at the chart's own version, unless your values
+name another.
 
 To change what's in it, or to keep it in a registry of your own, build it for your nodes' CPU and
 push it where your cluster can pull it:
@@ -66,14 +67,9 @@ and name it in your values, under `images.base`.
 
 ## Installing the chart
 
-A values file says what's yours: the sandbox image, the tenants, and how the API is reached.
+A values file says what's yours: the tenants, and how the API is reached.
 
 ```yaml
-images:
-  base:
-    repository: registry.example.com/yard-base
-    tag: "0.1.0"
-
 rexClaude:
   arch: amd64
 
@@ -175,7 +171,7 @@ that, the namespace waits for good), and its `YardTenant`.
 
 | Value | Default | Means |
 | --- | --- | --- |
-| `images.base.repository`, `.tag` | `<registry>/yard-base`, the chart's version | `rex-claude`'s sandbox image |
+| `images.base.repository`, `.tag` | `ghcr.io/captjt/yard-base`, at the chart's version | `rex-claude`'s sandbox image: the one a release publishes, unless you [build your own](#the-sandbox-image) |
 | `rexClaude.enabled`, `.arch`, `.max` | `true`, `amd64`, `4` | Yard's template: on or off, the CPU its sandboxes run on, how many per tenant |
 | `rexClaude.volume.size`, `.storageClass` | `2Gi`, the default | Each sandbox's volume |
 | `tenants` | none | Each a `name`, its `templates`, and `createNamespace` (`false` when the namespace exists already) |

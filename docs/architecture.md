@@ -247,8 +247,8 @@ docker build -t yard-fixture:dev -f images/fixture.Dockerfile .   # test only, a
 ```
 
 Every `FROM` names its image by digest, beside the tag it was taken from, so an image is built
-from the same parts each time. To move one, run `docker buildx imagetools inspect IMAGE:TAG` and
-put the Digest it prints after the tag.
+from the same parts each time; [contributing](../CONTRIBUTING.md#the-rules-every-change-keeps)
+says how to move one.
 
 - `yard-system`: `yard-controller`, `yard-egress` and deckhand, on Debian slim, with the licence and
   the third-party notices in `/usr/share/doc/yard/`. The controller and the proxy run as uid 65532;

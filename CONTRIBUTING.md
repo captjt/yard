@@ -72,6 +72,10 @@ scripts/check-docs
   client](docs/clients.md#where-the-fake-and-a-real-yard-differ) says so.
 - **Tokens never go in an argument or a URL.** Tools read them from files and send them as
   headers. Tests and examples use made-up tokens that can't be mistaken for real ones.
+- **Images are pinned.** Every `FROM` in `images/`'s Dockerfiles is written
+  `IMAGE:TAG@sha256:DIGEST`, the digest of the image's index, which covers every CPU. To move one,
+  run `docker buildx imagetools inspect IMAGE:TAG` and take the Digest it prints. The Rust images
+  move together with `rust-toolchain.toml` ([building and testing](#building-and-testing)).
 - **No personal details** in a tracked file: no names of people, hostnames, or paths on someone's
   machine. Examples use `example.com` and `yard.example.com`. The one exception is
   `THIRD-PARTY-NOTICES`, which carries the crates' own copyright notices, as their licences ask.
