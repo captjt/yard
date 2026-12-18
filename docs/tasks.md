@@ -101,7 +101,7 @@ yard rex sb1 send-key -s 'task t1' escape
 
 or the same with `rex -S` on [`yard attach`](cli.md#reaching-a-sandbox)'s address. A held task is
 delivered once its agent is back at an empty prompt. A sign-in hasn't been answered this way yet:
-it wants a code pasted, not a key.
+it takes several screens, ending with a code pasted from a browser.
 
 A task also shows its sandbox's `uid` (`sandbox_uid`; a name can be made again after a delete),
 its sandbox's phase now (`sandbox_phase`), the Rex session and pane its agent runs in, and its
