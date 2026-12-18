@@ -1,0 +1,673 @@
+//! The real `yard` binary against `yard_fake::Fake`, in-process on a free port: each command,
+//! its error paths, and the token rules. Every output any test captures is checked for the
+//! token's secret part.
+
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::{Duration, Instant},
+};
+
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use yard_fake::{AgentStep, Config, Fake, TokenConfig};
+use yard_types::{Scope, TaskId};
+
+/// The secret part of the token-shaped tokens below. No output may ever hold it.
+const SECRET: &str = "q7xk2mzp4rtv9wbn3hcj6dfs5gly8eua";
+fn token(id: &str) -> String {
+    format!("yard_{id}_{SECRET}_c4k7")
+}
+
+struct H {
+    fake: Fake,
+    dir: PathBuf,
+    token_file: PathBuf,
+}
+
+/// A fake with token-shaped tokens beside the example's: `full` (every scope) and `read`.
+async fn setup() -> H {
+    let mut config = Config::example();
+    let all = vec![Scope::Read, Scope::Manage, Scope::Attach];
+    config.tokens.push(TokenConfig { token: token("full0001"), tenant: "yard".into(), scopes: all });
+    config.tokens.push(TokenConfig { token: token("read0001"), tenant: "yard".into(), scopes: vec![Scope::Read] });
+    let fake = Fake::start(config).await.expect("the fake starts");
+    let dir = std::env::temp_dir().join(format!("yard-cli-test-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    let token_file = write_token(&dir, "full", &token("full0001"));
+    H { fake, dir, token_file }
+}
+
+fn write_token(dir: &Path, name: &str, token: &str) -> PathBuf {
+    let p = dir.join(format!("{name}.token"));
+    std::fs::write(&p, format!("{token}\n")).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    p
+}
+
+impl Drop for H {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[derive(Debug)]
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Run {
+    fn ok(self) -> Self {
+        assert_eq!(self.code, 0, "exit {}\nstdout: {}\nstderr: {}", self.code, self.stdout, self.stderr);
+        self
+    }
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.stdout).unwrap_or_else(|e| panic!("{e}: {}", self.stdout))
+    }
+}
+
+/// Fails the test if an output holds the token's secret.
+fn no_secret(r: &Run) {
+    assert!(!r.stdout.contains(SECRET) && !r.stderr.contains(SECRET), "the token's secret was printed:\n{r:?}");
+}
+
+impl H {
+    fn command(&self, args: &[&str]) -> tokio::process::Command {
+        let mut c = tokio::process::Command::new(env!("CARGO_BIN_EXE_yard"));
+        c.args(args)
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", self.dir.join("home"))
+            .env("XDG_CONFIG_HOME", self.dir.join("config"))
+            .env("YARD_API", self.fake.api_url())
+            .env("YARD_TOKEN_FILE", &self.token_file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        c
+    }
+
+    async fn yard(&self, args: &[&str]) -> Run {
+        self.yard_with(self.command(args), None).await
+    }
+
+    async fn yard_in(&self, args: &[&str], stdin: &str) -> Run {
+        self.yard_with(self.command(args), Some(stdin)).await
+    }
+
+    async fn yard_with(&self, mut c: tokio::process::Command, stdin: Option<&str>) -> Run {
+        if stdin.is_some() {
+            c.stdin(Stdio::piped());
+        }
+        let mut child = c.spawn().expect("yard runs");
+        if let Some(s) = stdin {
+            let mut i = child.stdin.take().unwrap();
+            i.write_all(s.as_bytes()).await.unwrap();
+        }
+        finish(child).await
+    }
+
+    fn agent(&self, id: &str, step: AgentStep) -> Result<(), String> {
+        let id: TaskId = id.parse().unwrap();
+        self.fake.control().agent("yard", &id, step).map(|_| ()).map_err(|e| format!("{e:?}"))
+    }
+
+    /// Does `step` once the task can take it (it's delivered), trying for a while.
+    async fn agent_when_ready(&self, id: &str, step: AgentStep) {
+        let t0 = Instant::now();
+        loop {
+            match self.agent(id, step) {
+                Ok(()) => return,
+                Err(e) if t0.elapsed() > Duration::from_secs(20) => panic!("the agent couldn't {step:?}: {e}"),
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        }
+    }
+}
+
+async fn finish(mut child: tokio::process::Child) -> Run {
+    let mut out = child.stdout.take().unwrap();
+    let mut err = child.stderr.take().unwrap();
+    let (mut o, mut e) = (String::new(), String::new());
+    let (a, b, status) = tokio::join!(out.read_to_string(&mut o), err.read_to_string(&mut e), child.wait());
+    a.unwrap();
+    b.unwrap();
+    let r = Run { code: status.unwrap().code().unwrap_or(-1), stdout: o, stderr: e };
+    no_secret(&r);
+    r
+}
+
+/// A child's standard error, read until it holds `want`.
+async fn wait_for_line(err: &mut tokio::process::ChildStderr, seen: &mut String, want: &str) {
+    let t0 = Instant::now();
+    let mut buf = [0u8; 4096];
+    while !seen.contains(want) {
+        assert!(t0.elapsed() < Duration::from_secs(20), "never saw {want:?} in:\n{seen}");
+        let n = tokio::time::timeout(Duration::from_secs(20), err.read(&mut buf)).await.expect("output in time").unwrap();
+        assert!(n > 0, "yard ended before {want:?}:\n{seen}");
+        seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+}
+
+// ---- Connecting and the token rules ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn there_is_no_token_option() {
+    let h = setup().await;
+    let t = token("full0001");
+    for args in [vec!["--token", t.as_str(), "ls"], vec![&format!("--token={t}"), "ls"], vec!["ls", "--token", t.as_str()]] {
+        let r = h.yard(&args.iter().map(|s| &**s).collect::<Vec<_>>()).await;
+        assert_eq!(r.code, 2, "{r:?}");
+        assert!(r.stderr.contains("there's no --token"), "{r:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_file_others_can_read_is_refused() {
+    let h = setup().await;
+    std::fs::set_permissions(&h.token_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let r = h.yard(&["ls"]).await;
+    assert_eq!(r.code, 1);
+    assert!(r.stderr.contains("can be read by others (mode 644)") && r.stderr.contains("chmod 600"), "{r:?}");
+    std::fs::set_permissions(&h.token_file, std::fs::Permissions::from_mode(0o640)).unwrap();
+    assert_eq!(h.yard(&["ls"]).await.code, 1);
+    std::fs::set_permissions(&h.token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    h.yard(&["ls"]).await.ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plain_http_goes_only_to_this_machine() {
+    let h = setup().await;
+    // 192.0.2.0/24 is for documentation: nothing answers there, and yard mustn't try.
+    let t0 = Instant::now();
+    let r = h.yard(&["--api", "http://192.0.2.10:7300", "ls"]).await;
+    assert_eq!(r.code, 1);
+    assert!(r.stderr.contains("refusing to send a token over plain HTTP to 192.0.2.10"), "{r:?}");
+    assert!(t0.elapsed() < Duration::from_secs(5), "it tried to connect");
+    let r = h.yard(&["--api", "http://user:pw@127.0.0.1:1", "ls"]).await;
+    assert!(r.stderr.contains("never in an address"), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_token_comes_from_the_environment_too() {
+    let h = setup().await;
+    let mut c = h.command(&["templates"]);
+    c.env_remove("YARD_TOKEN_FILE").env("YARD_TOKEN", token("read0001"));
+    h.yard_with(c, None).await.ok();
+    let mut c = h.command(&["templates"]);
+    c.env_remove("YARD_TOKEN_FILE");
+    let r = h.yard_with(c, None).await;
+    assert_eq!(r.code, 1);
+    assert!(r.stderr.contains("no token"), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn contexts_keep_the_token_in_a_file_of_its_own() {
+    let h = setup().await;
+    let api = h.fake.api_url();
+    let r = h.yard_in(&["context", "add", "local", "--api", &api], &format!("{}\n", token("full0001"))).await.ok();
+    assert!(r.stderr.contains("mode 0600"), "{r:?}");
+    let file = h.dir.join("config/yard/tokens/local");
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::metadata(h.dir.join("config/yard")).unwrap().permissions().mode() & 0o777, 0o700);
+    let config = std::fs::read_to_string(h.dir.join("config/yard/config.toml")).unwrap();
+    assert!(!config.contains(SECRET) && config.contains("current = \"local\""), "{config}");
+
+    // With nothing in the environment, the current context answers.
+    let bare = |args: &[&str]| {
+        let mut c = h.command(args);
+        c.env_remove("YARD_API").env_remove("YARD_TOKEN_FILE");
+        c
+    };
+    h.yard_with(bare(&["templates"]), None).await.ok();
+    let r = h.yard_with(bare(&["context", "ls"]), None).await.ok();
+    assert!(r.stdout.contains("*  local") && r.stdout.contains(&api), "{r:?}");
+
+    // A context's token goes only to its own address.
+    let r = h.yard_with(bare(&["--api", "http://127.0.0.1:9", "templates"]), None).await;
+    assert!(r.stderr.contains("give --token-file"), "{r:?}");
+
+    // One from a token file, which is checked as any is.
+    let loose = write_token(&h.dir, "loose", &token("full0001"));
+    std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o604)).unwrap();
+    let r = h.yard(&["context", "add", "other", "--api", &api, "--token-file", &loose.to_string_lossy()]).await;
+    assert!(r.stderr.contains("chmod 600"), "{r:?}");
+
+    h.yard(&["context", "rm", "local"]).await.ok();
+    assert!(!file.exists());
+    let r = h.yard_with(bare(&["templates"]), None).await;
+    assert!(r.stderr.contains("no API address"), "{r:?}");
+}
+
+// ---- Errors ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_apis_errors_are_shown_with_their_codes() {
+    let h = setup().await;
+    let bad = write_token(&h.dir, "bad", &token("nobody01"));
+    let r = h.yard(&["--token-file", &bad.to_string_lossy(), "ls"]).await;
+    assert_eq!(r.code, 1);
+    assert!(r.stderr.starts_with("yard: ") && r.stderr.contains("(unauthenticated)"), "{r:?}");
+
+    let read = write_token(&h.dir, "read", &token("read0001"));
+    let r = h.yard(&["--token-file", &read.to_string_lossy(), "up", "sb1", "--template", "basic"]).await;
+    assert!(r.stderr.contains("(forbidden)"), "{r:?}");
+
+    let r = h.yard(&["get", "nope"]).await;
+    assert_eq!(r.code, 1);
+    assert!(r.stderr.contains("(not_found)"), "{r:?}");
+
+    let r = h.yard(&["up", "sb1", "--template", "elsewhere"]).await;
+    assert!(r.stderr.contains("(template_not_allowed)"), "{r:?}");
+
+    // The API unreachable.
+    let r = h.yard(&["--api", "http://127.0.0.1:9", "ls"]).await;
+    assert!(r.stderr.contains("can't reach the API at http://127.0.0.1:9"), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn verbose_shows_requests_and_never_the_token() {
+    let h = setup().await;
+    let r = h.yard(&["-v", "up", "sb1", "--template", "basic"]).await.ok();
+    assert!(r.stderr.contains("> PUT ") && r.stderr.contains("< 201"), "{r:?}");
+    assert!(!r.stderr.to_lowercase().contains("authorization") && !r.stderr.contains("Bearer"), "{r:?}");
+    let r = h.yard(&["-v", "get", "nope"]).await;
+    assert!(r.stderr.contains("< 404"), "{r:?}");
+}
+
+// ---- Templates and sandboxes ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn templates_lists_the_tenants_own() {
+    let h = setup().await;
+    let r = h.yard(&["templates"]).await.ok();
+    assert!(r.stdout.starts_with("NAME"), "{r:?}");
+    assert!(r.stdout.contains("basic") && r.stdout.contains("no-tasks") && !r.stdout.contains("elsewhere"), "{r:?}");
+    let j = h.yard(&["templates", "-o", "json"]).await.ok().json();
+    assert!(j["templates"].as_array().unwrap().len() >= 7);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn up_waits_until_ready_and_a_different_spec_says_what_differs() {
+    let h = setup().await;
+    let r = h.yard(&["up", "sb1", "--template", "basic", "--label", "team=a", "--idle", "30m", "--env", "MODE=x"]).await.ok();
+    assert!(r.stderr.contains("sb1: made from basic") && r.stderr.contains("starting") && r.stderr.contains("ready in"), "{r:?}");
+    assert!(r.stdout.contains("sb1") && r.stdout.contains("ready"), "{r:?}");
+
+    // The same again: taken as it is.
+    let r = h.yard(&["up", "sb1", "--template", "basic", "--label", "team=a", "--idle", "30m", "--env", "MODE=x"]).await.ok();
+    assert!(r.stderr.contains("already there"), "{r:?}");
+
+    let r = h.yard(&["up", "sb1", "--template", "basic", "--label", "team=b", "--idle", "1h"]).await;
+    assert_eq!(r.code, 1);
+    assert!(r.stderr.contains("(spec_mismatch)"), "{r:?}");
+    assert!(r.stderr.contains("its labels are team=a, not team=b"), "{r:?}");
+    assert!(r.stderr.contains("its env differs in MODE"), "{r:?}");
+    assert!(r.stderr.contains("it pauses after 30m idle, not 1h"), "{r:?}");
+
+    // --no-wait answers at once; -o json is the API's answer.
+    let j = h.yard(&["up", "sb2", "--template", "stuck", "--no-wait", "-o", "json"]).await.ok().json();
+    assert_eq!(j["phase"], "starting");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn up_shows_the_queue_and_gives_up_when_told() {
+    let h = setup().await;
+    h.yard(&["up", "first", "--template", "small"]).await.ok();
+    let r = h.yard(&["up", "second", "--template", "small", "--timeout", "2s"]).await;
+    assert_eq!(r.code, 5, "{r:?}");
+    assert!(r.stderr.contains("second: queued (position 1 in line for small)"), "{r:?}");
+    assert!(r.stderr.contains("gave up waiting"), "{r:?}");
+
+    // A failed start ends up with 3.
+    let r = h.yard(&["up", "third", "--template", "broken"]).await;
+    assert_eq!(r.code, 3, "{r:?}");
+    assert!(r.stderr.contains("third failed: start_failed"), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ls_get_pause_resume_rm() {
+    let h = setup().await;
+    h.yard(&["up", "sb1", "--template", "basic", "--label", "team=a"]).await.ok();
+    h.yard(&["up", "sb2", "--template", "basic"]).await.ok();
+    let r = h.yard(&["ls"]).await.ok();
+    assert!(r.stdout.contains("sb1") && r.stdout.contains("sb2"), "{r:?}");
+    let r = h.yard(&["ls", "--label", "team=a"]).await.ok();
+    assert!(r.stdout.contains("sb1") && !r.stdout.contains("sb2"), "{r:?}");
+    let j = h.yard(&["ls", "-o", "json"]).await.ok().json();
+    assert!(j["cursor"].is_string());
+
+    let r = h.yard(&["get", "sb1"]).await.ok();
+    assert!(r.stdout.contains("team=a") && r.stdout.contains("generation"), "{r:?}");
+
+    assert!(h.yard(&["pause", "sb1"]).await.ok().stdout.contains("paused"));
+    let r = h.yard(&["resume", "sb1", "--wait"]).await.ok();
+    assert!(r.stderr.contains("ready") && r.stdout.contains("ready"), "{r:?}");
+
+    // rm needs the choice.
+    let r = h.yard(&["rm", "sb1"]).await;
+    assert_eq!(r.code, 2, "{r:?}");
+    assert!(r.stderr.contains("--keep") && r.stderr.contains("--delete"), "{r:?}");
+    let r = h.yard(&["rm", "sb1", "--keep", "--delete"]).await;
+    assert_eq!(r.code, 2, "{r:?}");
+    let r = h.yard(&["rm", "sb1", "--keep"]).await.ok();
+    assert!(r.stdout.contains("released") && r.stderr.contains("yard resume sb1"), "{r:?}");
+    assert_eq!(h.yard(&["get", "sb1", "-o", "json"]).await.ok().json()["volume"], "kept");
+    let r = h.yard(&["rm", "sb2", "--delete"]).await.ok();
+    assert!(r.stdout.contains("deleted"), "{r:?}");
+
+    // up brings back a released one.
+    let r = h.yard(&["up", "sb1", "--template", "basic", "--label", "team=a"]).await.ok();
+    assert!(r.stderr.contains("resuming"), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_replace_one_slot() {
+    let h = setup().await;
+    let seed = h.dir.join("seed");
+    std::fs::write(&seed, b"seed bytes").unwrap();
+    let r = h.yard(&["up", "sb1", "--template", "files"]).await;
+    assert!(r.stderr.contains("seed is required"), "{r:?}");
+    h.yard(&["up", "sb1", "--template", "files", "--file", &format!("seed={}", seed.display())]).await.ok();
+    let r = h.yard_in(&["file", "sb1", "token", "-"], "a model token").await.ok();
+    assert!(r.stdout.contains("token replaced"), "{r:?}");
+    let j = h.yard(&["get", "sb1", "-o", "json"]).await.ok().json();
+    let keys: Vec<&str> = j["files"].as_array().unwrap().iter().map(|f| f["key"].as_str().unwrap()).collect();
+    assert_eq!(keys, ["seed", "token"]);
+    let r = h.yard(&["file", "sb1", "nope", &seed.to_string_lossy()]).await;
+    assert!(r.stderr.contains("(invalid_request)"), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn annotate_reads_again_after_a_412() {
+    let h = setup().await;
+    h.yard(&["up", "sb1", "--template", "basic"]).await.ok();
+    h.yard(&["annotate", "sb1", "a=1", "b=2"]).await.ok();
+    let r = h.yard(&["annotate", "sb1", "b-", "c=3"]).await.ok();
+    assert!(r.stdout.contains("annotated"), "{r:?}");
+    let j = h.yard(&["get", "sb1", "-o", "json"]).await.ok().json();
+    assert_eq!(j["annotations"], serde_json::json!({"a": "1", "c": "3"}));
+
+    // Every request held a second: yard reads the revision, someone else changes the sandbox,
+    // yard's PATCH gets 412 and goes again with the revision the 412 carried.
+    h.fake.control().set_api_delay(Duration::from_millis(1000));
+    let child = h.command(&["annotate", "sb1", "d=4"]).spawn().unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let other = h.command(&["annotate", "sb1", "e=5"]).spawn().unwrap();
+    let (r, o) = tokio::join!(finish(child), finish(other));
+    h.fake.control().set_api_delay(Duration::ZERO);
+    let (r, o) = (r.ok(), o.ok());
+    // The one whose PATCH came second read again and went on.
+    assert!(r.stderr.contains("changed meanwhile; trying again") || o.stderr.contains("changed meanwhile; trying again"), "{r:?} {o:?}");
+    let j = h.yard(&["get", "sb1", "-o", "json"]).await.ok().json();
+    assert_eq!(j["annotations"]["d"], "4");
+    assert_eq!(j["annotations"]["e"], "5");
+}
+
+// ---- Events ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn events_poll_and_an_expired_cursor_starts_from_now() {
+    let h = setup().await;
+    let first = h.yard(&["events", "--wait", "0", "-o", "json"]).await.ok().json();
+    let cursor = first["cursor"].as_str().unwrap().to_string();
+    h.yard(&["up", "sb1", "--template", "basic", "--label", "team=a"]).await.ok();
+    let r = h.yard(&["events", "--cursor", &cursor, "--wait", "0"]).await.ok();
+    assert!(r.stdout.contains("sandbox sb1") && r.stdout.contains("ready"), "{r:?}");
+    assert!(r.stderr.contains("next: yard events --cursor"), "{r:?}");
+    let r = h.yard(&["events", "--cursor", &cursor, "--wait", "0", "--label", "team=b"]).await.ok();
+    assert!(!r.stdout.contains("sb1"), "{r:?}");
+
+    h.fake.control().restart();
+    let r = h.yard(&["events", "--cursor", &cursor, "--wait", "0"]).await.ok();
+    assert!(r.stderr.contains("past what Yard keeps") && r.stderr.contains("starting from now"), "{r:?}");
+
+    // --follow keeps watching until Ctrl-C.
+    let mut child = h.command(&["events", "--follow", "--wait", "1"]).spawn().unwrap();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    h.yard(&["pause", "sb1"]).await.ok();
+    let mut out = child.stdout.take().unwrap();
+    let mut seen = String::new();
+    let mut buf = [0u8; 4096];
+    while !seen.contains("paused") {
+        let n = tokio::time::timeout(Duration::from_secs(10), out.read(&mut buf)).await.expect("an event").unwrap();
+        seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+    interrupt(&child);
+    let status = child.wait().await.unwrap();
+    assert_eq!(status.code(), Some(130));
+}
+
+fn interrupt(child: &tokio::process::Child) {
+    let pid = child.id().expect("running").to_string();
+    assert!(std::process::Command::new("kill").args(["-INT", &pid]).status().unwrap().success());
+}
+
+// ---- Tasks ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_queues_starts_and_finishes() {
+    let h = setup().await;
+    h.yard(&["up", "blocker", "--template", "small"]).await.ok();
+    let mut child = h.command(&["run", "Write the tests", "--template", "small", "--id", "t1", "--label", "kind=test"]).spawn().unwrap();
+    let mut err = child.stderr.take().unwrap();
+    let mut seen = String::new();
+    wait_for_line(&mut err, &mut seen, "t1: queued (sandbox t1 is position 1 in line)").await;
+    h.yard(&["rm", "blocker", "--delete"]).await.ok();
+    wait_for_line(&mut err, &mut seen, "t1: delivered to claude in t1").await;
+    h.agent_when_ready("t1", AgentStep::Working).await;
+    wait_for_line(&mut err, &mut seen, "t1: working").await;
+    h.agent_when_ready("t1", AgentStep::Idle).await;
+    let mut rest = String::new();
+    err.read_to_string(&mut rest).await.unwrap();
+    seen.push_str(&rest);
+    let r = Run {
+        code: child.wait().await.unwrap().code().unwrap(),
+        stdout: {
+            let mut s = String::new();
+            child.stdout.take().unwrap().read_to_string(&mut s).await.unwrap();
+            s
+        },
+        stderr: seen,
+    };
+    no_secret(&r);
+    assert_eq!(r.code, 0, "{r:?}");
+    for want in ["t1: made, for claude in t1", "t1: queued", "t1: starting", "t1: delivered", "t1: working", "t1: done in"] {
+        assert_eq!(r.stderr.matches(want).count(), 1, "{want:?} once in:\n{}", r.stderr);
+    }
+    assert!(r.stdout.contains("t1") && r.stdout.contains("done"), "{r:?}");
+
+    // The same --id again answers the task as it is: a retry is safe.
+    let r = h.yard(&["run", "Write the tests", "--template", "small", "--id", "t1", "--label", "kind=test"]).await.ok();
+    assert!(r.stderr.contains("already there (done)"), "{r:?}");
+    let r = h.yard(&["run", "Something else", "--template", "small", "--id", "t1"]).await;
+    assert!(r.stderr.contains("(spec_mismatch)") && r.stderr.contains("another --id"), "{r:?}");
+
+    let r = h.yard(&["tasks", "--label", "kind=test"]).await.ok();
+    assert!(r.stdout.contains("t1"), "{r:?}");
+    let r = h.yard(&["task", "t1"]).await.ok();
+    assert!(r.stdout.contains("Write the tests") && r.stdout.contains("done"), "{r:?}");
+}
+
+async fn follow_to_the_end(h: &H, args: &[&str], id: &str, then: impl AsyncFnOnce()) -> Run {
+    let mut child = h.command(args).spawn().unwrap();
+    let mut err = child.stderr.take().unwrap();
+    let mut seen = String::new();
+    wait_for_line(&mut err, &mut seen, &format!("{id}: delivered")).await;
+    h.agent_when_ready(id, AgentStep::Working).await;
+    wait_for_line(&mut err, &mut seen, &format!("{id}: working")).await;
+    then().await;
+    let mut rest = String::new();
+    err.read_to_string(&mut rest).await.unwrap();
+    seen.push_str(&rest);
+    let mut o = String::new();
+    child.stdout.take().unwrap().read_to_string(&mut o).await.unwrap();
+    let r = Run { code: child.wait().await.unwrap().code().unwrap(), stdout: o, stderr: seen };
+    no_secret(&r);
+    r
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_exits_3_when_the_task_fails_and_4_when_canceled() {
+    let h = setup().await;
+    let r = follow_to_the_end(&h, &["run", "p", "--template", "basic", "--id", "t-fail"], "t-fail", async || {
+        h.agent("t-fail", AgentStep::Error).unwrap();
+    })
+    .await;
+    assert_eq!(r.code, 3, "{r:?}");
+    assert!(r.stderr.contains("t-fail: failed: agent_failed"), "{r:?}");
+
+    let r = follow_to_the_end(&h, &["run", "p", "--template", "basic", "--id", "t-cancel"], "t-cancel", async || {
+        h.yard(&["cancel", "t-cancel"]).await.ok();
+    })
+    .await;
+    assert_eq!(r.code, 4, "{r:?}");
+    assert!(r.stderr.contains("t-cancel: canceled"), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_c_leaves_the_task_running() {
+    let h = setup().await;
+    let mut child = h.command(&["run", "p", "--template", "basic", "--id", "t-int"]).spawn().unwrap();
+    let mut err = child.stderr.take().unwrap();
+    let mut seen = String::new();
+    wait_for_line(&mut err, &mut seen, "t-int: delivered").await;
+    h.agent_when_ready("t-int", AgentStep::Working).await;
+    wait_for_line(&mut err, &mut seen, "t-int: working").await;
+    interrupt(&child);
+    let mut rest = String::new();
+    err.read_to_string(&mut rest).await.unwrap();
+    seen.push_str(&rest);
+    assert_eq!(child.wait().await.unwrap().code(), Some(130), "{seen}");
+    assert!(seen.contains("yard task t-int --follow") && seen.contains("yard cancel t-int"), "{seen}");
+    let j = h.yard(&["task", "t-int", "-o", "json"]).await.ok().json();
+    assert_eq!(j["phase"], "working");
+
+    // Followed again, to its end.
+    let child = h.command(&["task", "t-int", "--follow"]).spawn().unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    h.agent("t-int", AgentStep::Idle).unwrap();
+    let r = finish(child).await;
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(r.stderr.contains("t-int: done"), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_gives_up_waiting_when_told() {
+    let h = setup().await;
+    let r = h.yard(&["run", "p", "--template", "stuck", "--id", "t-stuck", "--timeout", "2s"]).await;
+    assert_eq!(r.code, 5, "{r:?}");
+    assert!(r.stderr.contains("gave up waiting") && r.stderr.contains("yard task t-stuck --follow"), "{r:?}");
+    let r = h.yard(&["run", "p", "--template", "stuck", "--id", "t-det", "--detach"]).await.ok();
+    assert!(r.stdout.contains("t-det") && r.stderr.contains("yard task t-det --follow"), "{r:?}");
+    let r = h.yard_in(&["run", "-", "--template", "no-tasks", "--id", "t-no"], "from stdin").await;
+    assert!(r.stderr.contains("(tasks_disabled)"), "{r:?}");
+}
+
+// ---- Code in and out ----
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().expect("git runs");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A clone with one commit on `main`.
+fn repo(dir: &Path) -> PathBuf {
+    let r = dir.join("app");
+    std::fs::create_dir_all(&r).unwrap();
+    git(&r, &["init", "--quiet", "--initial-branch=main"]);
+    git(&r, &["config", "user.email", "test@example.com"]);
+    git(&r, &["config", "user.name", "Test"]);
+    std::fs::write(r.join("a.txt"), "a\n").unwrap();
+    git(&r, &["add", "a.txt"]);
+    git(&r, &["commit", "--quiet", "-m", "first"]);
+    r
+}
+
+/// The bundle deckhand would make for task `id`: a commit on `yard/<id>`, without what came in.
+fn task_bundle(dir: &Path, origin: &Path, id: &str) -> Vec<u8> {
+    let work = dir.join(format!("sandbox-{id}"));
+    git(dir, &["clone", "--quiet", &origin.to_string_lossy(), &work.to_string_lossy()]);
+    git(&work, &["config", "user.email", "agent@example.com"]);
+    git(&work, &["config", "user.name", "Agent"]);
+    git(&work, &["checkout", "--quiet", "-b", &format!("yard/{id}")]);
+    std::fs::write(work.join("b.txt"), "from the sandbox\n").unwrap();
+    git(&work, &["add", "b.txt"]);
+    git(&work, &["commit", "--quiet", "-m", "from the sandbox"]);
+    let out = dir.join(format!("{id}.bundle"));
+    git(&work, &["bundle", "create", "--quiet", &out.to_string_lossy(), &format!("refs/heads/yard/{id}"), "--not", "--remotes=origin"]);
+    std::fs::read(out).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn push_and_fetch_round_trip_a_real_repository() {
+    let h = setup().await;
+    let app = repo(&h.dir);
+    h.yard(&["up", "sb1", "--template", "basic"]).await.ok();
+    let r = h.yard(&["push", "sb1", &app.to_string_lossy()]).await.ok();
+    assert!(r.stdout.contains("cloned ~/work/app"), "{r:?}");
+    let j = h.yard(&["push", "sb1", &app.to_string_lossy(), "--as", "app", "-o", "json"]).await.ok().json();
+    assert_eq!(j["created"], false);
+    assert!(j["heads"].as_array().unwrap().iter().any(|h| h["name"] == "refs/heads/main"), "{j}");
+
+    let r = h.yard(&["run", "p", "--sandbox", "sb1", "--repo", &app.to_string_lossy(), "--id", "t1", "--detach"]).await.ok();
+    assert!(r.stdout.contains("app"), "{r:?}");
+    h.agent_when_ready("t1", AgentStep::Working).await;
+    h.fake.control().agent_commits("yard", &"t1".parse().unwrap(), task_bundle(&h.dir, &app, "t1")).unwrap();
+    h.agent("t1", AgentStep::Idle).unwrap();
+
+    std::fs::write(app.join("a.txt"), "changed here, not committed\n").unwrap();
+    let r = h.yard(&["fetch", "t1", &app.to_string_lossy()]).await.ok();
+    assert!(r.stdout.contains("on yard/t1"), "{r:?}");
+    assert_eq!(git(&app, &["log", "-1", "--format=%s", "yard/t1"]), "from the sandbox");
+    // The checked-out branch and the working tree are as they were.
+    assert_eq!(git(&app, &["symbolic-ref", "--short", "HEAD"]), "main");
+    assert_eq!(git(&app, &["log", "-1", "--format=%s"]), "first");
+    assert_eq!(std::fs::read_to_string(app.join("a.txt")).unwrap(), "changed here, not committed\n");
+    assert!(!app.join("b.txt").exists());
+
+    // yard/<id> checked out: fetch won't touch it.
+    git(&app, &["checkout", "--quiet", "-f", "yard/t1"]);
+    let r = h.yard(&["fetch", "t1", &app.to_string_lossy()]).await;
+    assert!(r.stderr.contains("checked out"), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_with_a_repository_and_fetch_end_to_end() {
+    let h = setup().await;
+    let app = repo(&h.dir);
+    let child = h.command(&["run", "Add b.txt", "--template", "basic", "--repo", &app.to_string_lossy(), "--id", "t2", "--fetch"]).spawn().unwrap();
+    h.agent_when_ready("t2", AgentStep::Working).await;
+    h.fake.control().agent_commits("yard", &"t2".parse().unwrap(), task_bundle(&h.dir, &app, "t2")).unwrap();
+    h.agent("t2", AgentStep::Idle).unwrap();
+    let r = finish(child).await;
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(r.stderr.contains("t2: made from basic") && r.stderr.contains("pushing"), "{r:?}");
+    assert!(r.stdout.contains("its commits are on yard/t2"), "{r:?}");
+    assert_eq!(git(&app, &["log", "-1", "--format=%s", "yard/t2"]), "from the sandbox");
+    assert_eq!(git(&app, &["symbolic-ref", "--short", "HEAD"]), "main");
+
+    // A task with nothing new: 204.
+    let r = h.yard(&["fetch", "t1-none", &app.to_string_lossy()]).await;
+    assert!(r.stderr.contains("(not_found)"), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn version_and_completions() {
+    let h = setup().await;
+    let r = h.yard(&["version"]).await.ok();
+    assert!(r.stdout.starts_with("yard 0."), "{r:?}");
+    let r = h.yard(&["completions", "zsh"]).await.ok();
+    assert!(r.stdout.contains("#compdef yard"), "{r:?}");
+    let r = h.yard(&["--help"]).await.ok();
+    assert!(r.stdout.contains("Exit codes:") && r.stdout.contains("130"), "{r:?}");
+    for cmd in ["templates", "up", "ls", "get", "pause", "resume", "rm", "file", "annotate", "events", "run", "tasks", "task", "cancel", "push", "fetch", "version"] {
+        let r = h.yard(&[cmd, "--help"]).await.ok();
+        assert!(r.stdout.contains("Example:\n  yard "), "{cmd} --help has no example:\n{}", r.stdout);
+    }
+}

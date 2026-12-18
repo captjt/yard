@@ -1,0 +1,226 @@
+//! Following a sandbox or a task until it gets where it's going, as the API means a client to:
+//! take a cursor, read the thing, then long-poll events from the cursor and read it again when
+//! one is about it. A 410 takes a fresh cursor and reads again. While it's queued, the poll is
+//! short, since a place moving up in line has no event of its own.
+
+use std::time::{Duration, Instant};
+
+use reqwest::Method;
+use serde_json::Value;
+use yard_types::{Phase, Sandbox, SandboxName, Task, TaskId, TaskPhase};
+
+use crate::{
+    api::{Api, Got},
+    fail::{Fail, R, exit},
+    out::{Out, Style, took},
+};
+
+/// How long the API may stay unreachable while something is followed before yard gives up.
+const PATIENCE: Duration = Duration::from_secs(120);
+
+/// A cursor from now: a poll with no cursor and no wait answers one at once.
+async fn cursor_now(api: &Api) -> R<String> {
+    let got: Got<Value> = api.json(api.get("/v1/events").query(&[("wait", "0")])).await?;
+    got.value["cursor"].as_str().map(str::to_string).ok_or_else(|| Fail::new("the API's event page has no cursor"))
+}
+
+/// Waits up to `wait` seconds for an event that `about` picks. Moves the cursor on. A cursor
+/// that expired is replaced with one from now, and counts as news: read again.
+async fn news(api: &Api, cursor: &mut String, wait: u64, about: &dyn Fn(&Value) -> bool) -> R<bool> {
+    let page: R<Got<Value>> = api.json(api.get("/v1/events").query(&[("cursor", cursor.as_str()), ("wait", &wait.to_string())])).await;
+    match page {
+        Ok(p) => {
+            if let Some(c) = p.value["cursor"].as_str() {
+                *cursor = c.to_string();
+            }
+            Ok(p.value["events"].as_array().is_some_and(|es| es.iter().any(about)))
+        }
+        Err(e) if e.is("cursor_expired") => {
+            *cursor = cursor_now(api).await?;
+            Ok(true)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether a failure is worth waiting out: the API unreachable, or saying it can't answer now.
+fn passing(e: &Fail) -> bool {
+    e.api.is_none() || e.is("unavailable") || e.status().is_some_and(|s| s == 502 || s == 503 || s == 504)
+}
+
+/// Keeps a follow going through an API that's down for a while.
+struct Patience {
+    since: Option<Instant>,
+    said: bool,
+}
+
+impl Patience {
+    fn new() -> Self {
+        Patience { since: None, said: false }
+    }
+
+    /// `Ok` to try again after a pause; the failure itself once it's gone on too long.
+    async fn bear(&mut self, out: &Out, e: Fail, gave_up: &dyn Fn() -> String) -> R<()> {
+        if !passing(&e) {
+            return Err(e);
+        }
+        let since = *self.since.get_or_insert_with(Instant::now);
+        if since.elapsed() > PATIENCE {
+            return Err(Fail::new(format!("{e}; gave up waiting. {}", gave_up())).exit(exit::GAVE_UP));
+        }
+        if !self.said {
+            out.progress(out.paint_err(&format!("yard: {e}; trying again"), Style::Quiet));
+            self.said = true;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        Ok(())
+    }
+
+    fn ok(&mut self) {
+        self.since = None;
+        self.said = false;
+    }
+}
+
+fn past(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|d| Instant::now() >= d)
+}
+
+/// How long to poll for: short while queued, and never past the deadline.
+fn poll_secs(queued: bool, deadline: Option<Instant>) -> u64 {
+    let want = if queued { 5 } else { 25 };
+    match deadline {
+        Some(d) => d.saturating_duration_since(Instant::now()).as_secs().clamp(1, want),
+        None => want,
+    }
+}
+
+/// What `up` and `run` wait a sandbox for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Until {
+    /// `ready`.
+    Ready,
+    /// Out of the queue: `starting` or `ready` (the repos route waits for the rest).
+    Placed,
+}
+
+/// Follows a sandbox until it's `until`, printing each phase it passes through once.
+pub async fn sandbox(api: &Api, out: &Out, name: &SandboxName, until: Until, deadline: Option<Instant>) -> R<Got<Sandbox>> {
+    let t0 = Instant::now();
+    let mut cursor = cursor_now(api).await?;
+    let mut last: Option<(Phase, Option<u32>)> = None;
+    let mut patience = Patience::new();
+    let gave_up = || format!("{name} carries on: yard get {name}");
+    loop {
+        let got: Got<Sandbox> = match api.json(api.get(&format!("/v1/sandboxes/{name}"))).await {
+            Ok(g) => g,
+            Err(e) => {
+                patience.bear(out, e, &gave_up).await?;
+                continue;
+            }
+        };
+        patience.ok();
+        let s = &got.value;
+        if last != Some((s.phase, s.position)) {
+            last = Some((s.phase, s.position));
+            let mut line = format!("{name}: {}", out.paint_err(s.phase.as_str(), crate::out::phase_style(s.phase)));
+            if let Some(p) = s.position {
+                line.push_str(&format!(" (position {p} in line for {})", s.template));
+            }
+            if s.phase == Phase::Ready {
+                line.push_str(&format!(" in {}", took(t0.elapsed())));
+            }
+            out.progress(line);
+        }
+        match s.phase {
+            Phase::Ready => return Ok(got),
+            Phase::Starting if until == Until::Placed => return Ok(got),
+            Phase::Failed => {
+                let why = [s.reason.as_deref(), s.message.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(": ");
+                return Err(Fail::new(format!("{name} failed: {why}. Try again with: yard resume {name}")).exit(exit::FAILED));
+            }
+            Phase::Deleted => return Err(Fail::new(format!("{name} was deleted while yard waited")).exit(exit::FAILED)),
+            Phase::Paused | Phase::Released => return Err(Fail::new(format!("{name} is {} and won't come up by itself: yard resume {name}", s.phase)).exit(exit::FAILED)),
+            Phase::Queued | Phase::Starting => {}
+        }
+        if past(deadline) {
+            return Err(Fail::new(format!("gave up waiting: {name} is still {}. {}", s.phase, gave_up())).exit(exit::GAVE_UP));
+        }
+        let wait = poll_secs(s.phase == Phase::Queued, deadline);
+        let about = |e: &Value| e["sandbox"].as_str() == Some(name.as_str());
+        if let Err(e) = news(api, &mut cursor, wait, &about).await {
+            patience.bear(out, e, &gave_up).await?;
+        }
+    }
+}
+
+/// The exit code a finished task ends `yard run` with.
+pub fn task_exit(p: TaskPhase) -> i32 {
+    match p {
+        TaskPhase::Done => exit::OK,
+        TaskPhase::Canceled => exit::CANCELED,
+        _ => exit::FAILED,
+    }
+}
+
+/// What a task is doing, in a line.
+pub fn task_line(out: &Out, t: &Task, started: Instant) -> String {
+    let id = &t.id;
+    let phase = out.paint_err(t.phase.as_str(), crate::out::task_style(t.phase));
+    let why = [t.reason.as_deref(), t.message.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(": ");
+    match t.phase {
+        TaskPhase::Queued => match t.position {
+            Some(p) => format!("{id}: {phase} (sandbox {} is position {p} in line)", t.sandbox),
+            None => format!("{id}: {phase} (sandbox {} is in line)", t.sandbox),
+        },
+        TaskPhase::Starting => match t.sandbox_phase {
+            Some(Phase::Paused) => format!("{id}: {phase} (sandbox {} is paused: it goes on after yard resume {})", t.sandbox, t.sandbox),
+            Some(p) => format!("{id}: {phase} (sandbox {} is {p})", t.sandbox),
+            None => format!("{id}: {phase}"),
+        },
+        TaskPhase::Delivered => format!("{id}: {phase} to {} in {}", t.agent, t.sandbox),
+        TaskPhase::Working => format!("{id}: {phase}"),
+        TaskPhase::Waiting => format!("{id}: {phase} on a person (see it: yard screen {} --task {id})", t.sandbox),
+        TaskPhase::Done => format!("{id}: {phase} in {}", took(started.elapsed())),
+        TaskPhase::Failed | TaskPhase::Canceled if !why.is_empty() => format!("{id}: {phase}: {why}"),
+        TaskPhase::Failed | TaskPhase::Canceled => format!("{id}: {phase}"),
+    }
+}
+
+/// Follows a task to its end, printing each phase once. Answers the task as it ended.
+pub async fn task(api: &Api, out: &Out, id: &TaskId, deadline: Option<Instant>) -> R<Got<Task>> {
+    let t0 = Instant::now();
+    let mut cursor = cursor_now(api).await?;
+    let mut last: Option<(TaskPhase, Option<u32>, Option<Phase>)> = None;
+    let mut patience = Patience::new();
+    let gave_up = || format!("{id} carries on: yard task {id} --follow");
+    loop {
+        let got: Got<Task> = match api.json(api.request(Method::GET, &format!("/v1/tasks/{id}"))).await {
+            Ok(g) => g,
+            Err(e) => {
+                patience.bear(out, e, &gave_up).await?;
+                continue;
+            }
+        };
+        patience.ok();
+        let t = &got.value;
+        // Each phase once; within `starting`, a pause of its sandbox is worth saying too.
+        let shown_sandbox = if t.phase == TaskPhase::Starting && t.sandbox_phase == Some(Phase::Paused) { t.sandbox_phase } else { None };
+        if last != Some((t.phase, t.position, shown_sandbox)) {
+            last = Some((t.phase, t.position, shown_sandbox));
+            out.progress(task_line(out, t, t0));
+        }
+        if t.phase.is_finished() {
+            return Ok(got);
+        }
+        if past(deadline) {
+            return Err(Fail::new(format!("gave up waiting: {id} is still {}. {}", t.phase, gave_up())).exit(exit::GAVE_UP));
+        }
+        let wait = poll_secs(t.phase == TaskPhase::Queued, deadline);
+        let sandbox = t.sandbox.to_string();
+        let about = |e: &Value| e["task"].as_str() == Some(id.as_str()) || e["sandbox"].as_str() == Some(sandbox.as_str());
+        if let Err(e) = news(api, &mut cursor, wait, &about).await {
+            patience.bear(out, e, &gave_up).await?;
+        }
+    }
+}
