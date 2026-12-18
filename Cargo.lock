@@ -2720,6 +2720,7 @@ name = "yard-egress"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures",
  "jiff 1.1.1",
  "k8s-openapi",
  "kube",

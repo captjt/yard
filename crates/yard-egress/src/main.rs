@@ -1,24 +1,35 @@
-//! yard-egress: the sandboxes' only way out (POC).
+//! yard-egress: the sandboxes' only way out.
 //!
-//! A NetworkPolicy lets a sandbox reach DNS and this proxy, nothing else. Clients find it through
-//! HTTPS_PROXY. It answers CONNECT for hosts on the allowlist and nothing more: no plain HTTP, no
-//! IP addresses unless listed, and never an address inside the cluster or the node's networks,
-//! even when an allowed name resolves to one. Every decision is a JSON line on stderr, with the
-//! sandbox's name looked up from the caller's pod IP.
+//! A NetworkPolicy lets a sandbox reach DNS and this proxy, and nothing else (but the services its
+//! template names). Clients find it through `HTTPS_PROXY`. It answers CONNECT for the hosts the
+//! caller's template allows and nothing more: no plain HTTP, no IP addresses unless listed, and
+//! never an address inside the cluster or the node's networks, even when an allowed name resolves
+//! to one. Every decision is a JSON line on stderr, naming the sandbox.
 //!
-//! The allowlist is a file, one entry per line, re-read when it changes:
+//! Each sandbox's pod carries its template's hosts in the annotation `yard.dev/egress-hosts`,
+//! which the controller writes when it makes the pod (so a template's change reaches a sandbox at
+//! its next start), comma-separated:
 //!   api.anthropic.com        that host, port 443
 //!   .github.com              github.com and every subdomain, port 443
 //!   registry.example:8443    another port
 //!
+//! The caller is known by its pod's address, from a watch on the sandbox pods of every tenant
+//! (each `YardTenant` names a namespace). An address leaves the map the moment its pod is gone or
+//! terminating, since Kubernetes can hand it to another pod; and when in doubt (an address no pod
+//! has, or one two pods claim) the answer is no.
+//!
 //! It doesn't look inside the TLS it tunnels, so it can't swap credentials yet; that's the
 //! LLM gateway's job in the plan.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
+
+use futures::StreamExt as _;
+use k8s_openapi::api::core::v1::Pod;
+use kube::api::{Api, ApiResource, DynamicObject, GroupVersionKind};
+use kube::runtime::{WatchStreamExt as _, watcher};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -33,14 +44,10 @@ struct Rule {
     port: u16,
 }
 
-#[derive(Default)]
-struct Allowlist {
-    rules: Vec<Rule>,
-    loaded: Option<SystemTime>,
-}
+const HOSTS: &str = "yard.dev/egress-hosts";
 
 fn parse_allowlist(text: &str) -> Vec<Rule> {
-    text.lines()
+    text.split([',', '\n'])
         .map(|l| l.split('#').next().unwrap_or("").trim())
         .filter(|l| !l.is_empty())
         .filter_map(|l| {
@@ -92,45 +99,65 @@ fn is_internal(ip: IpAddr) -> bool {
     }
 }
 
+/// A sandbox pod, as the watch last saw it.
+#[derive(Debug, Clone)]
+struct Source {
+    namespace: String,
+    name: String,
+    pod_uid: String,
+    rules: Vec<Rule>,
+}
+
+impl Source {
+    fn who(&self) -> String {
+        format!("{}/{}", self.namespace, self.name)
+    }
+}
+
+#[derive(Default)]
 struct Proxy {
-    allowlist_path: PathBuf,
-    allowlist: RwLock<Allowlist>,
-    /// Pod IP -> sandbox name, refreshed from the Kubernetes API.
-    pods: RwLock<HashMap<IpAddr, String>>,
-    /// Asks watch_pods to list now: a resumed sandbox comes back on a new IP.
-    refresh: tokio::sync::Notify,
+    /// Pod IP -> the pods that have it: one, or the answer is no.
+    by_ip: RwLock<HashMap<IpAddr, Vec<Source>>>,
 }
 
 impl Proxy {
-    fn reload(&self) {
-        let modified = std::fs::metadata(&self.allowlist_path).and_then(|m| m.modified()).ok();
-        if modified.is_some() && modified == self.allowlist.read().unwrap().loaded {
-            return;
-        }
-        match std::fs::read_to_string(&self.allowlist_path) {
-            Ok(text) => {
-                let rules = parse_allowlist(&text);
-                log("allowlist loaded", json!({ "path": self.allowlist_path, "rules": rules.len() }));
-                *self.allowlist.write().unwrap() = Allowlist { rules, loaded: modified };
-            }
-            Err(e) => log("allowlist unreadable; denying everything", json!({ "error": e.to_string() })),
+    fn who(&self, ip: IpAddr) -> Result<Source, &'static str> {
+        match self.by_ip.read().unwrap().get(&ip).map(Vec::as_slice) {
+            None | Some([]) => Err("no sandbox pod has this address"),
+            Some([one]) => Ok(one.clone()),
+            Some(_) => Err("more than one pod claims this address"),
         }
     }
 
-    /// The sandbox behind a pod IP. An address we don't know yet triggers a refresh and waits
-    /// up to 2 s for it, so the first requests after a resume carry the sandbox's name.
-    async fn sandbox(&self, ip: IpAddr) -> Value {
-        for attempt in 0..20 {
-            let hit = self.pods.read().unwrap().get(&ip).cloned();
-            if let Some(name) = hit {
-                return json!(name);
-            }
-            if attempt == 0 {
-                self.refresh.notify_one();
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+    fn forget(&self, pod_uid: &str) {
+        let mut map = self.by_ip.write().unwrap();
+        map.retain(|_, v| {
+            v.retain(|s| s.pod_uid != pod_uid);
+            !v.is_empty()
+        });
+    }
+
+    /// What a pod says now: its address and its hosts, or nothing once it's going.
+    fn saw(&self, namespace: &str, pod: &Pod) {
+        let Some(uid) = pod.metadata.uid.clone() else { return };
+        self.forget(&uid);
+        if pod.metadata.deletion_timestamp.is_some() {
+            return;
         }
-        Value::Null
+        let Some(ip) = pod.status.as_ref().and_then(|s| s.pod_ip.as_ref()).and_then(|ip| ip.parse::<IpAddr>().ok()) else { return };
+        let name = pod.metadata.labels.as_ref().and_then(|l| l.get("yard.dev/sandbox")).cloned().unwrap_or_default();
+        let rules = pod.metadata.annotations.as_ref().and_then(|a| a.get(HOSTS)).map(|h| parse_allowlist(h)).unwrap_or_default();
+        let source = Source { namespace: namespace.into(), name, pod_uid: uid, rules };
+        self.by_ip.write().unwrap().entry(ip).or_default().push(source);
+    }
+
+    /// After a watch lists again: pods of the namespace it didn't see are gone.
+    fn keep_only(&self, namespace: &str, seen: &BTreeSet<String>) {
+        let mut map = self.by_ip.write().unwrap();
+        map.retain(|_, v| {
+            v.retain(|s| s.namespace != namespace || seen.contains(&s.pod_uid));
+            !v.is_empty()
+        });
     }
 }
 
@@ -172,7 +199,8 @@ async fn handle(p: Arc<Proxy>, mut client: TcpStream, peer: SocketAddr) -> anyho
         reply(&mut client, "200 OK", "ok\n").await;
         return Ok(());
     }
-    let sandbox = p.sandbox(peer.ip()).await;
+    let source = p.who(peer.ip());
+    let sandbox = source.as_ref().map(Source::who).unwrap_or_default();
     if method != "CONNECT" {
         log("denied", json!({ "sandbox": sandbox, "src": peer.ip(), "method": method, "target": target, "reason": "only HTTPS through CONNECT" }));
         reply(&mut client, "403 Forbidden", "yard-egress: only HTTPS (CONNECT) leaves a sandbox\n").await;
@@ -183,9 +211,17 @@ async fn handle(p: Arc<Proxy>, mut client: TcpStream, peer: SocketAddr) -> anyho
         return Ok(());
     };
     let deny = |reason: &str| json!({ "sandbox": sandbox, "src": peer.ip(), "host": host, "port": port, "reason": reason });
-    if !allowed(&p.allowlist.read().unwrap().rules, &host, port) {
-        log("denied", deny("not on the allowlist"));
-        reply(&mut client, "403 Forbidden", &format!("yard-egress: {host}:{port} isn't on this sandbox's allowlist\n")).await;
+    let source = match source {
+        Ok(s) => s,
+        Err(why) => {
+            log("denied", deny(why));
+            reply(&mut client, "403 Forbidden", "yard-egress: this address isn't a sandbox's\n").await;
+            return Ok(());
+        }
+    };
+    if !allowed(&source.rules, &host, port) {
+        log("denied", deny("not one of its template's hosts"));
+        reply(&mut client, "403 Forbidden", &format!("yard-egress: {host}:{port} isn't one of this sandbox's hosts\n")).await;
         return Ok(());
     }
     // Resolve here, and refuse names that point inside: an allowed name must not become a way in.
@@ -228,39 +264,47 @@ async fn handle(p: Arc<Proxy>, mut client: TcpStream, peer: SocketAddr) -> anyho
     Ok(())
 }
 
-/// Keeps the pod-IP-to-sandbox map fresh, so log lines name the sandbox.
-async fn watch_pods(p: Arc<Proxy>, namespace: String) {
-    use k8s_openapi::api::core::v1::Pod;
-    use kube::api::{Api, ListParams};
-    let client = match kube::Client::try_default().await {
-        Ok(c) => c,
-        Err(e) => {
-            log("no Kubernetes API; logging addresses only", json!({ "error": e.to_string() }));
-            return;
-        }
-    };
-    let pods: Api<Pod> = Api::namespaced(client, &namespace);
-    loop {
-        match pods.list(&ListParams::default().labels("yard.dev/role=sandbox")).await {
-            Ok(list) => {
-                let map = list
-                    .items
-                    .iter()
-                    .filter_map(|pod| {
-                        let ip: IpAddr = pod.status.as_ref()?.pod_ip.as_ref()?.parse().ok()?;
-                        Some((ip, pod.metadata.name.clone()?))
-                    })
-                    .collect();
-                *p.pods.write().unwrap() = map;
+/// Every tenant's namespace, from the `YardTenant`s, each with a watch on its sandbox pods.
+async fn watch_tenants(p: Arc<Proxy>, client: kube::Client) {
+    let resource = ApiResource::from_gvk_with_plural(&GroupVersionKind::gvk("yard.dev", "v1alpha1", "YardTenant"), "yardtenants");
+    let mut watching = BTreeSet::new();
+    let tenants = watcher(Api::<DynamicObject>::all_with(client.clone(), &resource), watcher::Config::default()).default_backoff();
+    tokio::pin!(tenants);
+    while let Some(e) = tenants.next().await {
+        let t = match e {
+            Ok(watcher::Event::InitApply(t) | watcher::Event::Apply(t)) => t,
+            Ok(_) => continue,
+            Err(e) => {
+                log("watching tenants", json!({ "error": e.to_string() }));
+                continue;
             }
-            Err(e) => log("listing pods failed", json!({ "error": e.to_string() })),
+        };
+        let Some(ns) = t.metadata.name.clone() else { continue };
+        if watching.insert(ns.clone()) {
+            log("watching", json!({ "namespace": ns }));
+            tokio::spawn(watch_pods(p.clone(), client.clone(), ns));
         }
-        // Every 10 s, or sooner when a request comes from an address we don't know; never more
-        // than twice a second.
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        tokio::select! {
-            _ = tokio::time::sleep(Duration::from_millis(9500)) => {}
-            _ = p.refresh.notified() => {}
+    }
+}
+
+async fn watch_pods(p: Arc<Proxy>, client: kube::Client, namespace: String) {
+    let pods = watcher(Api::<Pod>::namespaced(client, &namespace), watcher::Config::default().labels("yard.dev/role=sandbox")).default_backoff();
+    tokio::pin!(pods);
+    let mut seen = BTreeSet::new();
+    while let Some(e) = pods.next().await {
+        match e {
+            Ok(watcher::Event::Init) => seen.clear(),
+            Ok(watcher::Event::InitApply(pod) | watcher::Event::Apply(pod)) => {
+                seen.extend(pod.metadata.uid.clone());
+                p.saw(&namespace, &pod);
+            }
+            Ok(watcher::Event::InitDone) => p.keep_only(&namespace, &seen),
+            Ok(watcher::Event::Delete(pod)) => {
+                if let Some(uid) = &pod.metadata.uid {
+                    p.forget(uid);
+                }
+            }
+            Err(e) => log("watching pods", json!({ "namespace": namespace, "error": e.to_string() })),
         }
     }
 }
@@ -276,20 +320,9 @@ fn log(msg: &str, fields: Value) {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let listen = std::env::var("YARD_EGRESS_LISTEN").unwrap_or_else(|_| "0.0.0.0:3128".into());
-    let path = std::env::var("YARD_EGRESS_ALLOWLIST").unwrap_or_else(|_| "/etc/yard-egress/allowlist".into());
-    let namespace = std::env::var("YARD_NAMESPACE").unwrap_or_else(|_| "yard".into());
-    let p = Arc::new(Proxy { allowlist_path: path.into(), allowlist: RwLock::default(), pods: RwLock::default(), refresh: tokio::sync::Notify::new() });
-    p.reload();
-    {
-        let p = p.clone();
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                p.reload();
-            }
-        });
-    }
-    tokio::spawn(watch_pods(p.clone(), namespace));
+    let p = Arc::new(Proxy::default());
+    let client = kube::Client::try_default().await?;
+    tokio::spawn(watch_tenants(p.clone(), client));
     let listener = TcpListener::bind(&listen).await?;
     log("listening", json!({ "addr": listen }));
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -316,7 +349,7 @@ mod tests {
 
     #[test]
     fn allowlist_rules() {
-        let rules = parse_allowlist("# models\napi.anthropic.com\n.github.com  # and subdomains\nregistry.example:8443\n\n");
+        let rules = parse_allowlist("api.anthropic.com, .github.com,registry.example:8443,,");
         assert!(allowed(&rules, "api.anthropic.com", 443));
         assert!(allowed(&rules, "API.Anthropic.com.", 443));
         assert!(!allowed(&rules, "api.anthropic.com", 80));
@@ -336,5 +369,38 @@ mod tests {
         for ip in ["160.79.104.10", "140.82.112.3", "2606:4700::6810:84e5"] {
             assert!(!is_internal(ip.parse().unwrap()), "{ip} should be public");
         }
+    }
+
+    fn pod(uid: &str, ip: &str, hosts: &str, deleting: bool) -> Pod {
+        let mut v = json!({
+            "metadata": {"name": uid, "uid": uid, "labels": {"yard.dev/sandbox": uid}, "annotations": {HOSTS: hosts}},
+            "status": {"podIP": ip},
+        });
+        if deleting {
+            v["metadata"]["deletionTimestamp"] = json!("2026-12-17T00:00:00Z");
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn an_address_is_its_pods_until_the_pod_goes_and_never_two_pods() {
+        let p = Proxy::default();
+        let ip: IpAddr = "10.244.0.9".parse().unwrap();
+        assert!(p.who(ip).is_err(), "an unknown address is refused");
+        p.saw("t", &pod("a", "10.244.0.9", "api.anthropic.com", false));
+        let a = p.who(ip).unwrap();
+        assert_eq!(a.who(), "t/a");
+        assert!(allowed(&a.rules, "api.anthropic.com", 443) && !allowed(&a.rules, "github.com", 443));
+        // Terminating: gone at once, though the pod object is still there.
+        p.saw("t", &pod("a", "10.244.0.9", "api.anthropic.com", true));
+        assert!(p.who(ip).is_err());
+        // The address goes to another pod, with its own hosts.
+        p.saw("t", &pod("b", "10.244.0.9", ".github.com", false));
+        assert!(allowed(&p.who(ip).unwrap().rules, "codeload.github.com", 443));
+        // Two at once: in doubt, so no.
+        p.saw("u", &pod("c", "10.244.0.9", ".github.com", false));
+        assert!(p.who(ip).is_err());
+        p.keep_only("u", &BTreeSet::new());
+        assert_eq!(p.who(ip).unwrap().who(), "t/b");
     }
 }
