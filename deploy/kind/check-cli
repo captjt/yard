@@ -166,8 +166,9 @@ step_queue() {
 	ended "$p"
 	code=$?
 	[[ $code == 0 ]] || fail run "yard run ended $code, not 0" "$(err run1)"
-	phases=$(grep -oE "^$T1: (queued|starting|delivered|working|done)( |$)" "$(err run1)" | cut -d' ' -f2 | tr '\n' ' ')
-	[[ $phases == "queued starting delivered working done " ]] || fail run "each phase once, in order: it printed $phases" "$(err run1)"
+	# Each phase in order. starting may say more than once why delivery waits (a retried delivery).
+	phases=$(grep -oE "^$T1: (queued|starting|delivered|working|done)( |$)" "$(err run1)" | cut -d' ' -f2 | uniq | tr '\n' ' ')
+	[[ $phases == "queued starting delivered working done " ]] || fail run "each phase, in order: it printed $phases" "$(err run1)"
 	grep -qF "sandbox $Q stays:" "$(err run1)" || fail run "it didn't say what it left" "$(err run1)"
 	pass run "$T1: ${phases}(exit 0)"
 	sample "$(err run1)" 20

@@ -185,11 +185,19 @@ pub fn task_line(out: &Out, t: &Task, started: Instant) -> String {
             Some(p) => format!("{id}: {phase} (sandbox {} is position {p} in line)", t.sandbox),
             None => format!("{id}: {phase} (sandbox {} is in line)", t.sandbox),
         },
-        TaskPhase::Starting => match t.sandbox_phase {
-            Some(Phase::Paused) => format!("{id}: {phase} (sandbox {} is paused: it goes on after yard resume {})", t.sandbox, t.sandbox),
-            Some(p) => format!("{id}: {phase} (sandbox {} is {p})", t.sandbox),
-            None => format!("{id}: {phase}"),
-        },
+        TaskPhase::Starting => {
+            let line = match t.sandbox_phase {
+                Some(Phase::Paused) => format!("{id}: {phase} (sandbox {} is paused: it goes on after yard resume {})", t.sandbox, t.sandbox),
+                Some(p) => format!("{id}: {phase} (sandbox {} is {p})", t.sandbox),
+                None => format!("{id}: {phase}"),
+            };
+            // Why it isn't delivered yet, when its sandbox says: a delivery refused and asked again,
+            // an agent not taking input.
+            match &t.message {
+                Some(m) => format!("{line}: {m}"),
+                None => line,
+            }
+        }
         TaskPhase::Delivered => format!("{id}: {phase} to {} in {}", t.agent, t.sandbox),
         TaskPhase::Working => format!("{id}: {phase}"),
         TaskPhase::Waiting => format!("{id}: {phase} on a person (see it: yard screen {} --task {id})", t.sandbox),
@@ -199,11 +207,22 @@ pub fn task_line(out: &Out, t: &Task, started: Instant) -> String {
     }
 }
 
-/// Follows a task to its end, printing each phase once. Answers the task as it ended.
+/// A task as a follow sees it: when this changes, it prints a line.
+type Shown = (TaskPhase, Option<u32>, Option<Phase>, Option<String>);
+
+/// What a follow prints a line for: each phase once; within `starting`, a pause of its sandbox,
+/// and each new word on why it isn't delivered yet.
+fn shown(t: &Task) -> Shown {
+    let starting = t.phase == TaskPhase::Starting;
+    let paused = if starting && t.sandbox_phase == Some(Phase::Paused) { t.sandbox_phase } else { None };
+    (t.phase, t.position, paused, if starting { t.message.clone() } else { None })
+}
+
+/// Follows a task to its end, printing a line as [`shown`] says. Answers the task as it ended.
 pub async fn task(api: &Api, out: &Out, id: &TaskId, deadline: Option<Instant>) -> R<Got<Task>> {
     let t0 = Instant::now();
     let mut cursor = cursor_now(api).await?;
-    let mut last: Option<(TaskPhase, Option<u32>, Option<Phase>)> = None;
+    let mut last: Option<Shown> = None;
     let mut patience = Patience::new();
     let gave_up = || format!("{id} carries on: yard task {id} --follow");
     loop {
@@ -216,10 +235,9 @@ pub async fn task(api: &Api, out: &Out, id: &TaskId, deadline: Option<Instant>) 
         };
         patience.ok();
         let t = &got.value;
-        // Each phase once; within `starting`, a pause of its sandbox is worth saying too.
-        let shown_sandbox = if t.phase == TaskPhase::Starting && t.sandbox_phase == Some(Phase::Paused) { t.sandbox_phase } else { None };
-        if last != Some((t.phase, t.position, shown_sandbox)) {
-            last = Some((t.phase, t.position, shown_sandbox));
+        let now = Some(shown(t));
+        if last != now {
+            last = now;
             out.progress(task_line(out, t, t0));
         }
         if t.phase.is_finished() {
@@ -234,5 +252,38 @@ pub async fn task(api: &Api, out: &Out, id: &TaskId, deadline: Option<Instant>) 
         if let Err(e) = news(api, &mut cursor, wait, &about).await {
             patience.bear(out, e, &gave_up).await?;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::out::Format;
+
+    fn task(phase: &str, sandbox_phase: Option<&str>, message: Option<&str>) -> Task {
+        serde_json::from_value(serde_json::json!({
+            "id": "t1", "uid": "u", "sandbox": "sb1", "sandbox_uid": "su", "agent": "claude", "prompt": "Say hello.",
+            "phase": phase, "sandbox_phase": sandbox_phase, "message": message,
+            "created_at": "2026-12-18T00:00:00Z", "phase_at": "2026-12-18T00:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_starting_task_says_why_it_isnt_delivered_and_says_it_again_when_that_changes() {
+        let out = Out::new(Format::Table);
+        let why = "not delivered yet, and asked again: deckhand answered 502 Bad Gateway";
+        let line = task_line(&out, &task("starting", Some("ready"), Some(why)), Instant::now());
+        assert!(line.starts_with("t1: ") && line.contains("starting") && line.ends_with(&format!("(sandbox sb1 is ready): {why}")), "{line}");
+        let line = task_line(&out, &task("starting", Some("ready"), None), Instant::now());
+        assert!(line.ends_with("(sandbox sb1 is ready)"), "{line}");
+
+        // A new word is a new line; the sandbox going from starting to ready isn't.
+        assert_ne!(shown(&task("starting", Some("ready"), None)), shown(&task("starting", Some("ready"), Some(why))));
+        assert_ne!(shown(&task("starting", Some("ready"), Some(why))), shown(&task("starting", Some("ready"), Some("the agent isn't taking input"))));
+        assert_eq!(shown(&task("starting", Some("starting"), None)), shown(&task("starting", Some("ready"), None)));
+        assert_ne!(shown(&task("starting", Some("ready"), None)), shown(&task("starting", Some("paused"), None)));
+        // Past starting, the message isn't what moves a follow: its phase is.
+        assert_eq!(shown(&task("working", None, None)), shown(&task("working", None, Some("anything"))));
     }
 }
