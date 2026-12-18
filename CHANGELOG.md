@@ -51,7 +51,7 @@ Yard's first version.
 - `yard-conformance`: 182 cases, run against `yard-fake` or a real Yard.
 - `yard-types`: API v0's types and checks, in Rust.
 
-Checked on 2026-12-18 at `ce753fc`, on one kind cluster on an arm64 machine: under runc, 178 of
+Checked on 2026-12-18 at `78b607e`, on one kind cluster on an arm64 machine: under runc, 178 of
 the conformance suite's 182 cases pass, and 4 were skipped, needing a fault the cluster's hooks
 don't make; under gVisor, its 10 agent cases pass. All 182 pass against `yard-fake`.
 
