@@ -132,14 +132,11 @@ pub async fn run(api: &Api, out: &Out, a: RunArgs) -> R<i32> {
             return Err(f);
         }
         if t.phase.is_finished() {
-            out.progress(format!(
-                "{id}: {} {} ago, in an earlier run, so nothing is made or pushed: this is its result. An ID names one task for 7 days after it ends; another --id runs the prompt again",
-                t.phase,
-                ago(watch::ended_at(t))
-            ));
-        } else {
-            out.progress(format!("{id}: already there ({}), so nothing is made or pushed: yard follows it", t.phase));
+            return finished(api, out, &a, &id, got, &mut stop).await;
         }
+        // Live: followed as if this run had made it. It was pushed to before it was made, so
+        // nothing is pushed again.
+        out.progress(format!("{id}: already there ({}), so nothing is made or pushed: yard follows it", t.phase));
         return finish(api, out, &a, &id, &name, a.sandbox.is_none(), got, &mut stop).await;
     }
 
@@ -251,6 +248,29 @@ pub async fn run(api: &Api, out: &Out, a: RunArgs) -> R<i32> {
         out.progress(format!("{id}: already there ({})", got.value.phase));
     }
     finish(api, out, &a, &id, &name, own, got, &mut stop).await
+}
+
+/// A run given the ID of a task that has ended: an ID names one task, so this is that task's
+/// result, and its outcome is the exit status (done 0, failed 3, canceled 4). Nothing is made or
+/// pushed. With --fetch, a done task's commits are brought back, as the run that made it would
+/// have (a retry after a dropped connection needs them); if they can't be, it says why.
+async fn finished(api: &Api, out: &Out, a: &RunArgs, id: &TaskId, got: Got<Task>, stop: &mut Signal) -> R<i32> {
+    let t = &got.value;
+    let code = watch::task_exit(t.phase);
+    print_one(out, &got);
+    out.progress(format!("{id} is a finished task ({} {} ago): a new run needs another --id. Nothing was made or pushed", t.phase, ago(watch::ended_at(t))));
+    if let (Some(path), true, exit::OK, Some(_)) = (&a.repo, a.fetch, code, &t.branch) {
+        tokio::select! {
+            r = git::fetch(api, out, id, Some(path)) => if let Err(f) = r {
+                out.progress(format!("its commits couldn't be brought back: {f}"));
+            },
+            _ = stop.recv() => {
+                out.progress(format!("\nyard: stopped: its commits: yard fetch {id} {}", path.display()));
+                return Ok(exit::INTERRUPTED);
+            }
+        }
+    }
+    Ok(code)
 }
 
 /// The rest of a run once its task is there. With --detach, the task as it is and what's left;
@@ -377,9 +397,15 @@ pub async fn show(api: &Api, out: &Out, id: &TaskId, follow: bool, deadline: Opt
         api.json::<Task>(api.get(&format!("/v1/tasks/{id}"))).await?
     };
     let code = if follow { watch::task_exit(got.value.phase) } else { exit::OK };
+    print_one(out, &got);
+    Ok(code)
+}
+
+/// A task as `yard task` shows it: each field, or the API's JSON.
+fn print_one(out: &Out, got: &Got<Task>) {
     if out.json() {
         out.raw(&got.raw);
-        return Ok(code);
+        return;
     }
     let t = &got.value;
     let when = |t: Option<yard_types::Time>| t.map(|t| format!("{t} ({} ago)", ago(t))).unwrap_or_default();
@@ -403,7 +429,6 @@ pub async fn show(api: &Api, out: &Out, id: &TaskId, follow: bool, deadline: Opt
         ("delivered", when(t.delivered_at)),
         ("finished", when(t.finished_at)),
     ]);
-    Ok(code)
 }
 
 pub async fn cancel(api: &Api, out: &Out, id: &TaskId) -> R<i32> {

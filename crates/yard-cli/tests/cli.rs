@@ -525,10 +525,11 @@ async fn run_queues_starts_and_finishes() {
         "{r:?}"
     );
 
-    // The same --id again answers the task as it is, and makes nothing: a retry is safe.
+    // The same --id again: t1 is a finished task, shown as `yard task t1` shows it, with its
+    // outcome as the exit status. Nothing is made.
     let r = h.yard(&["run", "Write the tests", "--template", "small", "--id", "t1", "--label", "kind=test"]).await.ok();
-    assert!(r.stderr.contains("t1: done") && r.stderr.contains("ago, in an earlier run, so nothing is made or pushed"), "{r:?}");
-    assert!(r.stderr.contains("another --id runs the prompt again"), "{r:?}");
+    assert!(r.stdout.contains("phase") && r.stdout.contains("Write the tests") && r.stdout.contains("finished"), "{r:?}");
+    assert!(r.stderr.contains("t1 is a finished task (done ") && r.stderr.contains("ago): a new run needs another --id. Nothing was made or pushed"), "{r:?}");
     assert!(!r.stderr.contains("made, for") && !r.stderr.contains("made from"), "{r:?}");
     let r = h.yard(&["run", "Something else", "--template", "small", "--id", "t1"]).await;
     assert_eq!(r.code, 1, "{r:?}");
@@ -574,6 +575,14 @@ async fn run_exits_3_when_the_task_fails_and_4_when_canceled() {
     .await;
     assert_eq!(r.code, 4, "{r:?}");
     assert!(r.stderr.contains("t-cancel: canceled"), "{r:?}");
+
+    // Run again with their IDs: the outcome is the exit status, and nothing is made.
+    for (id, code, phase) in [("t-fail", 3, "failed"), ("t-cancel", 4, "canceled")] {
+        let r = h.yard(&["run", "p", "--template", "basic", "--id", id]).await;
+        assert_eq!(r.code, code, "{r:?}");
+        assert!(r.stderr.contains(&format!("{id} is a finished task ({phase} ")), "{r:?}");
+        assert!(!r.stderr.contains("made from") && !r.stderr.contains("made, for"), "{r:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -699,6 +708,14 @@ async fn run_with_a_repository_and_fetch_end_to_end() {
     assert_eq!(git(&app, &["log", "-1", "--format=%s", "yard/t2"]), "from the sandbox");
     assert_eq!(git(&app, &["symbolic-ref", "--short", "HEAD"]), "main");
 
+    // The same run again, as a retry after a dropped connection would be: t2 is finished, so
+    // nothing is pushed, and --fetch still brings its commits back.
+    git(&app, &["branch", "-D", "yard/t2"]);
+    let r = h.yard(&["run", "Add b.txt", "--template", "basic", "--repo", &app.to_string_lossy(), "--id", "t2", "--fetch"]).await.ok();
+    assert!(r.stderr.contains("t2 is a finished task (done ") && !r.stderr.contains("pushing"), "{r:?}");
+    assert!(r.stdout.contains("its commits are on yard/t2"), "{r:?}");
+    assert_eq!(git(&app, &["log", "-1", "--format=%s", "yard/t2"]), "from the sandbox");
+
     // A task with nothing new: 204.
     let r = h.yard(&["fetch", "t1-none", &app.to_string_lossy()]).await;
     assert!(r.stderr.contains("(not_found)"), "{r:?}");
@@ -721,17 +738,50 @@ async fn run_with_a_used_id_makes_and_pushes_nothing() {
     h.yard(&["rm", "second", "--delete"]).await.ok();
 
     let r = h.yard(&args).await;
-    assert!(r.stderr.contains("hello: done") && r.stderr.contains("in an earlier run, so nothing is made or pushed"), "{r:?}");
+    assert!(r.stderr.contains("hello is a finished task (done ") && r.stderr.contains("a new run needs another --id"), "{r:?}");
     assert!(!r.stderr.contains("made from") && !r.stderr.contains("pushing"), "{r:?}");
-    // How long it took is the task's own, and the follow says it ended before.
-    assert!(r.stderr.lines().any(|l| l.starts_with("hello: done in ") && l.ends_with(" ago)")), "{r:?}");
-    // Its sandbox is gone, so its commits can't come back: the run says so, and leaves nothing.
-    assert_eq!(r.code, 1, "{r:?}");
-    assert!(r.stderr.contains("(wrong_phase)"), "{r:?}");
+    // Its outcome is the exit status. Its sandbox is gone, so its commits can't come back: the
+    // run says so, and leaves nothing.
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(r.stderr.contains("its commits couldn't be brought back: task hello's sandbox was deleted (wrong_phase)"), "{r:?}");
     let j = h.yard(&["get", "second", "-o", "json"]).await.ok().json();
     assert_eq!(j["phase"], "deleted", "{j}");
     let j = h.yard(&["ls", "-o", "json"]).await.ok().json();
     assert!(j["sandboxes"].as_array().unwrap().iter().all(|s| s["phase"] == "deleted"), "{j}");
+}
+
+/// A follow that begins after the task ended says how long the task took, and how long ago.
+#[tokio::test(flavor = "multi_thread")]
+async fn following_an_ended_task_says_when_it_ended() {
+    let h = setup().await;
+    let r = follow_to_the_end(&h, &["run", "p", "--template", "basic", "--id", "t-old"], "t-old", async || {
+        h.agent("t-old", AgentStep::Idle).unwrap();
+    })
+    .await;
+    assert_eq!(r.code, 0, "{r:?}");
+    let r = h.yard(&["task", "t-old", "--follow"]).await.ok();
+    assert!(r.stderr.lines().any(|l| l.starts_with("t-old: done in ") && l.ends_with(" ago)")), "{r:?}");
+}
+
+/// The same run again while its task is live (a retry after a dropped connection): followed as
+/// if this run had made it, and nothing is pushed again.
+#[tokio::test(flavor = "multi_thread")]
+async fn run_with_a_live_tasks_id_follows_it_and_pushes_nothing() {
+    let h = setup().await;
+    let app = repo(&h.dir);
+    let args = ["run", "Add b.txt", "--template", "basic", "--sandbox", "sb-l", "--repo", &app.to_string_lossy(), "--id", "t-live"];
+    let first = [&args[..], &["--detach"]].concat();
+    let r = h.yard(&first).await.ok();
+    assert!(r.stderr.contains("pushing"), "{r:?}");
+
+    let r = follow_to_the_end(&h, &args, "t-live", async || {
+        h.agent("t-live", AgentStep::Idle).unwrap();
+    })
+    .await;
+    assert_eq!(r.code, 0, "{r:?}");
+    assert!(r.stderr.contains("t-live: already there (") && r.stderr.contains("so nothing is made or pushed: yard follows it"), "{r:?}");
+    assert!(!r.stderr.contains("pushing") && !r.stderr.contains("made from"), "{r:?}");
+    assert!(r.stderr.contains("t-live: done in"), "{r:?}");
 }
 
 /// A run that stops after making its sandbox, before the task, says what's left.
