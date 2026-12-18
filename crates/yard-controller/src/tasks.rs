@@ -1145,6 +1145,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retention_never_takes_an_unfinished_task() {
+        let mut w = World::new();
+        let (uid, generation) = delivered(&mut w, "a", "t1").await;
+        says(&mut w, "t1", &uid, generation, State::Working).await;
+        w.act(|tx| tx.create_task(&id("t2"), &spec("a"))).await.unwrap();
+        let later = crate::store::plus(task(&w, "t1").status.created_at, StdDuration::from_secs(365 * 86400));
+        let (due, next) = retention(&w.st, later, StdDuration::ZERO);
+        assert!(due.is_empty() && next.is_none(), "a year on, with no retention: {due:?}");
+    }
+
+    #[tokio::test]
     async fn the_same_put_answers_the_task_and_another_is_refused() {
         let mut w = World::new();
         make(&mut w, "a", "t").await;

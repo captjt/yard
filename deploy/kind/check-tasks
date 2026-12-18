@@ -34,7 +34,7 @@ CHECKS=(
 	cut-before-delivery cut-while-typing cut-while-working cut-while-waiting cut-as-it-finishes
 	deliver-controller-restart deliver-deckhand-restart deckhand-restart-working deckhand-restart-waiting
 	cancel-unreachable idle-ignored-client idle-probe-busy idle-probe-silent waiting-after-only-while-waiting
-	manage-without-attach settle-times
+	manage-without-attach settle-times agent-dies-mid-turn
 )
 
 # ---------------------------------------------------------------- helpers
@@ -471,9 +471,10 @@ manage-without-attach() {
 }
 
 # How long a new pod's `ready` waits on the earlier pod's waiting task: under runc and gVisor, for
-# an agent that comes back blocked and one that doesn't come back.
+# an agent that comes back blocked (the task stays waiting) and one that doesn't come back (it's
+# interrupted); never past the 30 s cap, and no wait at all when no task was waiting.
 settle-times() {
-	local c=${FUNCNAME[0]} tpl n t back out=()
+	local c=${FUNCNAME[0]} tpl n t back out=() ms want
 	for tpl in basic basic-gvisor; do
 		for back in yes no; do
 			n=$(name "17${tpl: -1}$back")
@@ -484,7 +485,40 @@ settle-times() {
 				api POST "/v1/sandboxes/$n/resume" && wait_sandbox "$n" ready 240 || { fail "$c" "pause and resume $tpl"; return; }
 			out+=("$tpl, agent back $back: $(settle_ms "$n"), task $(phase_of "$t")")
 			say "  $c: ${out[${#out[@]} - 1]}"
+			ms=$(settle_ms "$n")
+			ms=${ms%% *}
+			want="waiting -"
+			[[ $back == no ]] && want="failed interrupted"
+			[[ $(phase_of "$t") == "$want" ]] || { fail "$c" "$tpl, agent back $back: the task is $(phase_of "$t"), not $want"; return; }
+			[[ $ms =~ ^[0-9]+$ ]] && ((ms <= 31000)) || { fail "$c" "$tpl, agent back $back: settled in '$ms' ms, not within the 30 s cap"; return; }
 		done
+	done
+	n=$(name 17none)
+	sandbox "$n" basic && api POST "/v1/sandboxes/$n/pause" && wait_sandbox "$n" paused 120 &&
+		api POST "/v1/sandboxes/$n/resume" && wait_sandbox "$n" ready 240 || { fail "$c" "pause and resume, no task"; return; }
+	[[ -z $(settle_ms "$n") ]] || { fail "$c" "no task waiting, yet ready waited: $(settle_ms "$n")"; return; }
+	pass "$c" "$(printf '%s; ' "${out[@]}")none waiting: no wait"
+}
+
+# The agent killed mid-turn (SIGKILL, as an OOM kill would be): its task ends interrupted, not
+# working for good. Under runc, where Rex sees what runs in front, within seconds; under gVisor,
+# where it can't, once the screen and status have been still for deckhand's STALL (10 minutes).
+agent-dies-mid-turn() {
+	local c=${FUNCNAME[0]} tpl n t limit s out=()
+	for tpl in basic basic-gvisor; do
+		n=$(name "18${tpl: -1}")
+		t=$n-t
+		delivered_task "$n" "$tpl" "$t" && agent "$t" working && wait_task "$t" working 60 || { fail "$c" "setup $tpl"; return; }
+		# shellcheck disable=SC2016 # expanded in the pod
+		in_pod "$n" rex 'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = scripted ] && kill -KILL "${p#/proc/}"; done; true' || { fail "$c" "kill $tpl"; return; }
+		s=$(date +%s)
+		limit=60
+		[[ $tpl == basic-gvisor ]] && limit=$((11 * 60))
+		wait_task "$t" failed "$limit" || { fail "$c" "$tpl: $(phase_of "$t") after $(($(date +%s) - s)) s"; return; }
+		[[ $(phase_of "$t") == "failed interrupted" ]] || { fail "$c" "$tpl: $(phase_of "$t")"; return; }
+		api GET "/v1/tasks/$t"
+		out+=("$tpl: failed interrupted in $(($(date +%s) - s)) s ($(field '.message // "-"'))")
+		say "  $c: ${out[${#out[@]} - 1]}"
 	done
 	pass "$c" "$(printf '%s; ' "${out[@]}")"
 }
