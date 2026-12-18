@@ -3,7 +3,10 @@ Each tenant: its namespace, the templates it may use, what Yard may do there, an
 sandboxes are walled in. The namespace, its YardTenant and the two policies are kept by Helm
 (resource-policy keep): an uninstall, or a tenant taken out of the values, leaves the sandboxes,
 their volumes and records, able to start again under a later install, and walled in meanwhile.
-Removing a tenant for good is `kubectl delete yardtenant NAME` and `kubectl delete namespace NAME`.
+Removing a tenant for good is `kubectl delete namespace NAME`, then taking Yard's finalizer off
+the records left there, which the controller can't do once the namespace's Role has gone with it
+(`kubectl -n NAME get yardsandboxes,yardtasks -o name | xargs -r kubectl -n NAME patch --type
+merge -p '{"metadata":{"finalizers":null}}'`), then `kubectl delete yardtenant NAME`.
 */ -}}
 {{- $root := . -}}
 {{- $ns := .Release.Namespace -}}
