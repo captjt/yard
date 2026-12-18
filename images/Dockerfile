@@ -1,30 +1,68 @@
-# Yard's images (linux/arm64), from one Dockerfile. Build from the repository root:
+# Yard's images, from one Dockerfile, for linux/amd64 and linux/arm64. Build from the repository
+# root (--platform linux/amd64 or linux/arm64 for another CPU than the machine's):
 #   docker build -t yard-base:dev -f images/Dockerfile .                    a sandbox: Rex, Claude Code
 #   docker build -t yard-system:dev --target system -f images/Dockerfile .  yard-controller, yard-egress, deckhand
+#   docker build -t yard-fake:dev --target fake -f images/Dockerfile .      the fake API, for clients' tests
+# scripts/release passes VERSION and REVISION, for the images' labels.
 
 FROM rust:1-slim-trixie AS build
+ARG TARGETARCH
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p deckhand -p yard-controller -p yard-egress \
- && mkdir /out && cp target/release/deckhand target/release/yard-controller target/release/yard-egress /out/
+RUN --mount=type=cache,id=yard-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=yard-target-${TARGETARCH},target=/src/target \
+    cargo build --release --locked -p deckhand -p yard-controller -p yard-egress -p yard-fake \
+ && mkdir /out && cp target/release/deckhand target/release/yard-controller target/release/yard-egress target/release/yard-fake /out/
+
 
 # The cluster side: yard-controller (API v0, the gateway, the sandboxes), yard-egress, and
 # deckhand, which the controller adds to every sandbox's pod (it runs there as the agent's uid,
 # with the sandbox's home; git is for it). Its own user is for the controller and yard-egress.
 FROM debian:trixie-slim AS system
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="yard-system" \
+      org.opencontainers.image.description="Yard's controller, egress proxy and deckhand" \
+      org.opencontainers.image.source="https://github.com/captjt/yard" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git tini && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/yard-controller /out/yard-egress /out/deckhand /usr/local/bin/
 USER 65532:65532
 ENTRYPOINT ["/usr/bin/tini", "--"]
 
-FROM debian:trixie-slim AS sandbox
+# yard-fake: API v0 in memory, for testing clients against. No shell; listens on every address
+# in the container (the API on 7400, its control API on 7401). Its tokens are the example's.
+FROM gcr.io/distroless/cc-debian13:nonroot AS fake
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="yard-fake" \
+      org.opencontainers.image.description="Yard API v0, in memory, for clients' tests" \
+      org.opencontainers.image.source="https://github.com/captjt/yard" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
+COPY --from=build /out/yard-fake /usr/local/bin/yard-fake
+EXPOSE 7400 7401
+ENTRYPOINT ["/usr/local/bin/yard-fake"]
+CMD ["--api", "0.0.0.0:7400", "--control", "0.0.0.0:7401"]
 
+FROM debian:trixie-slim AS sandbox
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="yard-base" \
+      org.opencontainers.image.description="A Yard sandbox: Rex and Claude Code" \
+      org.opencontainers.image.source="https://github.com/captjt/yard" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
+
+# Rex 1.0.1 (stable), each CPU's archive pinned to the SHA-256 Superlogical's release list gives
+# for it (https://blob.superlogical.com/api/releases/rex/stable), not one taken from the download.
+ARG TARGETARCH
 ARG REX_VERSION=1.0.1
-ARG REX_URL=https://blob.superlogical.com/download/rex/stable/fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0/rex-linux-arm64.tar.gz
-ARG REX_SHA256=8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea
+ARG REX_COMMIT=fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0
+ARG REX_SHA256_ARM64=8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea
+ARG REX_SHA256_AMD64=5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac
 ARG CLAUDE_CODE_VERSION=2.1.341
 
 RUN apt-get update \
@@ -34,8 +72,13 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # Rex, pinned and checked against Superlogical's release list.
-RUN curl -fsSL "$REX_URL" -o /tmp/rex.tgz \
- && echo "$REX_SHA256  /tmp/rex.tgz" | sha256sum -c - \
+RUN case "$TARGETARCH" in \
+      arm64) sum=$REX_SHA256_ARM64 ;; \
+      amd64) sum=$REX_SHA256_AMD64 ;; \
+      *) echo "no pinned Rex for $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSL "https://blob.superlogical.com/download/rex/stable/$REX_COMMIT/rex-linux-$TARGETARCH.tar.gz" -o /tmp/rex.tgz \
+ && echo "$sum  /tmp/rex.tgz" | sha256sum -c - \
  && tar -xzf /tmp/rex.tgz -C /usr/local/bin rex \
  && chmod 0755 /usr/local/bin/rex \
  && rm /tmp/rex.tgz \
