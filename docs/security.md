@@ -205,6 +205,10 @@ These are true of v0 by design, or not yet built:
 - **No TLS.** The controller serves plain HTTP. Anything but loopback needs TLS in front of it.
 - **`attach` is everything.** Rex has no users behind the gateway: an `attach` token can do
   anything in a sandbox that its agent can.
+- **Removing a tenant doesn't revoke its tokens.** They're Secrets in Yard's own namespace, which
+  deleting the tenant's namespace and `YardTenant` doesn't reach. Until they're deleted, they
+  still answer from what the controller remembers of the tenant, until it restarts.
+  [Operating](operating.md#tenants) deletes them as a step.
 - **An allowed host is allowed in full.** yard-egress doesn't look inside the TLS it tunnels: it
   can't limit a host to some paths or some accounts, and it can't swap credentials. Data can
   leave to any host a template allows, and a credential the agent holds for that host works
