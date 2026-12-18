@@ -184,8 +184,11 @@ deckhand_back() { # NAME RESTARTS: true once deckhand has restarted since and th
 	done
 	return 1
 }
-activity() { # NAME [QUERY]: deckhand's activity, asked in the pod (the gateway would count as activity)
-	in_pod "$1" deckhand "curl -sS -H \"x-yard-sandbox: \$YARD_SANDBOX_UID\" 'http://127.0.0.1:7298/v1/activity${2:-}'"
+activity() { # NAME [QUERY]: deckhand's activity, asked in the pod (the gateway would count as activity),
+	# from the rex container: deckhand's own image has no curl. With the sandbox's uid, as deckhand wants.
+	local uid
+	uid=$(kubectl -n "$NS" get pod "$1" -o jsonpath='{.spec.containers[?(@.name=="deckhand")].env[?(@.name=="YARD_SANDBOX_UID")].value}')
+	in_pod "$1" rex "curl -sS -H 'x-yard-sandbox: $uid' 'http://127.0.0.1:7298/v1/activity${2:-}'"
 }
 settle_ms() { # NAME: the controller's last "tasks settled" time for the sandbox
 	kubectl -n "$SYSTEM" logs deploy/yard-controller --since=10m | jq -r --arg s "$1" 'select(.msg == "tasks settled" and .sandbox == $s) | "\(.ms) ms, still waiting \(.still_waiting)/\(.waiting)"' | tail -1
@@ -575,7 +578,7 @@ agent-runs-a-tool() {
 # the next needs its room. Then two at once (the room there is) wait on a person, and a third
 # fails at once, saying the sandbox has 3 sessions and all are in use. The person's is never closed.
 sessions() {
-	local c=${FUNCNAME[0]} n i t person live x
+	local c=${FUNCNAME[0]} n i t person live x full
 	n=$(name 19)
 	MADE+=("$n")
 	api PUT "/v1/sandboxes/$n" '{"template":"sessions-3"}'
@@ -598,11 +601,12 @@ sessions() {
 	task "$x" "$n" && wait_task "$x" failed 60 || { fail "$c" "one too many: $(phase_of "$x")"; return; }
 	[[ $(phase_of "$x") == "failed sandbox_full" ]] || { fail "$c" "one too many: $(phase_of "$x")"; return; }
 	api GET "/v1/tasks/$x"
-	[[ $(field .message) == "its sandbox has 3 sessions and all are in use"* ]] || { fail "$c" "its message: $(field .message)"; return; }
+	full=$(field .message)
+	[[ $full == "its sandbox has 3 sessions and all are in use"* ]] || { fail "$c" "its message: $full"; return; }
 	live=$(rex_in "$n" "session ls --json" | jq -r '[.. | .session_id? // empty] | unique | join(" ")')
 	[[ " $live " == *" $person "* ]] || { fail "$c" "the person's session was closed: $live"; return; }
 	for i in 1 2; do [[ $(phase_of "$n-w$i") == "waiting -" ]] || { fail "$c" "w$i: $(phase_of "$n-w$i")"; return; }; done
-	pass "$c" "4 tasks through 2 free sessions all done; 2 at once waiting, the third failed sandbox_full: $(field .message); the person's session kept"
+	pass "$c" "4 tasks through 2 free sessions all done; 2 at once waiting, the third failed sandbox_full: $full; the person's session kept"
 }
 
 # A token is revoked by deleting its Secret: a read token minted for the check answers 200, then
