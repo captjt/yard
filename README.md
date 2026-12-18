@@ -1,14 +1,26 @@
 # Yard
 
-Yard runs [Rex](https://www.superlogical.com/rex/docs) servers as sandboxes on Kubernetes: one pod
-and one volume each, for coding agents such as Claude Code to work in. It starts sandboxes from
-templates an operator writes, lets each reach only the hosts its template allows, pauses the idle
-ones and wakes them when someone connects, and puts agents to work in them as tasks. Programs
-drive it through one HTTP API, and people reach a sandbox's terminals through Rex.
+Yard gives coding agents such as Claude Code sandboxes of their own, on Kubernetes. You give an
+agent a prompt and a repository; it works in a sandbox that reaches only the hosts you allow, and
+its commits come back to you as a branch. You can open the sandbox's terminals to watch the agent
+or answer it, and a sandbox nobody is using pauses, keeping its disk, until someone comes back.
 
-It's for a team that wants agents working where they can't reach what they shouldn't, each with
-its own disk that outlives the pod; and for someone building a tool on top that needs such
-sandboxes, with a fake of the API to test against.
+Each sandbox is one pod and one volume, running [Rex](https://www.superlogical.com/rex/docs): a
+terminal multiplexer with a server, which holds the terminals the agent and people work in, and
+which Rex's app or its `rex` command attach to, to watch and type. An operator writes the
+templates sandboxes start from, and the hosts each may reach. Programs drive Yard through one HTTP API, with a fake of it to test against; people use
+`yard`, a command line built on that API alone.
+
+What you need:
+
+- **To try the API:** Rust, `curl` and `jq`. [Try it](#try-it) runs it in memory, with no cluster.
+- **To run Yard on your machine:** Docker, `kubectl`, git, Go and Rust. The
+  [quickstart](docs/quickstart.md) makes a local cluster with everything below.
+- **To run it on a cluster:** Kubernetes 1.30 or later, with
+  [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox), a network plugin that enforces
+  NetworkPolicy, and gVisor for Yard's own template. See [installing](docs/install.md).
+- **For an agent to work:** a model token for Claude Code (an Anthropic API key), or someone to
+  sign it in through Rex.
 
 ```mermaid
 flowchart LR
