@@ -121,8 +121,9 @@ yard run 'Fix the failing test in src/lib.rs' --repo . --template rex-claude --f
 Without `--sandbox`, the task gets a sandbox of its own, named after it (`--ttl` says how long
 it's kept once released). `--branch` and `--all-branches` send more of the clone's branches. With
 `--detach`, `yard` makes the task and stops; `yard task ID --follow` follows it later, and exits
-as `run` does. Give `--id` to make a retry safe: the same ID is the same task, until seven days after it ends.
-To run it again, use another ID.
+as `run` does. Give `--id` to make a retry safe: the same ID is the same task, until seven days
+after it ends. A retry makes and pushes nothing: it follows the task as it is, or, once it has
+ended, shows that result and exits by it. To run the prompt again, use another ID.
 
 On the fake, a task's agent does what its control surface says, so here it's moved by hand:
 
@@ -140,7 +141,7 @@ t1: made, for claude in sb1
 ID  SANDBOX  PHASE     REASON  AGENT   REPO  SINCE
 t1  sb1      starting  -       claude  -     0s
 follow it: yard task t1 --follow
-t1: done in 0.0s
+t1: done in 1.0s (0s ago)
 id         t1
 phase      done
 sandbox    sb1 (ready)
@@ -148,9 +149,9 @@ agent      claude
 prompt     Add a README.
 session    task-t1
 pane       agent
-created    2026-12-18T05:52:47.704173Z (1s ago)
-delivered  2026-12-18T05:52:47.804173Z (1s ago)
-finished   2026-12-18T05:52:48.736485Z (0s ago)
+created    2026-12-18T07:12:57.428344Z (1s ago)
+delivered  2026-12-18T07:12:57.528344Z (1s ago)
+finished   2026-12-18T07:12:58.454814Z (0s ago)
 ID  SANDBOX  PHASE  REASON  AGENT   REPO  SINCE
 t1  sb1      done   -       claude  -     0s
 ```

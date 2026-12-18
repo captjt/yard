@@ -96,8 +96,8 @@ first  ready  -       small     1    0s
 
 A small repository, and a task in a sandbox of its own, `second`. `--fetch` brings the task's
 commits back onto the branch `yard/<id>`. An ID names one task until seven days after it ends, so
-to go through this again, use another one: with the same ID, `yard run` finds the finished task
-and doesn't run it again.
+to go through this again, use another one: with the same ID, `yard run` makes and pushes
+nothing, and shows the earlier run's result.
 
 ```sh
 mkdir -p .tmp/demo && cd .tmp/demo
