@@ -30,6 +30,9 @@ Yard's first version.
 
 - `yard-controller`: API v0, the gateway, admission, idle and tasks, in one process, with its
   records in four custom resources; and `token create`.
+- A tenant the controller can't reach, its namespace or its Role gone, is left out and tried
+  again each minute; Kubernetes' refusals for one tenant are retried slowly, without slowing the
+  others.
 - `yard-egress`: the sandboxes' only way out, to the HTTPS hosts their template allows.
 - `deckhand`: beside Rex in every sandbox; delivers tasks, takes repositories, reports activity.
 - A Helm chart, `charts/yard`: the controller, the egress proxy, the template `rex-claude`, and
