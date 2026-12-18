@@ -83,7 +83,18 @@ impl Deckhand {
         let c = bounded(async { Ok(Client::builder().name("deckhand").endpoint(Endpoint::parse(&self.socket)?).connect().await?) }).await?;
         self.attached.lock().await.clear();
         *slot = Some(c.clone());
-        log("rex connected", json!({ "socket": self.socket }));
+        // Rex's own story, once a connection: Rex logs at warn, so its log doesn't tell it.
+        let (status, version) =
+            bounded(async { Ok((c.call_raw("server.status", Value::Null).await?.payload, c.call_raw("server.version", Value::Null).await?.payload)) }).await.unwrap_or_default();
+        log(
+            "rex connected",
+            json!({
+                "socket": self.socket,
+                "rex_version": version["rex_version"],
+                "rex_started_at": status["started_at"],
+                "sessions": status["session_count"],
+            }),
+        );
         Ok(c)
     }
 
