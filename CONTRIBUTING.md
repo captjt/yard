@@ -14,7 +14,7 @@ section 5 of [`LICENSE`](LICENSE) provides.
 ## Building and testing
 
 Rust, as `rust-toolchain.toml` pins it (rustup picks it up). Every gate a change must pass is in
-one script, which CI runs too:
+one script, and CI on GitHub runs it on every push and every pull request:
 
 ```sh
 scripts/ci

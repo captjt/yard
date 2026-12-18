@@ -1,5 +1,5 @@
-# On every push and pull request: scripts/ci, the same gates a change passes locally. The
-# repository is private for now and runs no Actions; this takes over when it's public.
+# On every push and pull request: scripts/ci, the same gates a change passes locally. A pull
+# request from a fork runs it too, with a read-only token (contents: read) and no secrets.
 name: CI
 
 on:

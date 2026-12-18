@@ -2,9 +2,9 @@
 
 **Sandboxes for coding agents on Kubernetes: a prompt and a repository go in, a branch comes out.**
 
+[![CI](https://github.com/captjt/yard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/captjt/yard/actions/workflows/ci.yml?query=branch%3Amain)
 [![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
-<!-- Two badges to add once they're true: CI, once .github/workflows/ci.yml has a public run; and
-the latest release, once v0.1.0 is published. -->
+<!-- A badge to add once it's true: the latest release, once v0.1.0 is published. -->
 
 **Status: 0.1.0, and early.** It has run on one kind cluster on an arm64 machine, under runc and
 gVisor. It hasn't yet run on a cloud cluster or on amd64 nodes, or with a real agent end to end
