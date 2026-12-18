@@ -66,7 +66,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/text"
 
-cargo fetch --locked -q
+# A no-op when the sources are already here; without a network it's this that fails, and says so.
+cargo fetch --locked -q ||
+	fail "cargo fetch --locked failed: the crates' sources are needed to read their licences, and some aren't here and can't be downloaded (no network?)"
 # name, version, licence, license-file, repository, source folder: every crate not Yard's own, one
 # a line, the fields apart by US (unit separator), which unlike a tab doesn't merge empty fields.
 US=$'\x1f'
