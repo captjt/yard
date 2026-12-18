@@ -21,8 +21,9 @@
 //!   finished tasks less than 7 days, for tests), `margin_secs`, `rex_path`, `deckhand_path` and
 //!   `concurrency`.
 //!
-//! Slow cases (they wait out event retention or the wake timeout) run with `--slow`; `--fake`
-//! always runs them, since the fake's clock jumps.
+//! `--group` runs every case `--list` shows under the group, including those from another group
+//! that need its hooks. Slow cases (they wait out event retention or the wake timeout) run with
+//! `--slow`; `--fake` always runs them, since the fake's clock jumps.
 
 use std::{
     io::{ErrorKind, Write as _},
