@@ -29,6 +29,14 @@ fn files_unavailable(e: &kube::Error) -> ApiError {
     err(ErrorCode::Unavailable, format!("Kubernetes didn't take the sandbox's files: {}", kube_said(e)))
 }
 
+enum FilesWrite {
+    Moved,
+    Failed(ApiError),
+}
+
+/// How many times a request reads a sandbox's Secret again when it moved under it.
+const FILE_TRIES: usize = 3;
+
 impl Ctl {
     fn tenant_of(&self, who: &Principal) -> Result<Arc<Tenant>> {
         self.tenant(&who.tenant).ok_or_else(|| err(ErrorCode::Unauthenticated, "this token's tenant isn't on this cluster"))
@@ -42,22 +50,21 @@ impl Ctl {
         self.secrets(t).get_opt(&secret_name(name)).await.map_err(|e| files_unavailable(&e))
     }
 
-    /// Writes a sandbox's Secret: makes it, or replaces the one there (at `resource_version`, or
-    /// whatever's there when that's `None`).
-    async fn write_files(&self, t: &Tenant, name: &SandboxName, uid: &str, files: &Files, existing: Option<&Secret>) -> Result<()> {
+    /// Writes a sandbox's Secret over `existing`, as it was read: replaces it at its
+    /// resourceVersion, or makes it when there was none. `Moved` when it changed meanwhile (made,
+    /// replaced or deleted by someone else): read it again.
+    async fn write_files(&self, t: &Tenant, name: &SandboxName, uid: &str, files: &Files, existing: Option<&Secret>) -> std::result::Result<(), FilesWrite> {
         let api = self.secrets(t);
         let rv = existing.and_then(|s| s.metadata.resource_version.clone());
         let r = match rv {
-            Some(rv) => api.replace(&secret_name(name), &PostParams::default(), &files.to_secret(name, &t.namespace, uid, Some(rv))).await,
-            None => match api.create(&PostParams::default(), &files.to_secret(name, &t.namespace, uid, None)).await {
-                Err(kube::Error::Api(s)) if s.is_already_exists() => {
-                    let have = api.get(&secret_name(name)).await.map_err(|e| files_unavailable(&e))?;
-                    api.replace(&secret_name(name), &PostParams::default(), &files.to_secret(name, &t.namespace, uid, have.metadata.resource_version)).await
-                }
-                r => r,
-            },
+            Some(rv) => api.replace(&secret_name(name), &PostParams::default(), &files.to_secret(name, &t.namespace, uid, Some(rv))).await.map(|_| ()),
+            None => api.create(&PostParams::default(), &files.to_secret(name, &t.namespace, uid, None)).await.map(|_| ()),
         };
-        r.map(|_| ()).map_err(|e| files_unavailable(&e))
+        match r {
+            Ok(()) => Ok(()),
+            Err(kube::Error::Api(s)) if s.is_conflict() || s.is_not_found() || s.is_already_exists() => Err(FilesWrite::Moved),
+            Err(e) => Err(FilesWrite::Failed(files_unavailable(&e))),
+        }
     }
 
     /// The pod's address, from the pod watch or else from Kubernetes.
@@ -120,6 +127,7 @@ impl Ctl {
                     None => Err(err(ErrorCode::NotFound, format!("no sandbox {name}"))),
                     Some(r) if r.status.phase == Phase::Deleted => Err(err(ErrorCode::NotFound, format!("no sandbox {name}"))),
                     Some(r) if r.status.phase == Phase::Ready => Ok(()),
+                    Some(r) if r.status.phase == Phase::Starting => Err(err(ErrorCode::WrongPhase, format!("sandbox {name} is starting")).with_sandbox(st.view(rules, r))),
                     Some(r) => Err(err(ErrorCode::WrongPhase, format!("can't reach deckhand in sandbox {name}: it's {}", r.status.phase)).with_sandbox(st.view(rules, r))),
                 })
                 .await?;
@@ -171,7 +179,7 @@ impl Backend for Ctl {
         let want = record_spec(&spec);
         let found = self
             .read(&t, |st, rules| {
-                Tx::new(st, rules, now()).check_spec(&spec)?;
+                Tx::new(st, rules, now()).check_put(name, &spec)?;
                 Ok::<_, ApiError>(st.records.get(name).filter(|r| r.status.phase != Phase::Deleted).map(|r| (st.view(rules, r), r.spec.clone())))
             })
             .await?;
@@ -186,8 +194,21 @@ impl Backend for Ctl {
         let uid = new_uid();
         let files =
             Files { contents: spec.files.iter().map(|(k, v)| (k.clone(), v.0.clone())).collect(), revisions: spec.files.keys().map(|k| (k.clone(), new_revision())).collect() };
-        let existing = self.files(&t, name).await?;
-        self.write_files(&t, name, &uid, &files, existing.as_ref()).await?;
+        let mut written = false;
+        for _ in 0..FILE_TRIES {
+            let existing = self.files(&t, name).await?;
+            match self.write_files(&t, name, &uid, &files, existing.as_ref()).await {
+                Ok(()) => {
+                    written = true;
+                    break;
+                }
+                Err(FilesWrite::Moved) => continue,
+                Err(FilesWrite::Failed(e)) => return Err(e),
+            }
+        }
+        if !written {
+            return Err(err(ErrorCode::Unavailable, format!("sandbox {name}'s files kept changing; try again")));
+        }
         let statuses: Vec<FileStatus> = files.revisions.iter().map(|(key, revision)| FileStatus { key: key.clone(), revision: revision.clone() }).collect();
         let view = self
             .act_view(&t, name, |tx| {
@@ -236,7 +257,7 @@ impl Backend for Ctl {
     async fn put_file(&self, who: &Principal, name: &SandboxName, key: &FileKey, if_match: Option<Revision>, bytes: Bytes) -> Result<Sandbox> {
         let t = self.tenant_of(who)?;
         let _one_at_a_time = t.lock_name(name).await;
-        for _ in 0..3 {
+        for _ in 0..FILE_TRIES {
             let (uid, revision) = self
                 .read(&t, |st, rules| {
                     Tx::new(st, rules, now()).check_file(name, key, if_match.as_ref())?;
@@ -257,9 +278,8 @@ impl Backend for Ctl {
             files.revisions.insert(key.clone(), new.clone());
             match self.write_files(&t, name, &uid, &files, secret.as_ref()).await {
                 Ok(()) => {}
-                // The Secret moved under it: read it again.
-                Err(e) if e.body.error.message.contains("409") => continue,
-                Err(e) => return Err(e),
+                Err(FilesWrite::Moved) => continue,
+                Err(FilesWrite::Failed(e)) => return Err(e),
             }
             return self
                 .act_view(&t, name, |tx| {

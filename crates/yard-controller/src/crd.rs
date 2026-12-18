@@ -203,6 +203,9 @@ impl YardTemplateSpec {
     /// What's wrong with it, if anything: a template the controller can't build a pod from is
     /// left out, and the reason logged.
     pub fn problem(&self) -> Option<String> {
+        if self.isolation == Isolation::Microvm {
+            return Some("isolation microvm isn't offered on this cluster".into());
+        }
         if !self.containers.iter().any(|c| c.name == "rex") {
             return Some("it has no container named rex".into());
         }

@@ -24,7 +24,7 @@ use yard_types::{Phase, SandboxName, VolumeState, reasons};
 use crate::{
     crd::YardSandbox,
     ctl::{Ctl, PodSeen, Tenant, log},
-    objects::{self, SANDBOX_LABEL, agent_sandbox_resource, is_own, pvc_name, secret_name},
+    objects::{self, DECKHAND, SANDBOX_LABEL, agent_sandbox_resource, is_own, pvc_name, secret_name},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -130,6 +130,17 @@ where
     }
 }
 
+/// Deletes a sandbox's Secret as it was read: a request that wrote it meanwhile (a takeover
+/// replaces it in place, keeping its uid) changed its resourceVersion, so it's left alone.
+async fn delete_secret(api: &Api<Secret>, name: &SandboxName, read: &Secret) -> Result<(), String> {
+    let preconditions = Preconditions { uid: read.metadata.uid.clone(), resource_version: read.metadata.resource_version.clone() };
+    match api.delete(&secret_name(name), &DeleteParams { preconditions: Some(preconditions), ..DeleteParams::background() }).await {
+        Ok(_) => Ok(()),
+        Err(kube::Error::Api(s)) if s.is_not_found() || s.is_conflict() => Ok(()),
+        Err(err) => Err(format!("deleting its Secret: {}", crate::ctl::kube_said(&err))),
+    }
+}
+
 /// Why a pod can't start, when waiting won't fix it: Kubernetes' own words.
 pub fn hopeless(pod: &Pod) -> Option<String> {
     const FATAL: [&str; 8] = [
@@ -156,8 +167,10 @@ pub fn hopeless(pod: &Pod) -> Option<String> {
     None
 }
 
+/// Restarts of the template's containers: deckhand is Yard's, and its restart changes nothing a
+/// client has.
 fn restarts(pod: &Pod) -> i32 {
-    pod.status.as_ref().map(|s| s.container_statuses.iter().flatten().map(|c| c.restart_count).sum()).unwrap_or(0)
+    pod.status.as_ref().map(|s| s.container_statuses.iter().flatten().filter(|c| c.name != DECKHAND).map(|c| c.restart_count).sum()).unwrap_or(0)
 }
 
 pub fn is_ready(pod: &Pod) -> bool {
@@ -210,7 +223,7 @@ pub async fn reconcile(ctl: &Arc<Ctl>, t: &Arc<Tenant>, name: &SandboxName) -> R
             delete(&pvcs, &pvc_name(name), p.metadata.uid.as_deref()).await?;
         }
         if let Some(s) = secrets.get_opt(&secret_name(name)).await.map_err(|err| format!("reading its Secret: {}", crate::ctl::kube_said(&err)))? {
-            delete(&secrets, &secret_name(name), s.metadata.uid.as_deref()).await?;
+            delete_secret(&secrets, name, &s).await?;
         }
         return Ok(None);
     };
@@ -345,11 +358,16 @@ pub async fn reconcile(ctl: &Arc<Ctl>, t: &Arc<Tenant>, name: &SandboxName) -> R
             if let Some(s) = sbx.as_ref().filter(|s| !deleting(&s.metadata)) {
                 delete(&sandboxes, name.as_str(), s.metadata.uid.as_deref()).await?;
             }
+            if let Some(p) = old_pvc.filter(|p| !deleting(&p.metadata)) {
+                delete(&pvcs, &pvc_name(name), p.metadata.uid.as_deref()).await?;
+            }
             match st.volume {
-                VolumeState::Kept if own_pvc.is_none_or(|p| deleting(&p.metadata)) => volume_lost(ctl, t, name, &record).await,
+                // Only a volume it had can be lost: one paused before its volume was made has
+                // it made at its next start.
+                VolumeState::Kept if st.volume_bound && own_pvc.is_none_or(|p| deleting(&p.metadata)) => volume_lost(ctl, t, name, &record).await,
                 VolumeState::Kept => Ok(None),
                 _ => {
-                    if let Some(p) = pvc.as_ref().filter(|p| !deleting(&p.metadata)) {
+                    if let Some(p) = own_pvc.filter(|p| !deleting(&p.metadata)) {
                         delete(&pvcs, &pvc_name(name), p.metadata.uid.as_deref()).await?;
                     }
                     Ok(None)
@@ -367,7 +385,7 @@ pub async fn reconcile(ctl: &Arc<Ctl>, t: &Arc<Tenant>, name: &SandboxName) -> R
                 && let Some(s) = secrets.get_opt(&secret_name(name)).await.map_err(|err| format!("reading its Secret: {}", crate::ctl::kube_said(&err)))?
                 && is_own(&s.metadata, uid)
             {
-                delete(&secrets, &secret_name(name), s.metadata.uid.as_deref()).await?;
+                delete_secret(&secrets, name, &s).await?;
             }
             Ok(None)
         }
@@ -433,5 +451,14 @@ mod tests {
         assert!(hopeless(&waiting("ContainerCreating")).is_none());
         assert!(hopeless(&waiting("PodInitializing")).is_none());
         assert!(hopeless(&pod(json!({"status": {"phase": "Pending"}}))).is_none());
+    }
+
+    #[test]
+    fn only_the_templates_containers_restarts_count() {
+        let p = pod(json!({"status": {"containerStatuses": [
+            {"name": "rex", "image": "x", "imageID": "", "ready": true, "restartCount": 1},
+            {"name": "deckhand", "image": "x", "imageID": "", "ready": true, "restartCount": 5},
+        ]}}));
+        assert_eq!(restarts(&p), 1);
     }
 }

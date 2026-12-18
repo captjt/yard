@@ -27,6 +27,8 @@ use crate::crd::{YardSandbox, YardTemplateSpec};
 
 pub const REX_PORT: u16 = 7297;
 pub const DECKHAND_PORT: u16 = 7298;
+/// The container Yard adds to every sandbox.
+pub const DECKHAND: &str = "deckhand";
 
 pub const SANDBOX_LABEL: &str = "yard.dev/sandbox";
 pub const UID_LABEL: &str = "yard.dev/uid";
@@ -234,7 +236,7 @@ pub fn sandbox(cfg: &PodConfig, record: &YardSandbox, t: &YardTemplateSpec) -> R
         });
     }
     containers.push(Container {
-        name: "deckhand".into(),
+        name: DECKHAND.into(),
         image: Some(cfg.deckhand_image.clone()),
         image_pull_policy: cfg.deckhand_pull_policy.clone(),
         command: Some(["/usr/bin/tini", "--", "/usr/local/bin/deckhand"].map(String::from).to_vec()),

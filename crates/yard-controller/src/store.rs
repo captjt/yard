@@ -357,7 +357,8 @@ impl<'a> Tx<'a> {
     fn admit_or_queue(&mut self, name: &SandboxName, start_kind: SandboxEventType, queue_kind: SandboxEventType, reason: &str) {
         let template = self.rec(name).spec.template.clone();
         let queued_ahead = self.all().any(|r| r.spec.template == template && r.status.phase == Phase::Queued && r.metadata.name.as_deref() != Some(name.as_str()));
-        if self.has_place(&template) && !queued_ahead {
+        // One whose template can't start any more isn't queued for good: its start fails.
+        if (self.has_place(&template) && !queued_ahead) || self.rules.usable(&template).is_err() {
             self.start(name, start_kind, reason);
         } else {
             self.enqueue(name, queue_kind, reason);
@@ -366,6 +367,14 @@ impl<'a> Tx<'a> {
 
     /// Starts the queue's head while the template has places.
     pub fn admit(&mut self, template: &TemplateName) {
+        // A queue whose template has gone, or can't be used any more, would wait for good:
+        // each start fails instead.
+        if self.rules.usable(template).is_err() {
+            while let Some(head) = self.queue_head(template) {
+                self.start(&head, SandboxEventType::Starting, reasons::ADMITTED);
+            }
+            return;
+        }
         while self.has_place(template) {
             let Some(head) = self.queue_head(template) else { break };
             self.start(&head, SandboxEventType::Starting, reasons::ADMITTED);
@@ -505,8 +514,24 @@ impl<'a> Tx<'a> {
         if !self.rules.allowed.contains(&spec.template) {
             return Err(ApiError::new(ErrorCode::TemplateNotAllowed, format!("this tenant isn't allowed template {}", spec.template)));
         }
+        // One Yard can't build isn't listed, so it isn't there to start from either.
+        if template.problem().is_some() {
+            return Err(ApiError::new(ErrorCode::UnknownTemplate, format!("no template {}", spec.template)));
+        }
         spec.validate_for(&template.view(&spec.template))?;
         Ok(())
+    }
+
+    /// A PUT's checks. A sandbox that's there already, of the same template, is compared with
+    /// the spec rather than refused when its template has gone, been taken away or broken
+    /// since: a PUT of what's there still answers it.
+    pub fn check_put(&self, name: &SandboxName, spec: &SandboxSpec) -> Result<(), ApiError> {
+        let there = self.get(name).filter(|r| r.status.phase != Phase::Deleted);
+        if there.is_some_and(|r| r.spec.template == spec.template) && self.rules.usable(&spec.template).is_err() {
+            spec.validate()?;
+            return Ok(());
+        }
+        self.check_spec(spec)
     }
 
     /// A new sandbox under `name`, or one taking over a deleted record of it. `uid` and the files'
@@ -963,6 +988,53 @@ pub mod tests {
         let a = &w.st.records[&n("a")].status;
         assert_eq!((a.phase, a.reason.as_deref()), (Phase::Failed, Some(reasons::START_FAILED)));
         assert!(a.message.as_deref().unwrap().contains("allowed"), "{:?}", a.message);
+    }
+
+    #[tokio::test]
+    async fn a_queue_whose_template_goes_fails_instead_of_waiting_for_good() {
+        let mut w = World::new();
+        for name in ["a", "b", "c"] {
+            make(&mut w, name, "one").await;
+        }
+        w.act(|tx| tx.delete_sandbox(&n("a"), VolumeChoice::Keep)).await.unwrap();
+        assert_eq!((w.phase("a"), w.phase("b"), w.phase("c")), (Phase::Released, Phase::Starting, Phase::Queued));
+        w.templates.remove(&"one".parse::<TemplateName>().unwrap());
+        // The queue fails, as the timers' admission would find it.
+        w.act(|tx| {
+            tx.admit_all();
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let c = &w.st.records[&n("c")].status;
+        assert_eq!((c.phase, c.reason.as_deref()), (Phase::Failed, Some(reasons::START_FAILED)));
+        assert!(c.message.as_deref().unwrap().contains("isn't on this cluster"), "{:?}", c.message);
+        // A released one resumed isn't queued behind nothing: its start fails.
+        w.act(|tx| tx.resume(&n("a"))).await.unwrap();
+        assert_eq!(w.phase("a"), Phase::Failed);
+        // The running one carries on.
+        assert_eq!(w.phase("b"), Phase::Starting);
+    }
+
+    #[tokio::test]
+    async fn a_put_of_whats_there_is_answered_after_its_template_goes_and_a_broken_template_is_refused() {
+        let mut w = World::new();
+        make(&mut w, "a", "t").await;
+        let put = |template: &str| -> SandboxSpec { serde_json::from_value(serde_json::json!({"template": template})).unwrap() };
+        let rules = Rules { templates: &w.templates, allowed: &w.allowed, retention: StdDuration::from_secs(600) };
+        assert!(Tx::new(&w.st, &rules, now()).check_put(&n("a"), &put("t")).is_ok());
+        w.templates.remove(&"t".parse::<TemplateName>().unwrap());
+        let rules = Rules { templates: &w.templates, allowed: &w.allowed, retention: StdDuration::from_secs(600) };
+        let tx = Tx::new(&w.st, &rules, now());
+        assert!(tx.check_put(&n("a"), &put("t")).is_ok(), "what's there is compared, not refused");
+        assert_eq!(tx.check_put(&n("new"), &put("t")).unwrap_err().body.error.code, ErrorCode::UnknownTemplate);
+        // One Yard can't build is as good as not there.
+        let mut broken = template(5);
+        broken.isolation = yard_types::Isolation::Microvm;
+        w.templates.insert("broken".parse().unwrap(), broken);
+        w.allowed.insert("broken".parse().unwrap());
+        let rules = Rules { templates: &w.templates, allowed: &w.allowed, retention: StdDuration::from_secs(600) };
+        assert_eq!(Tx::new(&w.st, &rules, now()).check_put(&n("new"), &put("broken")).unwrap_err().body.error.code, ErrorCode::UnknownTemplate);
     }
 
     #[tokio::test]
