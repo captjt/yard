@@ -2,6 +2,7 @@
 name = "yard-types"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 description = "Yard API v0: the types its server and clients share, their validation, and its OpenAPI"
 

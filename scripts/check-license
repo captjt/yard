@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Yard's licence, stated once and carried everywhere it should be:
+#
+# 1. LICENSE is the Apache License 2.0, whole and unaltered (apache.org's LICENSE-2.0.txt)
+# 2. [workspace.package] license in Cargo.toml is Apache-2.0, and every crate's is the same
+# 3. the chart's annotation (artifacthub.io/license) is the same
+# 4. yard-system's and yard-fake's images carry it (org.opencontainers.image.licenses), and
+#    yard-base, which holds Rex and Claude Code under their own terms, carries no licence label
+#
+# scripts/release puts LICENSE in each tarball, the chart and the release's files, and refuses a
+# chart without it. Needs jq.
+#
+#   scripts/check-license
+set -euo pipefail
+cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+
+fail() {
+	echo "check-license: $*" >&2
+	exit 1
+}
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+
+# 1. the text
+APACHE_2_0=cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30
+[[ -f LICENSE ]] || fail "no LICENSE"
+[[ $(sha256 LICENSE | cut -c1-64) == "$APACHE_2_0" ]] || fail "LICENSE isn't the Apache License 2.0 as published (sha256 $APACHE_2_0): it's to be the text whole, unaltered"
+
+# 2. the crates
+license=$(awk '/^\[workspace.package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^license *=/ { gsub(/[" ]/, "", $0); sub(/^license=/, "", $0); print; exit }' Cargo.toml)
+[[ $license == Apache-2.0 ]] || fail "Cargo.toml's [workspace.package] license is '$license', not Apache-2.0"
+others=$(cargo metadata --format-version 1 --no-deps --locked | jq -r --arg l "$license" '.packages[] | select(.license != $l) | "\(.name) (\(.license // "none"))"')
+[[ -z $others ]] || fail "crates whose license isn't $license (give each license.workspace = true): $(echo "$others" | tr '\n' ' ')"
+crates=$(cargo metadata --format-version 1 --no-deps --locked | jq '.packages | length')
+
+# 3. the chart
+chart=$(awk '/^annotations:/ { p = 1; next } /^[^ #]/ { p = 0 } p && $1 == "artifacthub.io/license:" { print $2; exit }' charts/yard/Chart.yaml)
+[[ $chart == "$license" ]] || fail "charts/yard/Chart.yaml's artifacthub.io/license is '$chart', not $license"
+
+# 4. the images: each stage's org.opencontainers.image.licenses
+labels=$(awk '
+	/^FROM / { stage = $NF }
+	match($0, /org\.opencontainers\.image\.licenses="[^"]*"/) { v = substr($0, RSTART, RLENGTH); sub(/.*="/, "", v); sub(/"$/, "", v); print stage, v }
+' images/Dockerfile)
+for stage in system fake; do
+	got=$(awk -v s="$stage" '$1 == s { print $2 }' <<<"$labels")
+	[[ $got == "$license" ]] || fail "images/Dockerfile's $stage stage has licenses '$got', not $license"
+done
+base=$(awk '$1 == "sandbox" { print $2 }' <<<"$labels")
+[[ -z $base ]] || fail "images/Dockerfile's sandbox stage (yard-base) says licenses '$base': it holds Rex and Claude Code under their own terms"
+
+echo "check-license: LICENSE is the Apache License 2.0; $crates crates, the chart, yard-system and yard-fake say $license; yard-base says none"
