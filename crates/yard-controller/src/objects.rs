@@ -247,6 +247,18 @@ pub fn sandbox(cfg: &PodConfig, record: &YardSandbox, t: &YardTemplateSpec) -> R
             period_seconds: Some(2),
             ..Probe::default()
         }),
+        // A deckhand that doesn't answer counts as busy, so a hung one would hold its sandbox up
+        // for good: Kubernetes restarts it. `/livez` never asks Rex, so a Rex that's down or still
+        // starting doesn't get deckhand restarted, nor a start failed for a crash loop. deckhand's
+        // restarts aren't the sandbox's (see `restarts`).
+        liveness_probe: Some(Probe {
+            http_get: Some(HTTPGetAction { path: Some("/livez".into()), port: IntOrString::Int(DECKHAND_PORT as i32), ..HTTPGetAction::default() }),
+            initial_delay_seconds: Some(5),
+            period_seconds: Some(10),
+            timeout_seconds: Some(3),
+            failure_threshold: Some(3),
+            ..Probe::default()
+        }),
         resources: Some(ResourceRequirements {
             requests: Some(BTreeMap::from([("cpu".to_string(), Quantity("10m".into())), ("memory".to_string(), Quantity("32Mi".into()))])),
             limits: Some(BTreeMap::from([("memory".to_string(), Quantity("128Mi".into()))])),
@@ -406,6 +418,17 @@ mod tests {
         assert_eq!(get("FOO").as_deref(), Some("bar"));
         assert_eq!(get("NO_PROXY").as_deref(), Some("localhost,echo.svc"));
         assert_eq!(get("https_proxy").as_deref(), Some("http://yard-egress.yard-system.svc.cluster.local:3128"));
+    }
+
+    #[test]
+    fn a_hung_deckhand_is_restarted_but_never_for_rex() {
+        let obj = sandbox(&cfg(), &record("s1"), &template()).unwrap();
+        let (_, pod) = pod_of(&obj);
+        let deckhand = pod.containers.iter().find(|c| c.name == DECKHAND).unwrap();
+        let live = deckhand.liveness_probe.as_ref().and_then(|p| p.http_get.as_ref()).and_then(|h| h.path.as_deref());
+        assert_eq!(live, Some("/livez"), "the liveness probe asks deckhand alone; /healthz asks Rex");
+        // Only deckhand is restarted by a probe: Rex's container has none.
+        assert!(pod.containers.iter().filter(|c| c.name != DECKHAND).all(|c| c.liveness_probe.is_none()));
     }
 
     #[test]

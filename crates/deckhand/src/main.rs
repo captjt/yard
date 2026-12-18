@@ -7,6 +7,7 @@
 //! status. A resumed Claude Code can open with a one-time dialog, and text typed into a dialog
 //! is lost or, worse, answers it.
 //!
+//!   GET  /livez                         deckhand itself answers (Kubernetes' liveness probe; never asks Rex)
 //!   GET  /healthz                       Rex answers on its socket
 //!   GET  /v1/agents                     every terminal with a program status, and whether it takes input
 //!   GET  /v1/screen?session_id&block_id the last lines of a terminal
@@ -54,13 +55,22 @@ struct Deckhand {
 
 type Shared = Arc<Deckhand>;
 
+/// The longest deckhand waits on Rex for a read: a Rex that doesn't answer makes deckhand answer
+/// 502 rather than hang, so its caller (the idle check) hears something, and counts it busy.
+const REX_LIMIT: Duration = Duration::from_secs(10);
+
+/// Runs a read of Rex within [`REX_LIMIT`].
+async fn bounded<T>(f: impl std::future::Future<Output = anyhow::Result<T>>) -> anyhow::Result<T> {
+    tokio::time::timeout(REX_LIMIT, f).await.unwrap_or_else(|_| Err(anyhow::anyhow!("Rex didn't answer within {}s", REX_LIMIT.as_secs())))
+}
+
 impl Deckhand {
     async fn rex(&self) -> anyhow::Result<Client> {
         let mut slot = self.client.lock().await;
         if let Some(c) = slot.as_ref() {
             return Ok(c.clone());
         }
-        let c = Client::builder().name("deckhand").endpoint(Endpoint::parse(&self.socket)?).connect().await?;
+        let c = bounded(async { Ok(Client::builder().name("deckhand").endpoint(Endpoint::parse(&self.socket)?).connect().await?) }).await?;
         self.attached.lock().await.clear();
         *slot = Some(c.clone());
         log("rex connected", json!({ "socket": self.socket }));
@@ -239,13 +249,23 @@ impl From<anyhow::Error> for ApiError {
 
 type ApiResult = Result<Json<Value>, ApiError>;
 
+/// Kubernetes' liveness probe: deckhand itself, never Rex, so a Rex that's down or still starting
+/// doesn't get deckhand restarted. A connection to Rex is only ever held a bounded time, so not
+/// taking the lock within a few seconds means deckhand is stuck.
+async fn livez(State(d): State<Shared>) -> Result<&'static str, StatusCode> {
+    match tokio::time::timeout(Duration::from_secs(3), d.client.lock()).await {
+        Ok(_) => Ok("ok"),
+        Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
 async fn healthz(State(d): State<Shared>) -> ApiResult {
-    let r = async {
+    let r = bounded(async {
         let c = d.rex().await?;
         let status = c.call_raw("server.status", Value::Null).await?.payload;
         let version = c.call_raw("server.version", Value::Null).await?.payload;
         Ok((status, version))
-    }
+    })
     .await;
     let (status, version) = d.check(r).await?;
     Ok(Json(json!({ "ok": true, "rex_version": version["rex_version"], "sessions": status["session_count"] })))
@@ -259,7 +279,7 @@ const SHELLS: &[&str] = &["bash", "sh", "dash", "zsh", "fish", "login"];
 /// build left running), or a client other than deckhand connected for more than a few seconds
 /// (Rex.app, an attached CLI). A one-off `rex` command doesn't count.
 async fn activity(State(d): State<Shared>) -> ApiResult {
-    let r: anyhow::Result<Value> = async {
+    let r: anyhow::Result<Value> = bounded(async {
         let c = d.rex().await?;
         let now = jiff::Timestamp::now();
         let mut reasons: Vec<String> = Vec::new();
@@ -313,7 +333,7 @@ async fn activity(State(d): State<Shared>) -> ApiResult {
         }
         let last = if last == jiff::Timestamp::UNIX_EPOCH { Value::Null } else { json!(last.to_string()) };
         Ok(json!({ "busy": !reasons.is_empty(), "reasons": reasons, "last_activity": last, "clients": people, "terminals": terminals }))
-    }
+    })
     .await;
     Ok(Json(d.check(r).await?))
 }
@@ -379,7 +399,7 @@ async fn repo_bundle(State(d): State<Shared>, Path(name): Path<String>, Query(q)
 }
 
 async fn agents(State(d): State<Shared>) -> ApiResult {
-    let r: anyhow::Result<Vec<Value>> = async {
+    let r: anyhow::Result<Vec<Value>> = bounded(async {
         let c = d.rex().await?;
         let sessions = c.call_raw("session.list", Value::Null).await?.payload;
         let mut out = Vec::new();
@@ -403,7 +423,7 @@ async fn agents(State(d): State<Shared>) -> ApiResult {
             }
         }
         Ok(out)
-    }
+    })
     .await;
     Ok(Json(json!({ "agents": d.check(r).await? })))
 }
@@ -416,11 +436,11 @@ struct ScreenQuery {
 }
 
 async fn screen(State(d): State<Shared>, Query(q): Query<ScreenQuery>) -> ApiResult {
-    let r = async {
+    let r = bounded(async {
         let c = d.rex().await?;
         d.attach(&c, &q.session_id).await?;
         Ok(Terminal::new(c, BlockRef::new(&q.session_id, &q.block_id)).tail(q.lines.unwrap_or(30)).await?)
-    }
+    })
     .await;
     Ok(Json(json!({ "lines": d.check(r).await? })))
 }
@@ -605,6 +625,7 @@ async fn main() -> anyhow::Result<()> {
         last_request: AtomicI64::new(0),
     });
     let app = Router::new()
+        .route("/livez", get(livez))
         .route("/healthz", get(healthz))
         .route("/v1/agents", get(agents))
         .route("/v1/screen", get(screen))
