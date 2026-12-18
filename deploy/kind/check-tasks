@@ -22,6 +22,7 @@ API=http://127.0.0.1:7300
 HOOKS=http://127.0.0.1:7399/control
 TOKENS="$ROOT/.tmp/kind/tokens"
 NS=yard
+NODE=yard-control-plane
 RUN=$(printf 'chk%04x' $((RANDOM)))
 BODY=$(mktemp)
 SCRATCH=$(mktemp -d)
@@ -119,6 +120,9 @@ generation_of() {
 	api GET "/v1/sandboxes/$1"
 	field .generation
 }
+task_generation_of() { # TASK: the sandbox generation it was delivered in, from its YardTask (the API doesn't show it)
+	kubectl -n "$NS" get yardtask "$1" -o jsonpath='{.status.generation}'
+}
 hold() { in_pod "$1" rex "mkdir -p ~/.yard/scripted/$2 && echo '$3' > ~/.yard/scripted/$2/hold"; }
 unhold() { in_pod "$1" rex "rm -f ~/.yard/scripted/$2/hold"; }
 prompts() { in_pod "$1" rex "scripted ctl $2 prompts"; }
@@ -135,12 +139,24 @@ delivered_task() { # SANDBOX TEMPLATE TASK: a sandbox, and a task delivered in i
 	sandbox "$1" "$2" && task "$3" "$1" && wait_task "$3" delivered 90
 }
 deckhand_restarts() { kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.containerStatuses[?(@.name=="deckhand")].restartCount}'; }
-restart_deckhand() { # NAME: kills deckhand, and waits for the new one and the pod to be ready
-	local before i
+restart_deckhand() { # NAME: stops deckhand (SIGTERM: it stops gracefully), and waits for the new one
+	local before
 	before=$(deckhand_restarts "$1")
 	in_pod "$1" deckhand 'kill 1' >/dev/null 2>&1
+	deckhand_back "$1" "$before"
+}
+kill_deckhand() { # NAME: SIGKILL to deckhand from the kind node, as an OOM kill would be; waits for the new one
+	local before id pid
+	before=$(deckhand_restarts "$1")
+	id=$(kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.containerStatuses[?(@.name=="deckhand")].containerID}')
+	pid=$(docker exec "$NODE" crictl inspect --output go-template --template '{{.info.pid}}' "${id#containerd://}") || return 1
+	docker exec "$NODE" kill -KILL "$pid" || return 1
+	deckhand_back "$1" "$before"
+}
+deckhand_back() { # NAME RESTARTS: true once deckhand has restarted since and the pod is ready
+	local i
 	for ((i = 0; i < 120; i++)); do
-		if [[ $(deckhand_restarts "$1") -gt $before ]] &&
+		if [[ $(deckhand_restarts "$1") -gt $2 ]] &&
 			[[ $(kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}') == True ]]; then
 			return 0
 		fi
@@ -233,8 +249,7 @@ cut-while-waiting() {
 	kill_pod "$n" && wait_sandbox "$n" ready 180 || { fail "$c" "kill-pod 2"; return; }
 	[[ $(phase_of "$t") == "waiting -" ]] || { fail "$c" "came back: $(phase_of "$t")"; return; }
 	agent "$t" working && agent "$t" idle || { fail "$c" "came back, then: $(phase_of "$t")"; return; }
-	api GET "/v1/tasks/$t"
-	pass "$c" "not back: failed interrupted ($m); back: waiting, then done in generation $(field .generation) (was $g)"
+	pass "$c" "not back: failed interrupted ($m); back: waiting, then done, delivered in generation $(task_generation_of "$t") (the new pod's: $(generation_of "$n"); was $g)"
 }
 
 # The agent finishes as the pod goes: done only if the controller heard it in that pod, else
@@ -253,7 +268,7 @@ cut-as-it-finishes() {
 		sleep 3
 		api GET "/v1/tasks/$t"
 		local got
-		got="$(field .phase) $(field '.reason // "-"') gen $(field .generation)"
+		got="$(field .phase) $(field '.reason // "-"') gen $(task_generation_of "$t")"
 		case $got in
 		"done - gen $g" | "failed interrupted"*) seen+=("$got") ;;
 		*) { fail "$c" "try $i: $got (the pod was generation $g)"; return; } ;;
@@ -282,22 +297,36 @@ deliver-controller-restart() {
 	pass "$c" "controller restarted mid-typing: $(phase_of "$t"), typed $p time(s)"
 }
 
-# deckhand restarts while it types: the journal says typing and nobody's typing, so it's
-# interrupted, and never typed again.
+# deckhand stops while it types, twice; the agent takes keys 15 s late, so the typing lasts.
+# SIGTERM: deckhand stops gracefully, finishing the delivery it began, so the task is delivered,
+# typed once. SIGKILL (from the node): its journal still says typing, so the new deckhand fails
+# the task interrupted and never types it again. Typed at most once either way.
 deliver-deckhand-restart() {
-	local c=${FUNCNAME[0]} n t u p
+	local c=${FUNCNAME[0]} n t u p ph soft
 	n=$(name 8)
 	t=$n-t
 	sandbox "$n" basic && hold "$n" "$t" "slow 15" && task "$t" "$n" || { fail "$c" "setup"; return; }
 	u=$(uid_of "$t")
 	wait_journal "$n" "$u" typing 60 || { fail "$c" "never typing"; return; }
 	restart_deckhand "$n" || { fail "$c" "deckhand didn't come back"; return; }
+	sleep 25
+	p=$(prompts "$n" "$t")
+	ph=$(phase_of "$t")
+	[[ ($ph == "delivered -" || $ph == "working -") && $p == 1 ]] || { fail "$c" "SIGTERM: $ph, typed $p times"; return; }
+	soft="SIGTERM: $ph, journal $(journal "$n" "$u"), typed $p time"
+	n=$(name 82)
+	t=$n-t
+	sandbox "$n" basic && hold "$n" "$t" "slow 15" && task "$t" "$n" || { fail "$c" "setup 2"; return; }
+	u=$(uid_of "$t")
+	wait_journal "$n" "$u" typing 60 || { fail "$c" "never typing 2"; return; }
+	sleep 5
+	kill_deckhand "$n" || { fail "$c" "SIGKILL: deckhand didn't come back"; return; }
 	wait_task "$t" failed 60
 	sleep 20
 	p=$(prompts "$n" "$t")
-	[[ $(phase_of "$t") == "failed interrupted" && $p -le 1 ]] || { fail "$c" "$(phase_of "$t"), typed $p times"; return; }
+	[[ $(phase_of "$t") == "failed interrupted" && $p -le 1 ]] || { fail "$c" "SIGKILL: $(phase_of "$t"), typed $p times"; return; }
 	api GET "/v1/tasks/$t"
-	pass "$c" "deckhand restarted mid-typing: $(phase_of "$t") ($(field .message)), typed $p time(s), generation $(generation_of "$n")"
+	pass "$c" "$soft; SIGKILL: $(phase_of "$t") ($(field .message)), typed $p time(s), generation $(generation_of "$n") (deckhand's restarts don't count)"
 }
 
 # deckhand alone restarts under a task: nothing is lost.
@@ -330,7 +359,7 @@ deckhand-restart-waiting() {
 # next ready the agent Rex brought back is interrupted; the record doesn't change again, nothing
 # reads it as waiting, and `after` (not `waiting_after`) pauses the sandbox.
 cancel-unreachable() {
-	local c=${FUNCNAME[0]} n t m1 m2 a since
+	local c=${FUNCNAME[0]} n t m1 m2 a since i took
 	n=$(name 11)
 	t=$n-t
 	delivered_task "$n" basic "$t" && agent "$t" working && agent "$t" waiting && survives "$t" || { fail "$c" "setup"; return; }
@@ -344,16 +373,21 @@ cancel-unreachable() {
 	api GET "/v1/tasks/$t"
 	m2=$(field .message)
 	[[ $(field .phase) == canceled && $m2 == "$m1" ]] || { fail "$c" "after ready: $(cat "$BODY")"; return; }
-	[[ $(in_pod "$n" rex "cat ~/.yard/scripted/$t/state" | head -1) == step=ready ]] || { fail "$c" "the agent wasn't interrupted"; return; }
-	a=$(activity "$n" | jq -c '{busy, waiting}')
-	[[ $a == '{"busy":false,"waiting":false}' ]] || { fail "$c" "activity: $a"; return; }
+	for ((i = 0; i < 45; i++)); do
+		[[ $(in_pod "$n" rex "cat ~/.yard/scripted/$t/state" | head -1) == step=ready ]] && break
+		sleep 1
+	done
+	[[ $i -lt 45 ]] || { fail "$c" "the agent wasn't interrupted within 55 s of ready"; return; }
+	took=$(($(date +%s) - since))
+	a=$(activity "$n" | jq -c '{busy, waiting, reasons}')
+	[[ $(jq -c '{busy, waiting}' <<<"$a") == '{"busy":false,"waiting":false}' ]] || { fail "$c" "activity: $a"; return; }
 	wait_sandbox "$n" paused 200 || { fail "$c" "not paused within 200 s (after is 2m, waiting_after 4m)"; return; }
-	pass "$c" "canceled at once ($m1); the agent brought back was interrupted; activity $a; paused $(($(date +%s) - since)) s after ready"
+	pass "$c" "canceled at once ($m1); the agent brought back was interrupted within $took s of ready; activity $a; paused $(($(date +%s) - since)) s after ready"
 }
 
 # idle-rules: after 1m, Rex clients named `rex` ignored, a probe on 7400 asked.
-probe() { # NAME busy|idle: a probe answering that
-	in_pod "$1" rex "echo $2 > ~/probe; pgrep -f yard-check-probe >/dev/null || nohup node -e \"require('http').createServer((q, s) => { let b = 'busy'; try { b = require('fs').readFileSync(process.env.HOME + '/probe', 'utf8').trim() } catch (e) {} s.setHeader('Content-Type', 'application/json'); s.end(JSON.stringify({ busy: b === 'busy', reason: 'yard-check-probe says ' + b })) }).listen(7400, '127.0.0.1')\" yard-check-probe >/dev/null 2>&1 &"
+probe() { # NAME busy|idle: a probe answering that ([y] so pgrep doesn't find this very shell)
+	in_pod "$1" rex "echo $2 > ~/probe; pgrep -f '[y]ard-check-probe' >/dev/null || nohup node -e \"require('http').createServer((q, s) => { let b = 'busy'; try { b = require('fs').readFileSync(process.env.HOME + '/probe', 'utf8').trim() } catch (e) {} s.setHeader('Content-Type', 'application/json'); s.end(JSON.stringify({ busy: b === 'busy', reason: 'yard-check-probe says ' + b })) }).listen(7400, '127.0.0.1')\" yard-check-probe >/dev/null 2>&1 &"
 }
 
 idle-ignored-client() {
@@ -363,7 +397,7 @@ idle-ignored-client() {
 	in_pod "$n" rex 'nohup rex -S unix:///run/rex/server.sock events >/dev/null 2>&1 &'
 	sleep 8
 	since=$(date +%s)
-	a=$(activity "$n" "?ignore_client=rex&probe=7400/busy" | jq -c '{busy, clients: [.clients[].name]}')
+	a=$(activity "$n" "?ignore_client=rex&probe=7400/busy" | jq -c '{busy, reasons, clients: [.clients[].name]}')
 	[[ $(in_pod "$n" rex 'rex -S unix:///run/rex/server.sock client list --json' | jq '[.clients[] | select(.info.name == "rex")] | length') -ge 1 ]] || { fail "$c" "no rex client"; return; }
 	wait_sandbox "$n" paused 150 || { fail "$c" "still $(field .phase) after 150 s; activity $a"; return; }
 	pass "$c" "a rex client connected; activity $a; paused $(($(date +%s) - since)) s on (after 1m)"
