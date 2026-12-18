@@ -55,15 +55,21 @@ version, for amd64 and arm64. Rex and Claude Code in it come under their own ter
 licence doesn't cover. The chart runs that image, at the chart's own version, unless your values
 name another.
 
-To change what's in it, to keep it in a registry of your own, or for a fork of Yard whose releases
-don't publish it, build it for your nodes' CPU and push it where your cluster can pull it:
+Its Claude Code is the version the release pinned, which the release's notes name. It can't update
+itself in a sandbox: root owns the install, and the image turns its updater off.
+
+To keep the image in a registry of your own, copy the published one there. To change what's in
+it, to run a newer Claude Code than the release's, or for a fork of Yard whose releases don't
+publish it, build it for your nodes' CPU and push it where your cluster can pull it. For another
+Claude Code, give its version number (not `latest`) as `CLAUDE_CODE_VERSION`:
 
 ```sh
-docker build --platform linux/amd64 -t registry.example.com/yard-base:0.1.0 -f images/Dockerfile .
+docker build --platform linux/amd64 --build-arg CLAUDE_CODE_VERSION=X.Y.Z \
+  -t registry.example.com/yard-base:0.1.0 -f images/Dockerfile .
 docker push registry.example.com/yard-base:0.1.0
 ```
 
-and name it in your values, under `images.base`.
+Either way, name it in your values, under `images.base`.
 
 ## Installing the chart
 
@@ -89,6 +95,10 @@ tenants:
 CHART=oci://ghcr.io/captjt/charts/yard
 helm install yard $CHART -n yard-system --create-namespace -f values.yaml
 ```
+
+0.1.0 isn't released yet; its release candidates are on the
+[releases page](https://github.com/captjt/yard/releases). To install a pre-release, give `helm`
+`--version` with the chart's version; the release's notes have the line, ready to paste.
 
 It installs the custom resources, the controller and the egress proxy in `yard-system`, Yard's
 template `rex-claude`, and each tenant: its namespace, its `YardTenant`, the roles Yard needs

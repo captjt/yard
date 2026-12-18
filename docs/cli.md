@@ -20,6 +20,12 @@ curl -fsSLO https://github.com/captjt/yard/releases/latest/download/install.sh
 sh install.sh
 ```
 
+0.1.0 isn't released yet; its release candidates are on the
+[releases page](https://github.com/captjt/yard/releases). A pre-release isn't what "latest" gives,
+so to try one, take `install.sh` from that release's own page and give it `--version` with the
+release's tag: the release's notes have the line, ready to paste. Without `--version`, while
+there's no stable release, `install.sh` says so and names the newest pre-release.
+
 It installs `yard`, `yard-controller`, `yard-fake` and `yard-conformance` for this machine, and
 nothing outside that folder. On Linux they need glibc 2.34 or newer, which Debian 12, Ubuntu
 22.04, RHEL 9 and later have. Or from a clone of this repository:

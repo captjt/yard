@@ -108,7 +108,9 @@ probe runs `rex server status`); runs as uid 1000 with its home at `/home/agent`
 agents its template's `capabilities.agents` name, and git for them. deckhand runs from Yard's
 own image (`YARD_DECKHAND_IMAGE`), so the template's needn't carry it. Yard's `yard-base` is one
 such image: see `images/Dockerfile` and `images/base/yard-entrypoint`, which also settles Claude
-Code's first-run screens before Rex starts.
+Code's first-run screens before Rex starts. A sandbox's Claude Code is the version its image was
+built with, and doesn't change under a running sandbox; a newer one comes in a newer image
+([installing](install.md#the-sandbox-image)), at the sandbox's next start.
 
 **How many tasks at once** a sandbox runs is Rex's session limit, less the sessions people hold:
 each task has a session of its own. `yard-base` allows 8; a template changes that in the `rex`
