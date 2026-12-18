@@ -174,42 +174,51 @@ The namespace, the `YardTenant` and the two policies outlive the chart: taking a
 the values, or `helm uninstall`, leaves them, with every sandbox, volume and record there, walled
 in still, and able to start again under a later install.
 
-**To remove a tenant for good**, in this order (written from the controller's code; it hasn't been
-run on a cluster yet):
+**To remove a tenant for good**, in this order, as tried on the local cluster:
 
 1. If the tenant is in the chart's values, take it out and upgrade: that leaves its namespace and
    `YardTenant` as they are.
-2. Delete its sandboxes through the API, with their volumes (`yard rm NAME --delete`, or
-   `DELETE /v1/sandboxes/{name}?volume=delete`): the controller removes their pods and volumes.
-3. Delete its tokens' Secrets ([revoking a token](#tokens)).
-4. Delete its namespace while its `YardTenant` is still there, and wait until it's gone:
+2. Delete its sandboxes through the API, keeping or deleting their volumes as you want
+   (`yard rm NAME --delete`, or `DELETE /v1/sandboxes/{name}?volume=delete`).
+3. Delete its tokens' Secrets, in Yard's own namespace, where the namespace's deletion doesn't
+   reach. Until they're gone, a removed tenant's token still answers from what the controller
+   remembers of it, until the controller restarts. (This command is the one step here that hasn't
+   been run on a cluster.)
 
    ```sh
-   kubectl delete namespace team-a --wait
+   kubectl -n yard-system get secrets -l yard.dev/token -o json \
+     | jq -r '.items[] | select(.data.tenant | @base64d == "team-a") | .metadata.name' \
+     | xargs -r kubectl -n yard-system delete secret
    ```
 
-   It takes up to about 10 minutes. A task's record goes at once, but a deleted sandbox's record
-   is kept for `YARD_EVENT_RETENTION`, for clients that missed the event, and Yard's finalizer
-   (`yard.dev/cleanup`) holds the namespace until then.
-5. Then delete the `YardTenant`:
+4. Delete its namespace, take Yard's finalizer off its records, and then its `YardTenant`:
 
    ```sh
+   kubectl delete namespace team-a --wait=false
+   kubectl -n team-a get yardsandboxes,yardtasks -o name \
+     | xargs -r kubectl -n team-a patch --type merge -p '{"metadata":{"finalizers":null}}'
    kubectl delete yardtenant team-a
    ```
 
-**Deleting the `YardTenant` first** takes every template from the tenant: its running sandboxes
-carry on, and its tokens can still read, pause and delete them, but none of them starts again.
-That lasts only until the controller restarts. It loads only the tenants that exist, so from then
-on the tenant's tokens answer 401, and nothing manages its sandboxes or takes Yard's finalizer off
-its records. Their pods keep running and their volumes stay, in the namespace the chart keeps, and
-deleting the namespace then waits for good. Take the finalizer off by hand; the pods, volumes and
-Secrets go with the namespace:
+**Why the finalizer comes off by hand.** Each `YardSandbox` and `YardTask` carries
+`yard.dev/cleanup`, which the controller takes off when it lets a record go. Its only rights in a
+tenant's namespace come from a Role in that namespace, and deleting the namespace deletes the Role
+at once; every write the controller then tries is refused. Without the `patch`, the namespace
+stays `Terminating` for good, in any order, with the controller running or not, and says so in its
+conditions (`yard.dev/cleanup in N resource instances`). With it, the namespace went in seconds.
+Nothing outside the cluster depends on the finalizer.
 
-```sh
-for r in $(kubectl -n team-a get yardsandboxes,yardtasks -o name); do
-  kubectl -n team-a patch "$r" --type merge -p '{"metadata":{"finalizers":null}}'
-done
-```
+**What's left afterwards.** A volume whose PersistentVolume has the reclaim policy `Delete` (kind's
+`standard` class) goes with the namespace. With `Retain`, the PersistentVolume stays `Released`,
+its data still on its storage: delete it, and the storage, yourself. The `YardTenant` stays if you
+didn't delete it: the chart keeps it (`helm.sh/resource-policy: keep`), even through
+`helm uninstall`.
+
+**Deleting the `YardTenant` while its sandboxes are still there** takes every template from the
+tenant: its running sandboxes carry on, and its tokens can still read, pause and delete them, but
+none of them starts again. That lasts only until the controller restarts. It loads only the
+tenants that exist, so from then on the tenant's tokens answer 401, nothing manages its sandboxes,
+and their pods and volumes stay in the namespace until it's deleted as above.
 
 ## Tokens
 

@@ -152,8 +152,8 @@ them every sandbox, its volume and its records: they're walled in still, and sta
 later install. Taking a tenant out of the values leaves it the same way.
 
 To remove a tenant for good, follow [operating](operating.md#tenants): its sandboxes through the
-API first, then its namespace while its `YardTenant` is still there, and the `YardTenant` last.
-In another order, its namespace can wait for good on Yard's finalizer.
+API, its tokens, then its namespace, with Yard's finalizer taken off its records by hand (without
+that, the namespace waits for good), and its `YardTenant`.
 
 ## The chart's values
 
