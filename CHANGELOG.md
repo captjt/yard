@@ -51,5 +51,8 @@ Yard's first version.
 - `yard-conformance`: 182 cases, run against `yard-fake` or a real Yard.
 - `yard-types`: API v0's types and checks, in Rust.
 
+Checked on 2026-12-18 at `ce753fc`, on one kind cluster on an arm64 machine: the conformance
+suite's 149 core cases pass, and all 182 against `yard-fake`.
+
 Not yet tried: a cloud cluster, another CNI, an outage of the Kubernetes API, scale, IPv6, and a
 real coding agent end to end. See [security](docs/security.md#what-hasnt-been-tested).
