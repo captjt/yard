@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+# Yard's docs, kept true. Checks every Markdown file in the repository (tracked, or new and not
+# ignored):
+#
+# 1. Links: every relative link names a file or folder that exists, and every #anchor a heading
+#    in that file (as GitHub makes anchors).
+# 2. Paths: every repository path in code (`crates/…`, `deploy/…`, `scripts/…`, `docs/…`,
+#    `images/…`, `bench/…`), in a fenced block or inline, exists.
+# 3. Commands: in fenced shell blocks, every `cargo run|build|test -p X` names a workspace
+#    package (and `--test T` one of its tests), and every `cargo` subcommand is one cargo has.
+# 4. Examples: every fenced block whose info string is `sh fake` runs, in order, in one shell per
+#    page, against a yard-fake started for that page with its example config. Each must exit 0.
+#    A block straight after one, whose info string is `json output` or `text output`, is what it
+#    printed: they must match once the values that change from run to run (times, uids,
+#    revisions, cursors, commit hashes, bundle sizes, event numbers) are set aside. The pages say
+#    127.0.0.1:7400 and :7401, the fake's defaults; the examples run against the fake started
+#    here, on free ports.
+#
+#   scripts/check-docs                 check everything; exit 1 on a problem, listing each
+#   scripts/check-docs --no-run        everything but the examples (no build, no fake)
+#   scripts/check-docs --update FILE…  run FILE's examples and write what they printed into its
+#                                      output blocks (read the diff before committing it)
+#
+# Needs python3 (3.9 or later), and to run the examples cargo, bash, curl, jq and git.
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True).stdout.strip()
+os.chdir(ROOT)
+
+FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})(.*)$")
+LINK = re.compile(r"!?\[(?:[^\[\]]|\[[^\]]*\])*\]\(([^()\s]+)(?:\s+\"[^\"]*\")?\)")
+INLINE_CODE = re.compile(r"(`+)(.+?)\1")
+REPO_PATH = re.compile(r"(?<![\w./-])(?:\./)?((?:crates|deploy|scripts|docs|images|bench|\.github)/[A-Za-z0-9_./-]*[A-Za-z0-9_/-])")
+SHELL_INFO = {"sh", "bash", "shell", "console", "zsh"}
+CARGO_SUBCOMMANDS = {"build", "test", "run", "fmt", "clippy", "doc", "check", "install", "tree", "update", "metadata", "bench", "clean"}
+
+problems = []
+
+
+def problem(where, what):
+    problems.append(f"{where}: {what}")
+
+
+def markdown_files():
+    out = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "--", "*.md"], capture_output=True, text=True, check=True).stdout
+    return sorted(p for p in out.splitlines() if os.path.exists(p))
+
+
+def packages():
+    """The workspace's packages, and each one's integration tests, by name."""
+    found = {}
+    for d in sorted(os.listdir("crates")):
+        manifest = os.path.join("crates", d, "Cargo.toml")
+        if not os.path.exists(manifest):
+            continue
+        with open(manifest) as f:
+            m = re.search(r'^name\s*=\s*"([^"]+)"', f.read(), re.M)
+        tests_dir = os.path.join("crates", d, "tests")
+        tests = {t[:-3] for t in os.listdir(tests_dir) if t.endswith(".rs")} if os.path.isdir(tests_dir) else set()
+        found[m.group(1)] = tests
+    return found
+
+
+class Page:
+    """A Markdown file: its lines outside code, its fenced blocks, and its anchors."""
+
+    def __init__(self, path):
+        self.path = path
+        with open(path) as f:
+            self.lines = f.read().split("\n")
+        self.blocks = []  # (start line, info, [lines], end line)
+        self.prose = []  # (line number, text), outside fenced blocks
+        fence = None
+        for i, line in enumerate(self.lines, 1):
+            m = FENCE.match(line)
+            if fence is None:
+                if m:
+                    fence = (m.group(2)[0], len(m.group(2)), i, m.group(3).strip(), [])
+                else:
+                    self.prose.append((i, line))
+            elif m and m.group(2)[0] == fence[0] and len(m.group(2)) >= fence[1] and not m.group(3).strip():
+                self.blocks.append((fence[2], fence[3], fence[4], i))
+                fence = None
+            else:
+                fence[4].append(line)
+        if fence is not None:
+            problem(f"{path}:{fence[2]}", "a fenced block never closes")
+        self.anchors = set()
+        seen = {}
+        for _, line in self.prose:
+            h = re.match(r"^#{1,6}\s+(.*?)\s*#*\s*$", line)
+            if not h:
+                continue
+            slug = slugify(h.group(1))
+            n = seen.get(slug, 0)
+            seen[slug] = n + 1
+            self.anchors.add(slug if n == 0 else f"{slug}-{n}")
+
+
+def slugify(heading):
+    """The anchor GitHub gives a heading."""
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", heading)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = text.lower()
+    text = "".join(c for c in text if c.isalnum() or c in " -_")
+    return text.replace(" ", "-")
+
+
+def check_links(page, pages):
+    for n, line in page.prose:
+        text = INLINE_CODE.sub("", line)
+        for m in LINK.finditer(text):
+            target = m.group(1)
+            if re.match(r"^[a-z][a-z0-9+.-]*:", target):
+                continue
+            path, _, anchor = target.partition("#")
+            if path:
+                resolved = os.path.normpath(os.path.join(os.path.dirname(page.path), path))
+                if resolved.startswith(".."):
+                    problem(f"{page.path}:{n}", f"{target} leaves the repository")
+                    continue
+                if not os.path.exists(resolved):
+                    problem(f"{page.path}:{n}", f"{target}: no such file")
+                    continue
+            else:
+                resolved = page.path
+            if anchor:
+                if not resolved.endswith(".md"):
+                    continue
+                other = pages.get(resolved) or Page(resolved)
+                if anchor not in other.anchors:
+                    problem(f"{page.path}:{n}", f"{target}: {resolved} has no heading #{anchor}")
+
+
+def check_path(where, token):
+    if any(c in token for c in "<>{}*…$"):
+        return
+    path = token.rstrip("/.")
+    if not os.path.exists(path):
+        problem(where, f"{token}: no such file or folder")
+
+
+def check_paths(page):
+    for n, line in page.prose:
+        for m in INLINE_CODE.finditer(line):
+            for p in REPO_PATH.finditer(m.group(2)):
+                check_path(f"{page.path}:{n}", p.group(1))
+    for start, info, lines, _ in page.blocks:
+        for k, line in enumerate(lines, start + 1):
+            for p in REPO_PATH.finditer(line):
+                check_path(f"{page.path}:{k}", p.group(1))
+
+
+def check_commands(page, pkgs):
+    for start, info, lines, _ in page.blocks:
+        if (info.split() or [""])[0] not in SHELL_INFO:
+            continue
+        for k, line in enumerate(lines, start + 1):
+            line = re.sub(r"\s#.*$", "", line)
+            for part in re.split(r"&&|\|\||;|\|", line):
+                words = part.split()
+                while words and "=" in words[0] and not words[0].startswith("-"):
+                    words = words[1:]
+                if not words or words[0] != "cargo":
+                    continue
+                where = f"{page.path}:{k}"
+                sub = words[1] if len(words) > 1 else ""
+                if sub not in CARGO_SUBCOMMANDS:
+                    problem(where, f"cargo {sub}: not a cargo subcommand these docs know")
+                    continue
+                pkg = None
+                for i, w in enumerate(words):
+                    if w == "--":
+                        break
+                    if w in ("-p", "--package") and i + 1 < len(words):
+                        pkg = words[i + 1]
+                        if pkg not in pkgs:
+                            problem(where, f"cargo {sub} -p {pkg}: no such package in the workspace")
+                    if w == "--test" and i + 1 < len(words) and pkg in pkgs and words[i + 1] not in pkgs[pkg]:
+                        problem(where, f"cargo {sub} -p {pkg} --test {words[i + 1]}: no such test")
+
+
+# ---- Examples against yard-fake ----
+
+VOLATILE = [
+    (re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z"), "<time>"),
+    (re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"), "<uid>"),
+    (re.compile(r"\beTEu[A-Za-z0-9_-]+"), "<cursor>"),
+    (re.compile(r"\b[0-9a-f]{40}\b"), "<commit>"),
+    (re.compile(r"\b[0-9a-f]{12}\b"), "<revision>"),
+    (re.compile(r'("(?:bundle_bytes|seq)":\s*)\d+'), r"\1<n>"),
+    (re.compile(r"^date: .*$", re.M | re.I), "date: <date>"),
+]
+
+
+def normalize(text):
+    for pattern, sub in VOLATILE:
+        text = pattern.sub(sub, text)
+    return "\n".join(line.rstrip() for line in text.strip("\n").split("\n"))
+
+
+def examples(page):
+    """Each `sh fake` block, and the output block after it (or None)."""
+    found = []
+    for i, (start, info, lines, end) in enumerate(page.blocks):
+        words = info.split()
+        if words[:1] != ["sh"] or "fake" not in words[1:]:
+            continue
+        out = None
+        if i + 1 < len(page.blocks):
+            nstart, ninfo, nlines, nend = page.blocks[i + 1]
+            between = page.lines[end : nstart - 1]
+            if ninfo.split()[1:2] == ["output"] and all(not b.strip() for b in between):
+                out = (nstart, ninfo, nlines, nend)
+        found.append(((start, info, lines, end), out))
+    return found
+
+
+def build_fake():
+    r = subprocess.run(["cargo", "build", "-q", "-p", "yard-fake", "--locked"])
+    if r.returncode != 0:
+        sys.exit("check-docs: building yard-fake failed")
+    target = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
+    return os.path.join(target, "debug", "yard-fake")
+
+
+def start_fake(binary):
+    p = subprocess.Popen([binary, "--api", "127.0.0.1:0", "--control", "127.0.0.1:0"], stdout=subprocess.PIPE, text=True)
+    line = p.stdout.readline()
+    m = re.search(r"API on http://([\d.:]+), control on http://([\d.:]+)", line)
+    if not m:
+        p.kill()
+        sys.exit(f"check-docs: yard-fake didn't start: {line!r}")
+    return p, m.group(1), m.group(2)
+
+
+def run_examples(page, binary, update):
+    found = examples(page)
+    if not found:
+        return
+    fake, api, control = start_fake(binary)
+    work = tempfile.mkdtemp(prefix="yard-docs-")
+    try:
+        script = ["exec 2>&1"]
+        for k, ((start, _, lines, _), _) in enumerate(found):
+            body = "\n".join(lines).replace("127.0.0.1:7400", api).replace("127.0.0.1:7401", control)
+            script.append(f"printf '\\n@@block {k}\\n'\n{{\n{body}\n}}\nprintf '\\n@@status {k} %s\\n' \"$?\"")
+        try:
+            r = subprocess.run(["bash", "-c", "\n".join(script)], cwd=work, env=example_env(), capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            problem(page.path, "its examples took over 120 s")
+            return
+        output = r.stdout.replace(api, "127.0.0.1:7400").replace(control, "127.0.0.1:7401")
+        got = {}
+        for m in re.finditer(r"\n@@block (\d+)\n(.*?)\n@@status \1 (\d+)\n", output, re.S):
+            got[int(m.group(1))] = (m.group(2), int(m.group(3)))
+        edits = []
+        for k, ((start, _, _, _), out) in enumerate(found):
+            where = f"{page.path}:{start}"
+            if k not in got:
+                problem(where, "this example didn't run to its end")
+                break
+            text, status = got[k]
+            if status != 0:
+                problem(where, f"this example exited {status}:\n{indent(text)}")
+            if out is None:
+                continue
+            if update:
+                edits.append((out[0], out[3], text.strip("\n")))
+            elif normalize(text) != normalize("\n".join(out[2])):
+                problem(f"{page.path}:{out[0]}", f"the output shown isn't what the example printed. It printed:\n{indent(text)}")
+        if edits:
+            lines = page.lines[:]
+            for open_line, close_line, text in reversed(edits):
+                lines[open_line : close_line - 1] = text.split("\n")
+            with open(page.path, "w") as f:
+                f.write("\n".join(lines))
+            print(f"check-docs: wrote {len(edits)} outputs into {page.path}")
+    finally:
+        fake.send_signal(signal.SIGINT)
+        try:
+            fake.wait(5)
+        except subprocess.TimeoutExpired:
+            fake.kill()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def example_env():
+    """The examples' environment: git with a made-up author and none of this machine's settings."""
+    env = dict(os.environ)
+    for k in ("NAME", "EMAIL"):
+        env[f"GIT_AUTHOR_{k}"] = env[f"GIT_COMMITTER_{k}"] = "Yard docs" if k == "NAME" else "docs@example.com"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    return env
+
+
+def indent(text):
+    return "\n".join("    " + line for line in text.strip("\n").split("\n"))
+
+
+def main():
+    args = sys.argv[1:]
+    run = "--no-run" not in args
+    update = "--update" in args
+    if update:
+        files = [a for a in args if not a.startswith("--")]
+        if not files:
+            sys.exit("usage: scripts/check-docs --update FILE…")
+        binary = build_fake()
+        for f in files:
+            run_examples(Page(f), binary, True)
+    else:
+        pages = {p: Page(p) for p in markdown_files()}
+        pkgs = packages()
+        for page in pages.values():
+            check_links(page, pages)
+            check_paths(page)
+            check_commands(page, pkgs)
+        ran = 0
+        if run:
+            binary = build_fake()
+            for page in pages.values():
+                if examples(page):
+                    run_examples(page, binary, False)
+                    ran += len(examples(page))
+        if not problems:
+            what = f", {ran} examples run against yard-fake" if run else ""
+            print(f"check-docs: {len(pages)} Markdown files, every link, path and command checked{what}")
+    for p in problems:
+        print(p, file=sys.stderr)
+    sys.exit(1 if problems else 0)
+
+
+if __name__ == "__main__":
+    main()
