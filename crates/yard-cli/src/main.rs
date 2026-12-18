@@ -1,6 +1,7 @@
 //! `yard`: the command line for a Yard, through API v0 and nothing else.
 
 mod api;
+mod clean;
 mod conn;
 mod context;
 mod deckhand;
@@ -206,6 +207,10 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
         /// The last N lines (at most 5000).
         #[arg(long, value_name = "N")]
         tail: Option<u32>,
+        /// Each line as its container wrote it, escape sequences and all. Without it, control
+        /// characters show as symbols (ESC as ␛), since a sandbox's program writes these lines.
+        #[arg(long)]
+        raw: bool,
     },
     /// What a sandbox reached and what it was refused, newest last.
     #[command(after_help = "Example:\n  yard egress sb1 --tail 20")]
@@ -425,7 +430,7 @@ async fn run(cli: Cli, out: &Out) -> R<i32> {
         Cmd::Cancel { id } => task::cancel(api, out, &id).await,
         Cmd::Push { name, path, repo, branches } => git::push(api, out, &name, path.as_deref(), repo, &branches).await.map(|_| exit::OK),
         Cmd::Fetch { id, path } => git::fetch(api, out, &id, path.as_deref()).await.map(|_| exit::OK),
-        Cmd::Logs { name, container, tail } => sandbox::logs(api, out, &name, container, tail).await,
+        Cmd::Logs { name, container, tail, raw } => sandbox::logs(api, out, &name, container, tail, raw).await,
         Cmd::Egress { name, tail } => sandbox::egress(api, out, &name, tail).await,
         Cmd::Attach { name, port } => proxy::attach(api, out, &name, port).await,
         Cmd::Rex { name, args } => proxy::rex(api, out, &name, &args).await,

@@ -46,12 +46,16 @@ impl Fail {
         self
     }
 
-    /// The API answered `status` with `body`: its `{error: {code, message}}`, or whatever came.
+    /// The API answered `status` with `body`: its `{error: {code, message}}`, or whatever came,
+    /// its strings cleaned for a terminal (deckhand's refusals pass through from the sandbox).
     pub fn api(status: u16, body: &[u8]) -> Self {
-        let raw: Option<serde_json::Value> = serde_json::from_slice(body).ok();
+        let mut raw: Option<serde_json::Value> = serde_json::from_slice(body).ok();
+        if let Some(v) = raw.as_mut() {
+            crate::clean::value(v);
+        }
         let code = raw.as_ref().and_then(|v| v["error"]["code"].as_str()).map(str::to_string);
         let message = raw.as_ref().and_then(|v| v["error"]["message"].as_str()).map(str::to_string);
-        let typed: Option<ErrorBody> = serde_json::from_slice(body).ok();
+        let typed: Option<ErrorBody> = raw.clone().and_then(|v| serde_json::from_value(v).ok());
         match (code, message) {
             (Some(code), Some(message)) => Fail { message, code: Some(code), exit: exit::ERROR, api: typed.map(|b| (status, Box::new(b))) },
             // deckhand's own answers pass through the gateway as they are.
@@ -85,5 +89,25 @@ impl fmt::Display for Fail {
 impl From<std::io::Error> for Fail {
     fn from(e: std::io::Error) -> Self {
         Fail::new(e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_body_from_the_api_or_a_sandbox_is_shown_not_acted_on() {
+        let evil = "\u{1b}]0;pwned\u{7}\u{1b}[2Jno";
+        let harmless = |f: &Fail| !f.to_string().chars().any(|c| c.is_control());
+        // Yard's own error, quoting something a sandbox said.
+        let f = Fail::api(409, serde_json::json!({"error": {"code": "wrong_phase", "message": evil}}).to_string().as_bytes());
+        assert!(harmless(&f) && f.message == "␛]0;pwned␇␛[2Jno" && f.is("wrong_phase"), "{f}");
+        assert_eq!(f.api.as_ref().map(|(_, b)| b.error.message.as_str()), Some("␛]0;pwned␇␛[2Jno"));
+        // deckhand's own answers, passed through the gateway as they are.
+        let f = Fail::api(502, serde_json::json!({"error": evil}).to_string().as_bytes());
+        assert!(harmless(&f) && f.message.ends_with("␛]0;pwned␇␛[2Jno"), "{f}");
+        let f = Fail::api(409, serde_json::json!({"delivered": false, "reason": evil}).to_string().as_bytes());
+        assert!(harmless(&f), "{f}");
     }
 }

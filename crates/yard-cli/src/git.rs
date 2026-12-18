@@ -33,7 +33,8 @@ async fn git(dir: &Path, args: &[&str]) -> R<String> {
         .await
         .map_err(|e| Fail::new(format!("can't run git: {e}")))?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        // git's words can quote what a bundle from the sandbox holds.
+        let err = crate::clean::text(String::from_utf8_lossy(&out.stderr).trim()).into_owned();
         let sub = if args.first() == Some(&"-c") { args.get(2) } else { args.first() };
         return Err(Fail::new(format!("git {} failed: {err}", sub.copied().unwrap_or_default())));
     }

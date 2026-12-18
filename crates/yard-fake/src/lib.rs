@@ -272,7 +272,13 @@ impl Control {
     /// The task's agent does `step`. Refused (409) when its pod isn't up, or the step can't
     /// follow (done needs the agent seen working first, in the same pod).
     pub fn agent(&self, tenant: &str, task: &TaskId, step: AgentStep) -> Result<Task, ApiError> {
-        self.tenant(tenant, |t, now| t.agent_step(task, step, now))
+        self.tenant(tenant, |t, now| t.agent_step(task, step, None, now))
+    }
+
+    /// The task's agent stops with an error, saying `message`: what a real one's deckhand passes on
+    /// from inside the sandbox, so it's text a sandbox shapes.
+    pub fn agent_error(&self, tenant: &str, task: &TaskId, message: &str) -> Result<Task, ApiError> {
+        self.tenant(tenant, |t, now| t.agent_step(task, AgentStep::Error, Some(message.to_string()), now))
     }
 
     /// Whether a waiting agent is still there after its sandbox's pod is replaced (default: no).

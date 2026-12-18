@@ -871,6 +871,82 @@ async fn logs_need_attach_and_a_pod_and_egress_keeps_to_hosts() {
     assert_eq!(j["decisions"][0]["host"], "example.com");
 }
 
+// ---- Nothing from a sandbox reaches the terminal raw ----
+
+/// A retitle (OSC 0 … BEL) and a clear screen (CSI 2 J): what a hostile sandbox would send.
+const EVIL: &str = "\u{1b}]0;pwned\u{7}\u{1b}[2Jhello";
+/// The same, as yard shows it.
+const SHOWN: &str = "␛]0;pwned␇␛[2Jhello";
+
+/// No control character but newline and tab in what yard printed (its colour is off here: neither
+/// stream is a terminal).
+fn harmless(r: &Run) {
+    for (which, s) in [("stdout", &r.stdout), ("stderr", &r.stderr)] {
+        let bad: Vec<char> = s.chars().filter(|c| c.is_control() && *c != '\n' && *c != '\t').collect();
+        assert!(bad.is_empty(), "{which} carries {bad:?}:\n{r:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tasks_message_from_its_sandbox_is_shown_not_acted_on() {
+    let h = setup().await;
+    let cursor = h.yard(&["events", "--wait", "0", "-o", "json"]).await.ok().json()["cursor"].as_str().unwrap().to_string();
+    // The agent stops with an error, saying something a terminal would act on.
+    let r = follow_to_the_end(&h, &["run", "p", "--template", "basic", "--id", "t-evil"], "t-evil", async || {
+        h.fake.control().agent_error("yard", &"t-evil".parse().unwrap(), EVIL).unwrap();
+    })
+    .await;
+    assert_eq!(r.code, 3, "{r:?}");
+    assert!(r.stderr.contains(&format!("t-evil: failed: agent_failed: {SHOWN}")), "{r:?}");
+    harmless(&r);
+    for args in [&["task", "t-evil"][..], &["tasks"], &["events", "--cursor", &cursor, "--wait", "0"]] {
+        let r = h.yard(args).await.ok();
+        harmless(&r);
+    }
+    assert!(h.yard(&["task", "t-evil"]).await.ok().stdout.contains(SHOWN));
+    // -o json is the API's answer as it came.
+    assert_eq!(h.yard(&["task", "t-evil", "-o", "json"]).await.ok().json()["message"], EVIL);
+    // A message goes with the error step alone, over HTTP as in Rust.
+    let r = reqwest::Client::new()
+        .post(format!("{}/control/tenants/yard/tasks/t-evil/agent", h.fake.control_url()))
+        .json(&serde_json::json!({"step": "working", "message": "x"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 400);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn log_lines_and_egress_hosts_from_a_sandbox_are_shown_not_acted_on() {
+    let h = setup().await;
+    h.yard(&["up", "sb1", "--template", "basic"]).await.ok();
+    let sb1: yard_types::SandboxName = "sb1".parse().unwrap();
+    h.fake.control().set_logs("yard", &sb1, yard_types::LogContainer::Rex, vec![EVIL.into(), "a\ttab".into(), "a\rreturn".into()]).unwrap();
+    let r = h.yard(&["logs", "sb1"]).await.ok();
+    harmless(&r);
+    assert_eq!(r.stdout, format!("{SHOWN}\na\ttab\na␍return\n"), "tab kept, the rest shown");
+    // --raw: the lines as the container wrote them, for whoever asks.
+    assert_eq!(h.yard(&["logs", "sb1", "--raw"]).await.ok().stdout, format!("{EVIL}\na\ttab\na\rreturn\n"));
+    assert_eq!(h.yard(&["logs", "sb1", "-o", "json"]).await.ok().json()["lines"][0], EVIL);
+
+    let at: yard_types::Time = serde_json::from_value(serde_json::json!("2026-12-18T01:02:03Z")).unwrap();
+    let denied = yard_types::EgressDecision {
+        at,
+        verdict: yard_types::EgressVerdict::Denied,
+        host: EVIL.into(),
+        port: Some(443),
+        reason: Some(EVIL.into()),
+        bytes_up: None,
+        bytes_down: None,
+        secs: None,
+    };
+    h.fake.control().set_egress("yard", &sb1, vec![denied]).unwrap();
+    let r = h.yard(&["egress", "sb1"]).await.ok();
+    harmless(&r);
+    assert!(r.stdout.contains(&format!("{SHOWN}:443")), "{r:?}");
+    assert_eq!(h.yard(&["egress", "sb1", "-o", "json"]).await.ok().json()["decisions"][0]["host"], EVIL);
+}
+
 // ---- deckhand through the gateway ----
 
 #[tokio::test(flavor = "multi_thread")]
