@@ -203,6 +203,9 @@ These are true of v0 by design, or not yet built:
 - **No rate limits.** A template's `max` caps a tenant's sandboxes, but nothing limits requests or
   tasks.
 - **No audit log.** The controller logs what it does to sandboxes, not who asked.
+- **A task's `message` can carry a line of the agent's screen.** While a task can't be delivered,
+  its message ends with the last line on the agent's screen. A `read` token can see it, though
+  screens are otherwise only for `attach`. To be fixed: the message will keep Yard's own words.
 - **The test hooks take no token.** `yard-fake`'s control surface and `yard-kind-hooks` are for
   tests on one machine, on loopback. Never expose either.
 

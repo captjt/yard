@@ -338,7 +338,11 @@ counts as being used is in [concepts](concepts.md#idle). For an operator, three 
 ```
 
 A client can override `after`, `waiting_after` and `release_after` for one sandbox, `never`
-included. The template sets the default, not a ceiling.
+included: the template sets the default, not a ceiling. What that costs falls on the client's own
+tenant. With `after: never`, the sandbox's pod runs, with its CPU and memory, until someone pauses
+it. With `release_after: never`, a paused sandbox keeps its place under the template's `max` until
+someone releases or deletes it, so the tenant can run one sandbox fewer of that template. In v0
+an operator can't cap or forbid these overrides.
 
 Two things keep a sandbox up that you might not expect:
 
