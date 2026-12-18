@@ -65,6 +65,104 @@
         "pattern": "^[0-9]{1,9}[smhd]$",
         "type": "string"
       },
+      "EgressDecision": {
+        "description": "One connection out of a sandbox, as yard-egress decided it. Only the host and port are kept:\nnever a path or a query, which could carry a secret.",
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Time"
+          },
+          "bytes_down": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "bytes_up": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "secs": {
+            "description": "How long the connection was open, in seconds.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/EgressVerdict"
+          }
+        },
+        "required": [
+          "at",
+          "verdict",
+          "host"
+        ],
+        "type": "object"
+      },
+      "EgressList": {
+        "description": "`GET /v1/sandboxes/{name}/egress`: its last decisions, oldest first.",
+        "properties": {
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/EgressDecision"
+            },
+            "type": "array"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/SandboxName"
+          }
+        },
+        "required": [
+          "sandbox",
+          "decisions"
+        ],
+        "type": "object"
+      },
+      "EgressVerdict": {
+        "description": "What yard-egress did with one connection.",
+        "oneOf": [
+          {
+            "const": "allowed",
+            "description": "Let through: one of its template's hosts. `bytes_up` and `bytes_down` say how much went.",
+            "type": "string"
+          },
+          {
+            "const": "denied",
+            "description": "Refused: `reason` says why.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "Allowed, but the host couldn't be reached.",
+            "type": "string"
+          }
+        ]
+      },
       "ErrorBody": {
         "description": "Every error answer: `{error: {code, message}}`. A 409 or 412 about a sandbox or a task also\ncarries it as it is now, so a client needn't read it again.",
         "properties": {
@@ -404,6 +502,51 @@
         "description": "A duration (90s, 15m, 2h, 7d), or never.",
         "pattern": "^([0-9]{1,9}[smhd]|never)$",
         "type": "string"
+      },
+      "LogContainer": {
+        "description": "Which of a sandbox's containers to read.",
+        "oneOf": [
+          {
+            "const": "rex",
+            "description": "The Rex server.",
+            "type": "string"
+          },
+          {
+            "const": "deckhand",
+            "description": "The supervisor beside it.",
+            "type": "string"
+          }
+        ]
+      },
+      "LogLines": {
+        "description": "`GET /v1/sandboxes/{name}/logs`: the last lines of one container in its pod, oldest first.",
+        "properties": {
+          "container": {
+            "$ref": "#/components/schemas/LogContainer"
+          },
+          "generation": {
+            "description": "The pod's generation: the lines are from this start of it.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sandbox": {
+            "$ref": "#/components/schemas/SandboxName"
+          }
+        },
+        "required": [
+          "sandbox",
+          "container",
+          "generation",
+          "lines"
+        ],
+        "type": "object"
       },
       "Phase": {
         "description": "Where a sandbox is in its life.\n\n```text\n            ┌──────────── resume ────────────┐\n            ▼                                │\n queued ─▶ starting ─▶ ready ─── pause ─▶ paused ─── DELETE keep ─▶ released\n   │          │          │                   │                          │\n   └──────────┴──────────┴─── DELETE ────────┴──────────────────────────┴─▶ deleted\n              └─▶ failed (with a reason)\n```",
@@ -2129,6 +2272,98 @@
         "x-yard-scope": "manage"
       }
     },
+    "/v1/sandboxes/{name}/egress": {
+      "get": {
+        "description": "yard-egress's last decisions about it, oldest first, at most `tail` (200 by default, 5000 at most). Each names a host and a port, never a path. Outside the conformance suite.",
+        "operationId": "getSandboxEgress",
+        "parameters": [
+          {
+            "description": "The sandbox's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SandboxName"
+            }
+          },
+          {
+            "description": "How many decisions, at most 5000.",
+            "in": "query",
+            "name": "tail",
+            "required": false,
+            "schema": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EgressList"
+                }
+              }
+            },
+            "description": "The decisions."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`invalid_request`: a value breaks a rule; the message says which."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`not_found`: no such sandbox in this tenant (or none this token can see)."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          }
+        },
+        "summary": "What a sandbox reached, and what it was refused",
+        "x-yard-scope": "read"
+      }
+    },
     "/v1/sandboxes/{name}/files/{key}": {
       "put": {
         "description": "A running pod sees it within about a minute. `If-Match` is optional: given, it must name the current revision. The revision moves only if the contents change.",
@@ -2267,6 +2502,117 @@
         },
         "summary": "Replace one of a sandbox's files",
         "x-yard-scope": "manage"
+      }
+    },
+    "/v1/sandboxes/{name}/logs": {
+      "get": {
+        "description": "From its pod as it is now, oldest first, at most `tail` lines (200 by default, 5000 at most) and 1 MiB. It needs `attach`: a container's log can hold what's on a screen. Outside the conformance suite.",
+        "operationId": "getSandboxLogs",
+        "parameters": [
+          {
+            "description": "The sandbox's name.",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/SandboxName"
+            }
+          },
+          {
+            "description": "`rex` (the default) or `deckhand`.",
+            "in": "query",
+            "name": "container",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/LogContainer"
+            }
+          },
+          {
+            "description": "How many lines, at most 5000.",
+            "in": "query",
+            "name": "tail",
+            "required": false,
+            "schema": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogLines"
+                }
+              }
+            },
+            "description": "The lines."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`invalid_request`: a value breaks a rule; the message says which."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unauthenticated`: no token, or not one Yard knows."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`forbidden`: the token lacks the route's scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`not_found`: no such sandbox in this tenant (or none this token can see)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`wrong_phase`: it has no pod (queued, paused, released or failed), or the container hasn't started. The answer carries the sandbox."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`unavailable`: Yard can't answer now."
+          }
+        },
+        "summary": "The last lines of one of a sandbox's containers",
+        "x-yard-scope": "attach"
       }
     },
     "/v1/sandboxes/{name}/pause": {

@@ -11,6 +11,7 @@ pub mod api;
 mod error;
 mod event;
 mod fields;
+mod logs;
 mod names;
 mod sandbox;
 mod task;
@@ -23,6 +24,7 @@ pub use fields::{
     Annotations, Env, FileContent, Files, LabelSelector, Labels, MAX_ANNOTATION_BYTES, MAX_ANNOTATIONS_TOTAL_BYTES, MAX_ENV, MAX_ENV_TOTAL_BYTES, MAX_ENV_VALUE_BYTES,
     MAX_FILES_TOTAL_BYTES, MAX_LABELS, MAX_PROMPT_BYTES, files_total_bytes, is_reserved_env, validate_annotations, validate_env, validate_files_size, validate_labels,
 };
+pub use logs::{DEFAULT_TAIL, EgressDecision, EgressList, EgressVerdict, LogContainer, LogLines, MAX_LOG_BYTES, MAX_TAIL, parse_tail};
 pub use names::{AgentName, AnnotationKey, Cursor, EnvName, FileKey, GitRef, LabelKey, LabelValue, QualifiedName, RepoName, Revision, SandboxName, TaskId, TemplateName};
 pub use sandbox::{BundleHead, DEFAULT_TTL, FileStatus, IdleOverrides, Phase, RepoReceipt, Sandbox, SandboxList, SandboxPatch, SandboxSpec, VolumeChoice, VolumeState, reasons};
 pub use task::{TASK_RETENTION, Task, TaskList, TaskPhase, TaskSpec, task_reasons};

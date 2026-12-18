@@ -8,8 +8,8 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, generate::SchemaSettings};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    Cursor, ErrorBody, EventPage, FileKey, LabelSelector, RepoName, RepoReceipt, Revision, Sandbox, SandboxList, SandboxName, SandboxPatch, SandboxSpec, Scope, Task, TaskId,
-    TaskList, TaskSpec, Template, TemplateList, TemplateName, VolumeChoice,
+    Cursor, EgressList, ErrorBody, EventPage, FileKey, LabelSelector, LogContainer, LogLines, RepoName, RepoReceipt, Revision, Sandbox, SandboxList, SandboxName, SandboxPatch,
+    SandboxSpec, Scope, Task, TaskId, TaskList, TaskSpec, Template, TemplateList, TemplateName, VolumeChoice,
 };
 
 /// The version every route's path starts with.
@@ -303,6 +303,37 @@ pub fn routes() -> Vec<Route> {
                 err(409, "`wrong_phase`: it's queued, released, failed or deleted."),
                 err(504, "`wake_timeout`: it didn't become ready in time."),
             ]),
+        },
+        Route {
+            method: Method::Get,
+            path: "/v1/sandboxes/{name}/logs",
+            operation: "getSandboxLogs",
+            scope: Scope::Attach,
+            summary: "The last lines of one of a sandbox's containers",
+            description: "From its pod as it is now, oldest first, at most `tail` lines (200 by default, 5000 at most) and 1 MiB. It needs `attach`: a container's log can hold what's on a screen. Outside the conformance suite.",
+            params: vec![
+                sandbox_param(),
+                query("container", false, false, "`rex` (the default) or `deckhand`.", schema_of::<LogContainer>),
+                query("tail", false, false, "How many lines, at most 5000.", schema_of::<u32>),
+            ],
+            request: Body::Empty,
+            answers: common(vec![
+                ok(200, "The lines.", schema_of::<LogLines>),
+                invalid.clone(),
+                not_found.clone(),
+                err(409, "`wrong_phase`: it has no pod (queued, paused, released or failed), or the container hasn't started. The answer carries the sandbox."),
+            ]),
+        },
+        Route {
+            method: Method::Get,
+            path: "/v1/sandboxes/{name}/egress",
+            operation: "getSandboxEgress",
+            scope: Scope::Read,
+            summary: "What a sandbox reached, and what it was refused",
+            description: "yard-egress's last decisions about it, oldest first, at most `tail` (200 by default, 5000 at most). Each names a host and a port, never a path. Outside the conformance suite.",
+            params: vec![sandbox_param(), query("tail", false, false, "How many decisions, at most 5000.", schema_of::<u32>)],
+            request: Body::Empty,
+            answers: common(vec![ok(200, "The decisions.", schema_of::<EgressList>), invalid.clone(), not_found.clone()]),
         },
         Route {
             method: Method::Get,

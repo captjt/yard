@@ -34,8 +34,9 @@ use axum::{
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use yard_types::{
-    BundleHead, Cursor, ErrorBody, ErrorCode, EventPage, FileKey, LabelSelector, RepoName, RepoReceipt, Revision, Sandbox, SandboxList, SandboxName, SandboxPatch, SandboxSpec,
-    Scope, Task, TaskId, TaskList, TaskSpec, Template, TemplateList, TemplateName, ValidationError, VolumeChoice, api::GIT_BUNDLE, parse_if_match, parse_wait,
+    BundleHead, Cursor, DEFAULT_TAIL, EgressList, ErrorBody, ErrorCode, EventPage, FileKey, LabelSelector, LogContainer, LogLines, RepoName, RepoReceipt, Revision, Sandbox,
+    SandboxList, SandboxName, SandboxPatch, SandboxSpec, Scope, Task, TaskId, TaskList, TaskSpec, Template, TemplateList, TemplateName, ValidationError, VolumeChoice,
+    api::GIT_BUNDLE, parse_if_match, parse_tail, parse_wait,
 };
 
 /// The most a JSON body may be: a sandbox's spec with 512 KiB of files, in base64, and room.
@@ -209,6 +210,17 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (who, id);
         async { Err(no_such("bundle route")) }
     }
+    /// The last `tail` lines (already capped at [`yard_types::MAX_TAIL`]) of one of the
+    /// sandbox's containers. 409 `wrong_phase`, carrying the sandbox, when it has no pod.
+    fn logs(&self, who: &Principal, name: &SandboxName, container: LogContainer, tail: u32) -> impl Future<Output = Result<LogLines>> + Send {
+        let _ = (who, name, container, tail);
+        async { Err(no_such("logs route")) }
+    }
+    /// The last `tail` of yard-egress's decisions about the sandbox.
+    fn egress(&self, who: &Principal, name: &SandboxName, tail: u32) -> impl Future<Output = Result<EgressList>> + Send {
+        let _ = (who, name, tail);
+        async { Err(no_such("egress route")) }
+    }
 }
 
 fn no_such(what: &str) -> ApiError {
@@ -230,6 +242,8 @@ pub fn router<T: Backend>(backend: Arc<T>) -> Router {
         .route("/v1/sandboxes/{name}/resume", post(resume::<T>))
         .route("/v1/sandboxes/{name}/files/{key}", put(put_file::<T>))
         .route("/v1/sandboxes/{name}/repos/{repo}", put(put_repo::<T>))
+        .route("/v1/sandboxes/{name}/logs", get(get_logs::<T>))
+        .route("/v1/sandboxes/{name}/egress", get(get_egress::<T>))
         .route("/v1/events", get(events::<T>))
         .route("/v1/tasks", get(list_tasks::<T>))
         .route("/v1/tasks/{id}", put(put_task::<T>).get(get_task::<T>).delete(cancel_task::<T>))
@@ -657,6 +671,31 @@ async fn list_tasks<T: Backend>(State(b): B<T>, Extension(who): Who, Query(q): Q
     let selectors = labels(&q, &known)?;
     let sandbox = query(&q, &known)?.find(|(k, _)| *k == "sandbox").map(|(_, v)| parse::<SandboxName>(v)).transpose()?;
     ok(200, b.tasks(&who, &selectors, sandbox.as_ref()).await?)
+}
+
+// ---- Logs and egress ----
+
+async fn get_logs<T: Backend>(State(b): B<T>, Extension(who): Who, Path(name): Path<String>, Query(q): Query<Vec<(String, String)>>) -> Answer {
+    need(&who, Scope::Attach)?;
+    let name: SandboxName = parse(&name)?;
+    let (mut container, mut tail) = (LogContainer::Rex, DEFAULT_TAIL);
+    for (k, v) in query(&q, &["container", "tail"])? {
+        match k {
+            "container" => container = parse(v)?,
+            _ => tail = parse_tail(v)?,
+        }
+    }
+    ok(200, b.logs(&who, &name, container, tail).await?)
+}
+
+async fn get_egress<T: Backend>(State(b): B<T>, Extension(who): Who, Path(name): Path<String>, Query(q): Query<Vec<(String, String)>>) -> Answer {
+    need(&who, Scope::Read)?;
+    let name: SandboxName = parse(&name)?;
+    let mut tail = DEFAULT_TAIL;
+    for (_, v) in query(&q, &["tail"])? {
+        tail = parse_tail(v)?;
+    }
+    ok(200, b.egress(&who, &name, tail).await?)
 }
 
 async fn cancel_task<T: Backend>(State(b): B<T>, Extension(who): Who, Path(id): Path<String>) -> Answer {

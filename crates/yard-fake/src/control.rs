@@ -12,7 +12,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use yard_types::{SandboxName, TaskId};
+use yard_types::{EgressDecision, LogContainer, SandboxName, TaskId};
 
 use crate::{Control, Shared, state::AgentStep};
 
@@ -29,6 +29,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/control/tenants/{tenant}/sandboxes/{name}/kill-pod", post(kill_pod))
         .route("/control/tenants/{tenant}/sandboxes/{name}/delete", post(delete_outside))
         .route("/control/tenants/{tenant}/sandboxes/{name}/touch", post(touch))
+        .route("/control/tenants/{tenant}/sandboxes/{name}/logs/{container}", put(logs))
+        .route("/control/tenants/{tenant}/sandboxes/{name}/egress", put(egress))
         .route("/control/tenants/{tenant}/tasks/{id}/agent", post(agent))
         .route("/control/tenants/{tenant}/tasks/{id}/survives-restart", post(survives_restart))
         .route("/control/tenants/{tenant}/tasks/{id}/commits", put(commits))
@@ -110,6 +112,29 @@ async fn delete_outside(State(c): State<Control>, Path((tenant, name)): Path<(St
 
 async fn touch(State(c): State<Control>, Path((tenant, name)): Path<(String, String)>) -> Answer {
     c.touch(&tenant, &names(&name)?)?;
+    done()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lines {
+    lines: Vec<String>,
+}
+
+async fn logs(State(c): State<Control>, Path((tenant, name, container)): Path<(String, String, String)>, Json(l): Json<Lines>) -> Answer {
+    let container: LogContainer = container.parse().map_err(crate::ApiError::from)?;
+    c.set_logs(&tenant, &names(&name)?, container, l.lines)?;
+    done()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Decisions {
+    decisions: Vec<EgressDecision>,
+}
+
+async fn egress(State(c): State<Control>, Path((tenant, name)): Path<(String, String)>, Json(d): Json<Decisions>) -> Answer {
+    c.set_egress(&tenant, &names(&name)?, d.decisions)?;
     done()
 }
 
