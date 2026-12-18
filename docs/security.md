@@ -95,12 +95,16 @@ make a token itself: tokens are minted from outside, with the operator's own acc
 
 | Scope | Allows | So it's worth |
 | --- | --- | --- |
-| `read` | Reading templates, sandboxes, tasks and events | Everything about the tenant's sandboxes but what's in them: names, labels, annotations, phases, prompts |
+| `read` | Reading templates, sandboxes, tasks and events, and where each sandbox reached | Everything about the tenant's sandboxes but what's in them: names, labels, annotations, phases, prompts, hosts |
 | `manage` | Making, changing, pausing, resuming and deleting sandboxes; their files; putting repositories in; tasks and their bundles | Running any prompt in a sandbox, so as much as an agent can do there; and reading a task's commits |
-| `attach` | The gateway: a sandbox's Rex and deckhand | Full control of the sandbox's Rex: typing into any pane, running any program |
+| `attach` | The gateway: a sandbox's Rex and deckhand; its containers' logs | Full control of the sandbox's Rex: typing into any pane, running any program |
 
 No scope implies another. Give a script the least it needs: a task runner needs `read` and
 `manage`, not `attach`.
+
+What's on a sandbox's screens is `attach`'s alone. A task's `message`, which `read` tokens see,
+is in Yard's own words (what's in the way, and where to look), never text read off a terminal or
+a tool's output; that detail goes to deckhand's log, which only `attach` reads.
 
 A token is `yard_<id>_<secret>_<check>`: a public ID, 32 random bytes, and a checksum that refuses
 a typo without a lookup. Each is a Secret in Yard's own namespace (`yard-token-<id>`) holding the
@@ -203,9 +207,6 @@ These are true of v0 by design, or not yet built:
 - **No rate limits.** A template's `max` caps a tenant's sandboxes, but nothing limits requests or
   tasks.
 - **No audit log.** The controller logs what it does to sandboxes, not who asked.
-- **A task's `message` can carry a line of the agent's screen.** While a task can't be delivered,
-  its message ends with the last line on the agent's screen. A `read` token can see it, though
-  screens are otherwise only for `attach`. To be fixed: the message will keep Yard's own words.
 - **The test hooks take no token.** `yard-fake`'s control surface and `yard-kind-hooks` are for
   tests on one machine, on loopback. Never expose either.
 

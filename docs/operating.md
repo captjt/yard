@@ -490,7 +490,9 @@ resume it.
 **A task stays `starting` with a message.** deckhand can't deliver it yet, and says why in
 `message`: most often its agent isn't one the pod was started with (the template's `agents`
 changed since). It keeps trying; a pause and resume starts a pod with the template's current
-agents.
+agents. The message is in Yard's own words, never the screen's or a tool's: the agent's screen is
+`yard screen SANDBOX --task ID`, and git's or Rex's own words are in deckhand's log
+(`yard logs SANDBOX --container deckhand`), both with `attach`.
 
 **A task is `failed` (`interrupted`), but its agent seems to be working on it.** deckhand was
 stopped hard just after it pressed Enter: the prompt arrived, but deckhand couldn't record that

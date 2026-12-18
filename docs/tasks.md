@@ -157,8 +157,9 @@ before the typing began, the task is simply delivered in the next pod.
 
 **deckhand never types into a dialog.** It reads the agent's screen and program status first, and
 types only when the agent is at an empty prompt. An agent that isn't taking input (a sign-in
-screen, a one-time notice after a resume) holds the delivery back; the task stays `starting` with
-deckhand's words in its `message`.
+screen, a one-time notice after a resume) holds the delivery back; the task stays `starting`, and
+its `message` says what's in the way and where to see it (`yard screen SANDBOX --task ID`), never
+what's on the screen.
 
 **A task is never called done wrongly.** `done` means the agent was seen working and then back
 at an empty prompt, in one start of Rex, in one pod (one [generation](concepts.md#generation-and-revision)
