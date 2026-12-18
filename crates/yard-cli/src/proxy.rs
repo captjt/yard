@@ -197,7 +197,7 @@ mod tests {
     }
 
     fn api(addr: SocketAddr) -> Api {
-        Api::new(Target { api: format!("http://{addr}"), token: Token::parse("yard_test_token_x", "test").unwrap() }, false).unwrap()
+        Api::new(Target { api: format!("http://{addr}"), token: Token::parse("yard_test_token_x", "test").unwrap(), from: "a test".into() }, false).unwrap()
     }
 
     #[tokio::test]

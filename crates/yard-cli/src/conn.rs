@@ -179,6 +179,8 @@ pub fn store_token(dir: &Path, name: &str, token: &Token) -> R<PathBuf> {
 pub struct Target {
     pub api: String,
     pub token: Token,
+    /// Where the token came from, for a 401: never the token itself.
+    pub from: String,
 }
 
 /// The API's address and the token, from the flags, then the environment, then the context.
@@ -204,21 +206,22 @@ pub fn resolve(args: &ConnArgs) -> R<Target> {
         },
     };
     let api = check_api(&api, args.insecure_http)?;
-    let token = if let Some(p) = &args.token_file {
-        read_token_file(p)?
+    let (token, from) = if let Some(p) = &args.token_file {
+        (read_token_file(p)?, format!("--token-file {}", p.display()))
     } else if let Some(p) = env("YARD_TOKEN_FILE") {
-        read_token_file(Path::new(&p))?
+        (read_token_file(Path::new(&p))?, format!("YARD_TOKEN_FILE ({p})"))
     } else if let Some(t) = env("YARD_TOKEN") {
-        Token::parse(&t, "YARD_TOKEN")?
+        (Token::parse(&t, "YARD_TOKEN")?, "YARD_TOKEN".to_string())
     } else if let Some((name, c)) = &context {
         if !api_from_context && check_api(&c.api, true)? != api {
             return Err(Fail::new(format!("context {name}'s token is for {}, not {api}: give --token-file for {api}", c.api)));
         }
-        read_token_file(&Config::token_path(&dir, name))?
+        let path = Config::token_path(&dir, name);
+        (read_token_file(&path)?, format!("context {name} ({})", path.display()))
     } else {
         return Err(Fail::new("no token: give --token-file PATH, set YARD_TOKEN_FILE (or YARD_TOKEN), or add a context (yard context add NAME --api URL)"));
     };
-    Ok(Target { api, token })
+    Ok(Target { api, token, from })
 }
 
 /// The API's base URL, checked: `http` or `https`, nothing in it that could carry a secret, and

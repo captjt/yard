@@ -82,13 +82,20 @@ enum Cmd {
     },
     /// One sandbox, in full.
     #[command(after_help = "Example:\n  yard get sb1 -o json")]
-    Get { name: SandboxName },
+    Get {
+        /// The sandbox.
+        name: SandboxName,
+    },
     /// Pause a sandbox: its pod goes, its volume and its place stay.
     #[command(after_help = "Example:\n  yard pause sb1")]
-    Pause { name: SandboxName },
+    Pause {
+        /// The sandbox.
+        name: SandboxName,
+    },
     /// Bring back a paused, released or failed sandbox.
     #[command(after_help = "Example:\n  yard resume sb1")]
     Resume {
+        /// The sandbox.
         name: SandboxName,
         /// Wait until it's ready.
         #[arg(long)]
@@ -97,6 +104,7 @@ enum Cmd {
     /// Release a sandbox, keeping its volume (--keep), or delete it with its volume (--delete).
     #[command(group(ArgGroup::new("volume").required(true).args(["keep", "delete"])), after_help = "Example:\n  yard rm sb1 --keep")]
     Rm {
+        /// The sandbox.
         name: SandboxName,
         /// Release it: no pod, its volume kept, its place given up. A resume brings it back.
         #[arg(long)]
@@ -107,11 +115,20 @@ enum Cmd {
     },
     /// Replace one of a sandbox's files (a model token rotated). - reads standard input.
     #[command(after_help = "Example:\n  yard file sb1 token ~/.secrets/model-token")]
-    File { name: SandboxName, key: FileKey, path: String },
+    File {
+        /// The sandbox.
+        name: SandboxName,
+        /// One of its template's file slots.
+        key: FileKey,
+        /// A local file, or - for standard input.
+        path: String,
+    },
     /// Change a sandbox's annotations: k=v sets one, k- removes one.
     #[command(after_help = "Example:\n  yard annotate sb1 owner=infra note-")]
     Annotate {
+        /// The sandbox.
         name: SandboxName,
+        /// k=v sets an annotation; k- removes one.
         #[arg(required = true, value_name = "K=V|K-")]
         changes: Vec<String>,
     },
@@ -135,6 +152,7 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
     /// One task; --follow follows it to its end, as run does.
     #[command(after_help = "Example:\n  yard task fix-tests --follow")]
     Task {
+        /// The task's ID.
         id: TaskId,
         /// Follow it to its end. Exits as run does.
         #[arg(long)]
@@ -145,11 +163,15 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
     },
     /// Cancel a task: never delivered if it hadn't been, else its agent is interrupted.
     #[command(after_help = "Example:\n  yard cancel fix-tests")]
-    Cancel { id: TaskId },
+    Cancel {
+        /// The task's ID.
+        id: TaskId,
+    },
     /// Put a local clone in a sandbox, as a git bundle: its checked-out branch, and others only
     /// when named.
     #[command(after_help = "Example:\n  yard push sb1 . --as app --branch fix-parser")]
     Push {
+        /// The sandbox.
         name: SandboxName,
         /// The clone (default: here).
         path: Option<PathBuf>,
@@ -162,6 +184,7 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
     /// Bring a task's commits back, onto the branch yard/<id> in a local clone.
     #[command(after_help = "Example:\n  yard fetch fix-tests .")]
     Fetch {
+        /// The task's ID.
         id: TaskId,
         /// The clone (default: here). Its checked-out branch and working tree are left alone.
         path: Option<PathBuf>,
@@ -169,7 +192,9 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
     /// A sandbox's container logs.
     #[command(after_help = "Example:\n  yard logs sb1 --container deckhand --tail 100")]
     Logs {
+        /// The sandbox.
         name: SandboxName,
+        /// rex, Rex's server; or deckhand, which delivers tasks and reads screens.
         #[arg(long, value_enum, default_value = "rex")]
         container: sandbox::Container,
         /// The last N lines (at most 5000).
@@ -179,6 +204,7 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
     /// What a sandbox reached and what it was refused, newest last.
     #[command(after_help = "Example:\n  yard egress sb1 --tail 20")]
     Egress {
+        /// The sandbox.
         name: SandboxName,
         /// The last N decisions (at most 5000).
         #[arg(long, value_name = "N")]
@@ -187,6 +213,7 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
     /// Serve a sandbox's Rex on this machine's loopback, with the token added, until Ctrl-C.
     #[command(after_help = "Example:\n  yard attach sb1\n  REX_SERVER=ws://127.0.0.1:PORT rex ls      # in another terminal, with the address it prints")]
     Attach {
+        /// The sandbox.
         name: SandboxName,
         /// The port to listen on (default: one the system picks).
         #[arg(long)]
@@ -195,6 +222,7 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
     /// Run the local rex CLI against a sandbox's Rex, for one command.
     #[command(after_help = "Example:\n  yard rex sb1 ls")]
     Rex {
+        /// The sandbox.
         name: SandboxName,
         /// The rex command and its arguments.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "ARGS")]
@@ -203,31 +231,38 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
     /// An agent's screen in a sandbox: a task's, or the only agent's.
     #[command(after_help = "Example:\n  yard screen sb1 --task fix-tests --lines 40")]
     Screen {
+        /// The sandbox.
         name: SandboxName,
         /// The task whose agent to show.
         #[arg(long)]
         task: Option<TaskId>,
+        /// How many of the screen's last lines.
         #[arg(long, default_value_t = 30)]
         lines: usize,
     },
     /// Type to an agent in a sandbox, as a person would. - reads standard input.
     #[command(after_help = "Example:\n  yard say sb1 --task fix-tests 'Yes, go ahead'")]
     Say {
+        /// The sandbox.
         name: SandboxName,
+        /// What to type, or - for standard input.
         text: String,
         /// The task whose agent to type to.
         #[arg(long)]
         task: Option<TaskId>,
     },
     /// The Yards yard knows: their addresses, and tokens kept in files of their own.
-    #[command(subcommand)]
+    #[command(subcommand, after_help = "Example:\n  yard context add kind --api http://127.0.0.1:7300 < .tmp/kind/tokens/full")]
     Context(context::ContextCmd),
     /// yard's version.
     #[command(after_help = "Example:\n  yard version")]
     Version,
     /// A completion script for a shell.
     #[command(after_help = "Example:\n  yard completions zsh > ~/.zfunc/_yard")]
-    Completions { shell: clap_complete::Shell },
+    Completions {
+        /// The shell.
+        shell: clap_complete::Shell,
+    },
 }
 
 #[derive(Args)]

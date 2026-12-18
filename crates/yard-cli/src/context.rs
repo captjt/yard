@@ -17,7 +17,9 @@ pub enum ContextCmd {
     /// Add a Yard (or replace one), reading its token from standard input or --token-file.
     #[command(after_help = "Example:\n  yard context add kind --api http://127.0.0.1:7300 < .tmp/kind/tokens/full")]
     Add {
+        /// A name for it: kind, prod, …
         name: String,
+        /// The API's address (https://, or http:// on this machine).
         #[arg(long, value_name = "URL")]
         api: String,
         /// Read the token from this file instead of standard input. It's copied.
@@ -29,13 +31,19 @@ pub enum ContextCmd {
     },
     /// Make a context the current one.
     #[command(after_help = "Example:\n  yard context use kind")]
-    Use { name: String },
+    Use {
+        /// The context.
+        name: String,
+    },
     /// The contexts, and which is current.
     #[command(after_help = "Example:\n  yard context ls")]
     Ls,
     /// Forget a context, and delete its token file.
     #[command(after_help = "Example:\n  yard context rm kind")]
-    Rm { name: String },
+    Rm {
+        /// The context.
+        name: String,
+    },
 }
 
 pub async fn run(cmd: &ContextCmd, out: &Out, insecure_http: bool) -> R<i32> {
@@ -79,6 +87,8 @@ pub async fn run(cmd: &ContextCmd, out: &Out, insecure_http: bool) -> R<i32> {
                 let v: Vec<serde_json::Value> =
                     config.contexts.iter().map(|(n, c)| serde_json::json!({"name": n, "api": c.api, "current": config.current.as_deref() == Some(n)})).collect();
                 out.line(serde_json::to_string(&v).expect("JSON"));
+            } else if rows.is_empty() {
+                out.progress("no contexts yet. Add one: yard context add NAME --api URL < TOKEN-FILE");
             } else {
                 out.table(&["", "NAME", "API"], &rows);
             }

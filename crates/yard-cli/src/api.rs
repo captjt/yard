@@ -17,6 +17,7 @@ use crate::{
 pub struct Api {
     base: String,
     token: Token,
+    token_from: String,
     http: reqwest::Client,
     verbose: bool,
 }
@@ -36,7 +37,7 @@ impl Api {
             .connect_timeout(Duration::from_secs(10))
             .build()
             .map_err(|e| Fail::new(format!("can't make an HTTP client: {e}")))?;
-        Ok(Api { base: target.api, token: target.token, http, verbose })
+        Ok(Api { base: target.api, token: target.token, token_from: target.from, http, verbose })
     }
 
     pub fn base(&self) -> &str {
@@ -80,7 +81,11 @@ impl Api {
         }
         if status >= 400 {
             let body = resp.bytes().await.unwrap_or_default();
-            return Err(Fail::api(status, &body));
+            let mut f = Fail::api(status, &body);
+            if f.is("unauthenticated") {
+                f.message = format!("{}. The token sent came from {}", f.message.trim_end_matches('.'), self.token_from);
+            }
+            return Err(f);
         }
         if (300..400).contains(&status) {
             return Err(Fail::new(format!("the API answered {status}, a redirect: yard doesn't follow one with a token. Give the address it means")));

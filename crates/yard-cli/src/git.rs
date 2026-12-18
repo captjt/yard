@@ -11,7 +11,7 @@ use std::{
 use futures_util::StreamExt;
 use reqwest::{Method, header};
 use tokio::io::AsyncWriteExt;
-use yard_types::{RepoName, RepoReceipt, SandboxName, TaskId, TaskSpec, api::GIT_BUNDLE};
+use yard_types::{Phase, RepoName, RepoReceipt, Sandbox, SandboxName, TaskId, TaskSpec, api::GIT_BUNDLE};
 
 use crate::{
     api::Api,
@@ -91,6 +91,13 @@ pub async fn push(api: &Api, out: &Out, name: &SandboxName, path: Option<&Path>,
     };
     if git(&top, &["rev-parse", "--verify", "--quiet", "HEAD"]).await.is_err() {
         return Err(Fail::new(format!("{} has no commits to push", top.display())));
+    }
+    // Before a bundle is made: the sandbox has to be there, and have a place.
+    let there = api.json::<Sandbox>(api.get(&format!("/v1/sandboxes/{name}"))).await?.value;
+    match there.phase {
+        Phase::Queued => return Err(Fail::new(format!("{name} is queued, and a repository goes in only once it has a place: yard up {name} waits for that"))),
+        Phase::Deleted => return Err(Fail::new(format!("{name} was deleted"))),
+        _ => {}
     }
     if !git(&top, &["status", "--porcelain", "--untracked-files=no"]).await?.is_empty() {
         out.progress(format!("note: {} has uncommitted changes; only commits go in", top.display()));

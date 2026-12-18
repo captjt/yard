@@ -218,6 +218,8 @@ async fn the_token_comes_from_the_environment_too() {
 #[tokio::test(flavor = "multi_thread")]
 async fn contexts_keep_the_token_in_a_file_of_its_own() {
     let h = setup().await;
+    let r = h.yard(&["context", "ls"]).await.ok();
+    assert!(r.stdout.is_empty() && r.stderr.contains("no contexts yet. Add one: yard context add"), "{r:?}");
     let api = h.fake.api_url();
     let r = h.yard_in(&["context", "add", "local", "--api", &api], &format!("{}\n", token("full0001"))).await.ok();
     assert!(r.stderr.contains("mode 0600"), "{r:?}");
@@ -262,6 +264,7 @@ async fn the_apis_errors_are_shown_with_their_codes() {
     let r = h.yard(&["--token-file", &bad.to_string_lossy(), "ls"]).await;
     assert_eq!(r.code, 1);
     assert!(r.stderr.starts_with("yard: ") && r.stderr.contains("(unauthenticated)"), "{r:?}");
+    assert!(r.stderr.contains(&format!("The token sent came from --token-file {}", bad.display())), "{r:?}");
 
     let read = write_token(&h.dir, "read", &token("read0001"));
     let r = h.yard(&["--token-file", &read.to_string_lossy(), "up", "sb1", "--template", "basic"]).await;
@@ -897,6 +900,13 @@ async fn push_sends_the_checked_out_branch_and_only_the_others_named() {
     assert_eq!(heads(&j), ["HEAD", "refs/heads/fix-parser", "refs/heads/main", "refs/heads/secret-work"]);
     let r = h.yard(&["push", "sb1", &at, "--branch", "nope"]).await;
     assert!(r.code == 1 && r.stderr.contains("has no branch nope"), "{r:?}");
+    // No bundle is made for a sandbox that isn't there, or has no place yet.
+    let r = h.yard(&["push", "nope", &at]).await;
+    assert!(r.stderr.contains("(not_found)") && !r.stderr.contains("pushing"), "{r:?}");
+    h.yard(&["up", "first", "--template", "small"]).await.ok();
+    h.yard(&["up", "sb-q", "--template", "small", "--no-wait"]).await.ok();
+    let r = h.yard(&["push", "sb-q", &at]).await;
+    assert!(r.stderr.contains("sb-q is queued, and a repository goes in only once it has a place") && !r.stderr.contains("pushing"), "{r:?}");
 
     // run --ref sends the branch it starts from.
     let r = h.yard(&["run", "p", "--sandbox", "sb1", "--repo", &at, "--ref", "fix-parser", "--id", "t1", "--detach"]).await.ok();
