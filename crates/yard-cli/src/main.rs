@@ -146,8 +146,9 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
     /// Cancel a task: never delivered if it hadn't been, else its agent is interrupted.
     #[command(after_help = "Example:\n  yard cancel fix-tests")]
     Cancel { id: TaskId },
-    /// Put a local clone's branches in a sandbox, as a git bundle.
-    #[command(after_help = "Example:\n  yard push sb1 . --as app")]
+    /// Put a local clone in a sandbox, as a git bundle: its checked-out branch, and others only
+    /// when named.
+    #[command(after_help = "Example:\n  yard push sb1 . --as app --branch fix-parser")]
     Push {
         name: SandboxName,
         /// The clone (default: here).
@@ -155,6 +156,8 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
         /// Its name in the sandbox (~/work/<repo>); default: the clone's directory name.
         #[arg(long = "as", value_name = "REPO")]
         repo: Option<RepoName>,
+        #[command(flatten)]
+        branches: git::Branches,
     },
     /// Bring a task's commits back, onto the branch yard/<id> in a local clone.
     #[command(after_help = "Example:\n  yard fetch fix-tests .")]
@@ -266,15 +269,18 @@ pub struct RunArgs {
     /// The template for a sandbox it makes (default: the tenant's only one that takes tasks).
     #[arg(long)]
     pub template: Option<TemplateName>,
-    /// A local clone to work on: its branches go in as a bundle, and the agent works on yard/<id>.
+    /// A local clone to work on: its checked-out branch goes in as a bundle (with --ref's, and
+    /// any --branch), and the agent works on yard/<id>.
     #[arg(long, value_name = "PATH")]
     pub repo: Option<PathBuf>,
     /// The repository's name in the sandbox (default: the clone's directory name).
     #[arg(long = "as", value_name = "REPO", requires = "repo")]
     pub repo_name: Option<RepoName>,
-    /// The branch to start from (default: the one checked out when it was pushed).
+    /// The branch to start from (default: the one checked out). It goes in with the rest.
     #[arg(long = "ref", value_name = "REF", requires = "repo")]
     pub git_ref: Option<GitRef>,
+    #[command(flatten)]
+    pub branches: git::Branches,
     /// The agent (default: the template's first).
     #[arg(long)]
     pub agent: Option<AgentName>,
@@ -371,7 +377,7 @@ async fn run(cli: Cli, out: &Out) -> R<i32> {
         Cmd::Tasks { sandbox, labels } => task::list(api, out, sandbox.as_ref(), &labels).await,
         Cmd::Task { id, follow, timeout } => task::show(api, out, &id, follow, deadline(timeout)).await,
         Cmd::Cancel { id } => task::cancel(api, out, &id).await,
-        Cmd::Push { name, path, repo } => git::push(api, out, &name, path.as_deref(), repo).await.map(|_| exit::OK),
+        Cmd::Push { name, path, repo, branches } => git::push(api, out, &name, path.as_deref(), repo, &branches).await.map(|_| exit::OK),
         Cmd::Fetch { id, path } => git::fetch(api, out, &id, path.as_deref()).await.map(|_| exit::OK),
         Cmd::Logs { name, container, tail } => sandbox::logs(api, out, &name, container, tail).await,
         Cmd::Egress { name, tail } => sandbox::egress(api, out, &name, tail).await,

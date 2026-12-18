@@ -1,7 +1,7 @@
-//! Code in and out as git bundles: `push` puts a local clone's branches in a sandbox, and
-//! `fetch` brings a task's commits back onto `yard/<id>`. git gets paths and names as
-//! arguments, never through a shell, and `fetch` never touches the checked-out branch or the
-//! working tree.
+//! Code in and out as git bundles: `push` puts a local clone's checked-out branch in a sandbox
+//! (and only the others it's asked for), and `fetch` brings a task's commits back onto
+//! `yard/<id>`. git gets paths and names as arguments, never through a shell, and `fetch` never
+//! touches the checked-out branch or the working tree.
 
 use std::{
     path::{Path, PathBuf},
@@ -34,7 +34,8 @@ async fn git(dir: &Path, args: &[&str]) -> R<String> {
         .map_err(|e| Fail::new(format!("can't run git: {e}")))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(Fail::new(format!("git {} failed: {err}", args.first().copied().unwrap_or_default())));
+        let sub = if args.first() == Some(&"-c") { args.get(2) } else { args.first() };
+        return Err(Fail::new(format!("git {} failed: {err}", sub.copied().unwrap_or_default())));
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -64,9 +65,22 @@ impl Drop for Scratch {
     }
 }
 
-/// Puts the clone at `path` in sandbox `name` as `repo` (default: its directory's name): its
-/// checked-out commit and every branch, as one bundle.
-pub async fn push(api: &Api, out: &Out, name: &SandboxName, path: Option<&Path>, repo: Option<RepoName>) -> R<RepoName> {
+/// Which of a clone's branches go in, besides the checked-out one. A clone often holds
+/// branches its owner wouldn't think to hand to an agent that can reach the network, so the
+/// rest stay unless asked for.
+#[derive(clap::Args, Clone, Debug, Default)]
+pub struct Branches {
+    /// Send this branch too. Give it again for more.
+    #[arg(long = "branch", value_name = "B")]
+    pub extra: Vec<String>,
+    /// Send every local branch.
+    #[arg(long, conflicts_with = "extra")]
+    pub all_branches: bool,
+}
+
+/// Puts the clone at `path` in sandbox `name` as `repo` (default: its directory's name), as one
+/// bundle: its checked-out commit and branch, and the branches `branches` names.
+pub async fn push(api: &Api, out: &Out, name: &SandboxName, path: Option<&Path>, repo: Option<RepoName>, branches: &Branches) -> R<RepoName> {
     let top = toplevel(path).await?;
     let repo = match repo {
         Some(r) => r,
@@ -81,14 +95,41 @@ pub async fn push(api: &Api, out: &Out, name: &SandboxName, path: Option<&Path>,
     if !git(&top, &["status", "--porcelain", "--untracked-files=no"]).await?.is_empty() {
         out.progress(format!("note: {} has uncommitted changes; only commits go in", top.display()));
     }
+    let all: Vec<String> =
+        git(&top, &["for-each-ref", "--format=%(refname)", "refs/heads/"]).await?.lines().filter_map(|r| r.strip_prefix("refs/heads/")).map(str::to_string).collect();
+    let sent: Vec<String> = if branches.all_branches {
+        all.clone()
+    } else {
+        let current = git(&top, &["symbolic-ref", "--quiet", "HEAD"]).await.ok().and_then(|r| r.strip_prefix("refs/heads/").map(str::to_string));
+        let mut v: Vec<String> = current.into_iter().collect();
+        for b in &branches.extra {
+            if !all.contains(b) {
+                return Err(Fail::new(format!("{} has no branch {b}", top.display())));
+            }
+            if !v.contains(b) {
+                v.push(b.clone());
+            }
+        }
+        v
+    };
     let scratch = Scratch::new()?;
     let file = scratch.0.join("in.bundle");
-    git(&top, &["bundle", "create", "--quiet", &file.to_string_lossy(), "HEAD", "--branches"]).await?;
+    let file_arg = file.to_string_lossy().to_string();
+    let refs: Vec<String> = sent.iter().map(|b| format!("refs/heads/{b}")).collect();
+    let mut args = vec!["bundle", "create", "--quiet", &file_arg, "HEAD"];
+    args.extend(refs.iter().map(String::as_str));
+    git(&top, &args).await?;
     let size = std::fs::metadata(&file)?.len();
     if size > BUNDLE_LIMIT {
         return Err(Fail::new(format!("the bundle is {} MiB; the most is 256 MiB", size / (1024 * 1024))));
     }
-    out.progress(format!("{name}: pushing {} as {repo} ({})", top.display(), kib(size)));
+    let what = if sent.is_empty() { "its detached HEAD alone".to_string() } else { named(&sent) };
+    out.progress(format!("{name}: pushing {} as {repo}: {what} ({})", top.display(), kib(size)));
+    match all.len() - sent.len() {
+        0 => {}
+        1 => out.progress("1 other branch stays here: --branch B sends one, --all-branches all of them"),
+        n => out.progress(format!("{n} other branches stay here: --branch B sends one, --all-branches all of them")),
+    }
     let f = tokio::fs::File::open(&file).await?;
     let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(f));
     let rb = api.request(Method::PUT, &format!("/v1/sandboxes/{name}/repos/{repo}")).header(header::CONTENT_TYPE, GIT_BUNDLE).header(header::CONTENT_LENGTH, size).body(body);
@@ -101,6 +142,16 @@ pub async fn push(api: &Api, out: &Out, name: &SandboxName, path: Option<&Path>,
         out.line(format!("{name}: {verb} ~/work/{repo} ({}, {} refs)", kib(r.bundle_bytes), r.heads.len()));
     }
     Ok(repo)
+}
+
+/// Branch names, the first few of them.
+fn named(names: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let mut s = names.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+    if names.len() > SHOWN {
+        s.push_str(&format!(" and {} more", names.len() - SHOWN));
+    }
+    s
 }
 
 fn kib(bytes: u64) -> String {
@@ -140,9 +191,14 @@ pub async fn fetch(api: &Api, out: &Out, id: &TaskId, path: Option<&Path>) -> R<
     if !heads.lines().any(|l| l.split_whitespace().nth(1) == Some(full.as_str())) {
         return Err(Fail::new(format!("the task's bundle doesn't carry {branch}")));
     }
-    git(&top, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", &file_arg, &format!("+{full}:{full}")])
-        .await
-        .map_err(|f| Fail::new(format!("{}. If it lacks prerequisite commits, fetch into the clone the code was pushed from", f.message)))?;
+    // The sandbox is the less trusted side: git checks every object it takes from it.
+    git(&top, &["-c", "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", &file_arg, &format!("+{full}:{full}")]).await.map_err(|f| {
+        if f.message.contains("fsck") {
+            Fail::new(format!("{}. git refused an object from the sandbox as malformed; nothing was fetched", f.message))
+        } else {
+            Fail::new(format!("{}. If it lacks prerequisite commits, fetch into the clone the code was pushed from", f.message))
+        }
+    })?;
     let tip = git(&top, &["log", "-1", "--format=%h %s", &full]).await?;
     if out.json() {
         out.line(serde_json::json!({"task": id, "branch": branch, "commit": tip.split(' ').next()}).to_string());

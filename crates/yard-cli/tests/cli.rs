@@ -861,3 +861,69 @@ async fn screen_and_say_reach_the_tasks_agent() {
     let r = h.yard(&["screen", "sb1", "--task", "t1"]).await;
     assert!(r.stderr.contains("(wrong_phase)"), "{r:?}");
 }
+
+/// The refs a push's receipt says went in, sorted.
+fn heads(receipt: &serde_json::Value) -> Vec<String> {
+    let mut v: Vec<String> = receipt["heads"].as_array().unwrap().iter().map(|h| h["name"].as_str().unwrap().to_string()).collect();
+    v.sort();
+    v
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn push_sends_the_checked_out_branch_and_only_the_others_named() {
+    let h = setup().await;
+    let app = repo(&h.dir);
+    let at = app.to_string_lossy().to_string();
+    git(&app, &["branch", "secret-work"]);
+    git(&app, &["branch", "fix-parser"]);
+    h.yard(&["up", "sb1", "--template", "basic"]).await.ok();
+
+    let r = h.yard(&["push", "sb1", &at, "-o", "json"]).await.ok();
+    assert_eq!(heads(&r.json()), ["HEAD", "refs/heads/main"]);
+    assert!(r.stderr.contains("as app: main (") && r.stderr.contains("2 other branches stay here"), "{r:?}");
+    let j = h.yard(&["push", "sb1", &at, "--branch", "fix-parser", "-o", "json"]).await.ok().json();
+    assert_eq!(heads(&j), ["HEAD", "refs/heads/fix-parser", "refs/heads/main"]);
+    let j = h.yard(&["push", "sb1", &at, "--all-branches", "-o", "json"]).await.ok().json();
+    assert_eq!(heads(&j), ["HEAD", "refs/heads/fix-parser", "refs/heads/main", "refs/heads/secret-work"]);
+    let r = h.yard(&["push", "sb1", &at, "--branch", "nope"]).await;
+    assert!(r.code == 1 && r.stderr.contains("has no branch nope"), "{r:?}");
+
+    // run --ref sends the branch it starts from.
+    let r = h.yard(&["run", "p", "--sandbox", "sb1", "--repo", &at, "--ref", "fix-parser", "--id", "t1", "--detach"]).await.ok();
+    assert!(r.stderr.contains("as app: main, fix-parser (") && r.stderr.contains("1 other branch stays here"), "{r:?}");
+    let r = h.yard(&["run", "p", "--sandbox", "sb1", "--branch", "x", "--id", "t2"]).await;
+    assert!(r.code == 2 && r.stderr.contains("need --repo"), "{r:?}");
+
+    // A detached HEAD goes alone.
+    git(&app, &["checkout", "--quiet", "--detach"]);
+    let r = h.yard(&["push", "sb1", &at, "-o", "json"]).await.ok();
+    assert_eq!(heads(&r.json()), ["HEAD"]);
+    assert!(r.stderr.contains("its detached HEAD alone") && r.stderr.contains("3 other branches stay here"), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fetch_refuses_a_malformed_commit_from_the_sandbox() {
+    let h = setup().await;
+    let app = repo(&h.dir);
+    let at = app.to_string_lossy().to_string();
+    h.yard(&["run", "p", "--template", "basic", "--sandbox", "sb1", "--repo", &at, "--id", "t1", "--detach"]).await.ok();
+    h.agent_when_ready("t1", AgentStep::Working).await;
+    // A commit git would never make: its author has no email.
+    let work = h.dir.join("sandbox-bad");
+    git(&h.dir, &["clone", "--quiet", &at, &work.to_string_lossy()]);
+    let (tree, parent) = (git(&work, &["rev-parse", "HEAD^{tree}"]), git(&work, &["rev-parse", "HEAD"]));
+    let raw = work.join("commit.raw");
+    std::fs::write(&raw, format!("tree {tree}\nparent {parent}\nauthor no email 1700000000 +0000\ncommitter c <c@example.com> 1700000000 +0000\n\nbad\n")).unwrap();
+    let bad = git(&work, &["hash-object", "--literally", "-t", "commit", "-w", &raw.to_string_lossy()]);
+    git(&work, &["update-ref", "refs/heads/yard/t1", &bad]);
+    let bundle = h.dir.join("bad.bundle");
+    git(&work, &["bundle", "create", "--quiet", &bundle.to_string_lossy(), "refs/heads/yard/t1", "--not", "--remotes=origin"]);
+    h.fake.control().agent_commits("yard", &"t1".parse().unwrap(), std::fs::read(&bundle).unwrap()).unwrap();
+    h.agent("t1", AgentStep::Idle).unwrap();
+
+    let r = h.yard(&["fetch", "t1", &at]).await;
+    assert_eq!(r.code, 1, "{r:?}");
+    assert!(r.stderr.contains("missingEmail") && r.stderr.contains("nothing was fetched"), "{r:?}");
+    let has = std::process::Command::new("git").arg("-C").arg(&app).args(["rev-parse", "--verify", "--quiet", "refs/heads/yard/t1"]).status().unwrap();
+    assert!(!has.success(), "yard/t1 was made");
+}

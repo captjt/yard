@@ -116,7 +116,11 @@ pub async fn run(api: &Api, out: &Out, a: RunArgs) -> R<i32> {
             }
         };
         placed?;
-        repo = Some(git::push(api, out, &name, Some(path), a.repo_name.clone()).await?);
+        let mut branches = a.branches.clone();
+        branches.extra.extend(a.git_ref.iter().map(|r| r.to_string()));
+        repo = Some(git::push(api, out, &name, Some(path), a.repo_name.clone(), &branches).await?);
+    } else if !a.branches.extra.is_empty() || a.branches.all_branches {
+        return Err(Fail::new("--branch and --all-branches need --repo").exit(exit::USAGE));
     }
 
     // 3. The task.
