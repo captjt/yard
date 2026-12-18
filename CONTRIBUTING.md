@@ -119,17 +119,20 @@ cargo run -p yard-conformance -- --target .tmp/kind/target.json --group core
 cargo run -p yard-conformance -- --target .tmp/kind/target.json --group agent --group timing --group faults --slow
 ```
 
-The second takes more than an hour: its cases wait for real time to pass. `deploy/kind/check-tasks`
-(with the hooks running, about 23 minutes) checks what the suite can't reach through the API: a pod
-cut at each point of a task, restarts in the middle of a delivery, a cancel that can't reach its
-agent, idle's rules for clients and probes, an agent that dies (in its first pod, and brought back
-after a pause), an agent whose tool has the terminal, more tasks than a sandbox has sessions, a
-task's record deleted with `kubectl`, and a token revoked by deleting its Secret.
-`restored-agent-dies-gvisor` checks a known limit ([tasks](docs/tasks.md#the-promises)): it expects
-the dead agent's task still `waiting` after a minute, then cancels it, in a little over 2 minutes.
-It fails once Rex can name a terminal's foreground under gVisor, and then the limit should come out
-of the docs. `deploy/kind/check-cli` takes `yard` through a session on the cluster, through the API
-alone. `scripts/yard` runs `yard` against it.
+The second takes about an hour and a half, as its cases wait for real time to pass. It skips 4
+faults cases, and says so: `yard-kind-hooks` doesn't make a start fail (that would take a way into
+the controller made only for tests), or make Yard answer 503 as if it were down.
+
+`deploy/kind/check-tasks` (with the hooks running, about 23 minutes) checks what the suite can't
+reach through the API: a pod cut at each point of a task, restarts in the middle of a delivery, a
+cancel that can't reach its agent, idle's rules for clients and probes, an agent that dies (in its
+first pod, and brought back after a pause), an agent whose tool has the terminal, more tasks than a
+sandbox has sessions, a task's record deleted with `kubectl`, and a token revoked by deleting its
+Secret. `restored-agent-dies-gvisor` checks a known limit ([tasks](docs/tasks.md#the-promises)): it
+expects the dead agent's task still `waiting` after a minute, then cancels it, in a little over 2
+minutes. It fails once Rex can name a terminal's foreground under gVisor, and then the limit should
+come out of the docs. `deploy/kind/check-cli` takes `yard` through a session on the cluster, through
+the API alone. `scripts/yard` runs `yard` against it.
 
 To remove the cluster, with every sandbox and volume in it:
 
