@@ -231,7 +231,7 @@ And beside them:
 | `charts/yard/` | The Helm chart: the controller, the egress proxy, `rex-claude`, and each tenant. Its `crds/` hold Yard's four custom resources, generated from the controller's types (`UPDATE_CRDS=1 cargo test -p yard-controller crds`) |
 | `deploy/kind/` | The local cluster: `up`, which installs the chart with `values.yaml`; the fixtures the conformance suite needs; and `check-tasks` and `check-cli` |
 | `images/` | The images, from one Dockerfile, for amd64 and arm64: `yard-system` (the controller, the proxy and deckhand), `yard-base` (a sandbox: Rex, Claude Code) and `yard-fake`; and, test only, `yard-fixture` (`yard-base` with `scripted`) |
-| `scripts/` | `ci` (every gate), `check-words`, `check-docs`, `check-chart`, `check-license`, `release` and `install.sh`; and `yard`, the command line pointed at the local cluster |
+| `scripts/` | `ci` (every gate), `check-words`, `check-docs`, `check-chart`, `check-license`, `third-party-notices`, `release` and `install.sh`; and `yard`, the command line pointed at the local cluster |
 | `bench/` | A build benchmark under runc and gVisor |
 
 ## Images
@@ -246,12 +246,13 @@ docker build -t yard-fake:dev --target fake -f images/Dockerfile .
 docker build -t yard-fixture:dev -f images/fixture.Dockerfile .   # test only, after yard-base
 ```
 
-- `yard-system`: `yard-controller`, `yard-egress` and deckhand, on Debian slim, with the licence
-  at `/usr/share/doc/yard/LICENSE`. The controller and the proxy run as uid 65532; the controller
-  adds deckhand from this image to every sandbox's pod, where it runs as the agent's uid.
+- `yard-system`: `yard-controller`, `yard-egress` and deckhand, on Debian slim, with the licence and
+  the third-party notices in `/usr/share/doc/yard/`. The controller and the proxy run as uid 65532;
+  the controller adds deckhand from this image to every sandbox's pod, where it runs as the agent's
+  uid.
 - `yard-base`: a sandbox. Rex (pinned, checked against its published SHA-256), git, Node.js,
   ripgrep, and Claude Code (pinned, its updater off), as the user `agent` (uid 1000) with its
   home on the sandbox's volume.
-- `yard-fake`: `yard-fake` alone (and the licence, as in `yard-system`), for clients' tests: the
-  API on 7400, its control surface on 7401.
+- `yard-fake`: `yard-fake` alone (and the licence and notices, as in `yard-system`), for clients'
+  tests: the API on 7400, its control surface on 7401.
 - `yard-fixture`: `yard-base` with `scripted`, the test agent. No image Yard ships carries it.

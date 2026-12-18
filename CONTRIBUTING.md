@@ -32,13 +32,16 @@ It runs, in order, stopping at the first failure:
    CRDs are the controller's (it needs `jq`, and fetches the pinned `helm` into `.bin/`);
 7. the licence, `scripts/check-license`: that `LICENSE` is the Apache License 2.0's text,
    unaltered, that every crate, the chart and the `yard-system` and `yard-fake` images say
-   Apache-2.0, that those two images hold `LICENSE`, and that `yard-base` has no licence label (it
-   needs `jq`);
-8. the conformance suite, every group, against `yard-fake`;
-9. the rest of the tests;
-10. the Rust API docs, `cargo doc` with warnings as errors (`yard-types` documents every public
+   Apache-2.0, that those two images hold `LICENSE` and `THIRD-PARTY-NOTICES`, and that `yard-base`
+   has no licence label (it needs `jq`);
+8. the third-party notices, `scripts/third-party-notices --check`: that `THIRD-PARTY-NOTICES` is
+   what `Cargo.lock` and the crates' sources give (it needs `jq`, and fetches the crates with
+   `cargo fetch --locked`; see [generated files](#generated-files));
+9. the conformance suite, every group, against `yard-fake`;
+10. the rest of the tests;
+11. the Rust API docs, `cargo doc` with warnings as errors (`yard-types` documents every public
     item);
-11. the documents, `scripts/check-docs` (below), which needs `python3`, `curl`, `jq` and `git`.
+12. the documents, `scripts/check-docs` (below), which needs `python3`, `curl`, `jq` and `git`.
 
 Each on its own:
 
@@ -63,11 +66,12 @@ scripts/check-docs
 - **Tokens never go in an argument or a URL.** Tools read them from files and send them as
   headers. Tests and examples use made-up tokens that can't be mistaken for real ones.
 - **No personal details** in a tracked file: no names of people, hostnames, or paths on someone's
-  machine. Examples use `example.com` and `yard.example.com`.
+  machine. Examples use `example.com` and `yard.example.com`. The one exception is
+  `THIRD-PARTY-NOTICES`, which carries the crates' own copyright notices, as their licences ask.
 
 ## Generated files
 
-Some files are generated from the code, and a test fails when one is out of date. After a change
+Some files are generated from the code, and a check fails when one is out of date. After a change
 to what they're made from, regenerate them and commit them with it:
 
 | File | Made from | Regenerate |
@@ -75,6 +79,12 @@ to what they're made from, regenerate them and commit them with it:
 | `crates/yard-types/openapi.json` | `yard-types` | `UPDATE_OPENAPI=1 cargo test -p yard-types --test openapi` |
 | `charts/yard/crds/` | The controller's custom resources | `UPDATE_CRDS=1 cargo test -p yard-controller crds` |
 | The `output` and `yard-help` blocks in the documents | Running their examples, and `yard`'s help | `scripts/check-docs --update FILE` |
+| `THIRD-PARTY-NOTICES` | `Cargo.lock`, and the licence texts in the crates' sources | `scripts/third-party-notices` |
+
+Any change to `Cargo.lock`, a new dependency or a `cargo update`, fails `scripts/ci` until
+`THIRD-PARTY-NOTICES` is written again and committed with it. A crate with no licence file of its
+own, whose licence offers neither Apache-2.0 nor MIT, needs that licence's standard text in
+`scripts/notices/` first; the script says so.
 
 ## Documents
 

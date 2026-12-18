@@ -107,4 +107,6 @@ scripted stand-in). [Security](docs/security.md) says what is and isn't protecte
 ## Licence
 
 Yard is under the Apache License 2.0: see [`LICENSE`](LICENSE). Rex and Claude Code, in the
-sandbox image, come under their own terms ([installing](docs/install.md#the-sandbox-image)).
+sandbox image, come under their own terms ([installing](docs/install.md#the-sandbox-image)). The
+licences of the crates Yard is built from are in [`THIRD-PARTY-NOTICES`](THIRD-PARTY-NOTICES),
+which goes with every copy, as `LICENSE` does.
