@@ -309,11 +309,14 @@ assets() {
 	local helm f
 	helm=$("$ROOT/scripts/tools" helm)
 	mkdir -p "$DIST"
-	# The chart with its defaults, for clusters without Helm: its namespace first, then the CRDs.
+	# The chart with its defaults, for clusters without Helm: its namespace first, then the CRDs. On
+	# a new cluster one apply of it stops at Yard's template, whose CRD kubectl doesn't know yet in
+	# the same apply: crds.yaml goes first, as the notes say.
 	{
 		echo "# Yard $VERSION, the chart (charts/yard) rendered with its defaults into the namespace"
-		echo "# yard-system, for clusters without Helm. Install agent-sandbox first. Tenants aren't in"
-		echo "# it: see the chart's values for what one needs."
+		echo "# yard-system, for clusters without Helm. Install agent-sandbox first, and this release's"
+		echo "# crds.yaml, established, before this file: kubectl can't make Yard's template in the same"
+		echo "# apply as its CRD. Tenants aren't in it: see the chart's values for what one needs."
 		echo "apiVersion: v1"
 		echo "kind: Namespace"
 		echo "metadata:"
@@ -370,7 +373,13 @@ Install agent-sandbox first, then the chart:
 
     helm install yard oci://$REGISTRY/charts/yard --version $VERSION -n yard-system --create-namespace
 
-or, without Helm, \`kubectl apply --server-side -f install.yaml\`. The chart's notes say how to reach the API and mint a first token with \`yard-controller\` from this release.
+or, without Helm, the CRDs first, then the rest (one apply of \`install.yaml\` alone stops at Yard's template, whose CRD kubectl doesn't know yet):
+
+    kubectl apply --server-side -f crds.yaml
+    kubectl wait --for=condition=Established -f crds.yaml
+    kubectl apply --server-side -f install.yaml
+
+The chart's notes say how to reach the API and mint a first token with \`yard-controller\` from this release.
 
 Upgrading: apply this release's CRDs first, \`kubectl apply --server-side -f crds.yaml\`, since Helm never changes a chart's CRDs. The controller isn't ready until they're its own.
 
