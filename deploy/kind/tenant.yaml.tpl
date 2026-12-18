@@ -19,7 +19,7 @@ kind: Role
 metadata: { name: yard-controller, namespace: __NS__ }
 rules:
   - apiGroups: [yard.dev]
-    resources: [yardsandboxes]
+    resources: [yardsandboxes, yardtasks]
     verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [agents.x-k8s.io]
     resources: [sandboxes]

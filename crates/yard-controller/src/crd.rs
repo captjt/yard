@@ -1,6 +1,6 @@
 //! Yard's own Kubernetes objects (`yard.dev/v1alpha1`): `YardTemplate` and `YardTenant`, which the
-//! operator applies, and `YardSandbox`, the record of one sandbox, which only the controller
-//! writes.
+//! operator applies, and `YardSandbox` and `YardTask`, the records of one sandbox and one task,
+//! which only the controller writes.
 //!
 //! Their definitions are generated from these types (`yard-controller crds`) and checked in at
 //! `deploy/crds.json`; a test fails when the two differ.
@@ -23,8 +23,8 @@ use kube::{CustomResource, CustomResourceExt, Resource};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use yard_types::{
-    Annotations, Capabilities, DEFAULT_START_TIMEOUT, Duration, Env, FileSlot, FileStatus, IdleOverrides, Isolation, Labels, Limit, Phase, Revision, Template, TemplateIdle,
-    TemplateName, Time, VolumeState,
+    AgentName, Annotations, BundleHead, Capabilities, DEFAULT_START_TIMEOUT, Duration, Env, FileSlot, FileStatus, GitRef, IdleOverrides, IdleProbe, Isolation, Labels, Limit,
+    Phase, RepoName, Revision, SandboxName, TaskPhase, Template, TemplateIdle, TemplateName, Time, VolumeState,
 };
 
 pub const GROUP: &str = "yard.dev";
@@ -93,6 +93,12 @@ pub struct IdleSpec {
     /// Default 24h.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_after: Option<Limit>,
+    /// Rex client names that aren't people: a client by one of them doesn't keep a sandbox up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore_clients: Vec<String>,
+    /// Programs in the pod that deckhand asks too, at `http://localhost:<port><path>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probes: Vec<IdleProbe>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -182,6 +188,8 @@ impl YardTemplateSpec {
             after,
             waiting_after: self.idle.waiting_after.unwrap_or(after),
             release_after: self.idle.release_after.unwrap_or(Limit::After(Duration::from_secs(86_400).expect("1d"))),
+            ignore_clients: self.idle.ignore_clients.clone(),
+            probes: self.idle.probes.clone(),
         }
     }
 
@@ -211,6 +219,9 @@ impl YardTemplateSpec {
         }
         if self.containers.iter().any(|c| c.name == "deckhand") {
             return Some("deckhand is Yard's to add".into());
+        }
+        if let Err(e) = self.idle().validate() {
+            return Some(e.to_string());
         }
         let names: Vec<&str> = self.containers.iter().map(|c| c.name.as_str()).collect();
         for slot in &self.files {
@@ -302,6 +313,9 @@ pub struct YardSandboxStatus {
     /// The pod it was ready on: another pod is a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pod_uid: Option<String>,
+    /// The repositories put in it, with the refs their last bundle carried.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub repos: BTreeMap<RepoName, Vec<BundleHead>>,
 }
 
 impl Resource for YardSandbox {
@@ -340,6 +354,106 @@ impl YardSandbox {
     }
 }
 
+/// The record of one task: what was asked for, and where it is. As with `YardSandbox`, only the
+/// controller writes it, whole, comparing `resourceVersion`. It outlives its sandbox's record: a
+/// finished task is kept 7 days.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YardTask {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "apiVersion")]
+    pub api_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    pub metadata: ObjectMeta,
+    pub spec: YardTaskSpec,
+    pub status: YardTaskStatus,
+}
+
+/// As the client sent it, without `create` (used once, to make the sandbox, and never compared).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct YardTaskSpec {
+    pub sandbox: SandboxName,
+    pub agent: AgentName,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<RepoName>,
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<GitRef>,
+    #[serde(default, skip_serializing_if = "Labels::is_empty")]
+    pub labels: Labels,
+}
+
+/// Where it is. A delivered task's `generation` is its sandbox's when it was delivered, or when it
+/// was carried, waiting, across a restart: `done` is only ever said within one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct YardTaskStatus {
+    /// Yard's own, new each time the ID is used.
+    pub uid: String,
+    pub sandbox_uid: String,
+    pub phase: TaskPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<String>,
+    pub created_at: Time,
+    pub phase_at: Time,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_at: Option<Time>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<Time>,
+    /// The agent was seen working in this pod: back at an empty prompt, it's done.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub seen_working: bool,
+    /// Canceled while its agent couldn't be reached: deckhand is told to interrupt it at its
+    /// sandbox's next start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupt_pending: bool,
+}
+
+impl Resource for YardTask {
+    type DynamicType = ();
+    type Scope = k8s_openapi::NamespaceResourceScope;
+
+    fn kind(_: &()) -> std::borrow::Cow<'_, str> {
+        "YardTask".into()
+    }
+    fn group(_: &()) -> std::borrow::Cow<'_, str> {
+        GROUP.into()
+    }
+    fn version(_: &()) -> std::borrow::Cow<'_, str> {
+        VERSION.into()
+    }
+    fn plural(_: &()) -> std::borrow::Cow<'_, str> {
+        "yardtasks".into()
+    }
+    fn meta(&self) -> &ObjectMeta {
+        &self.metadata
+    }
+    fn meta_mut(&mut self) -> &mut ObjectMeta {
+        &mut self.metadata
+    }
+}
+
+impl YardTask {
+    pub fn new(name: &str, namespace: &str, spec: YardTaskSpec, status: YardTaskStatus) -> Self {
+        YardTask {
+            api_version: Some(format!("{GROUP}/{VERSION}")),
+            kind: Some("YardTask".into()),
+            metadata: ObjectMeta { name: Some(name.into()), namespace: Some(namespace.into()), finalizers: Some(vec![FINALIZER.into()]), ..ObjectMeta::default() },
+            spec,
+            status,
+        }
+    }
+}
+
 /// An object's schema as a CRD holds it: every subschema inline, and structural.
 fn schema<T: JsonSchema>() -> JSONSchemaProps {
     let generator = schemars::generate::SchemaSettings::openapi3()
@@ -356,7 +470,8 @@ fn schema<T: JsonSchema>() -> JSONSchemaProps {
 
 /// What Kubernetes refuses in a CRD's schema, made into what it takes: a map's key pattern goes
 /// (its values' schema stays, as `additionalProperties`), and so do number formats it doesn't
-/// know. The API still checks every key and value; the CRD only keeps out what isn't the shape.
+/// know, and patterns its regular expressions can't read (lookaround: Go's have none). The API
+/// still checks every key and value; the CRD only keeps out what isn't the shape.
 fn for_kubernetes(v: &mut serde_json::Value) {
     match v {
         serde_json::Value::Object(o) => {
@@ -366,6 +481,9 @@ fn for_kubernetes(v: &mut serde_json::Value) {
                 o.insert("additionalProperties".into(), values);
             }
             o.remove("propertyNames");
+            if o.get("pattern").and_then(|p| p.as_str()).is_some_and(|p| ["(?!", "(?=", "(?<"].iter().any(|l| p.contains(l))) {
+                o.remove("pattern");
+            }
             if o.get("format").and_then(|f| f.as_str()).is_some_and(|f| f.starts_with("uint")) {
                 o.remove("format");
             }
@@ -376,24 +494,29 @@ fn for_kubernetes(v: &mut serde_json::Value) {
     }
 }
 
-fn sandbox_crd() -> CustomResourceDefinition {
-    let mut root = JSONSchemaProps {
-        type_: Some("object".into()),
-        description: Some("A Yard sandbox's record. Only the controller writes it.".into()),
-        required: Some(vec!["spec".into(), "status".into()]),
-        ..JSONSchemaProps::default()
-    };
-    root.properties = Some(BTreeMap::from([("spec".to_string(), schema::<YardSandboxSpec>()), ("status".to_string(), schema::<YardSandboxStatus>())]));
-    let column = |name: &str, type_: &str, path: &str| CustomResourceColumnDefinition { name: name.into(), type_: type_.into(), json_path: path.into(), ..Default::default() };
+/// The definition of a record only the controller writes: a hand-written root holding `spec` and
+/// `status` (no status subresource, so both are one write).
+fn record_crd(
+    kind: &str,
+    plural: &str,
+    short: &str,
+    description: &str,
+    spec: JSONSchemaProps,
+    status: JSONSchemaProps,
+    columns: Vec<CustomResourceColumnDefinition>,
+) -> CustomResourceDefinition {
+    let mut root =
+        JSONSchemaProps { type_: Some("object".into()), description: Some(description.into()), required: Some(vec!["spec".into(), "status".into()]), ..JSONSchemaProps::default() };
+    root.properties = Some(BTreeMap::from([("spec".to_string(), spec), ("status".to_string(), status)]));
     CustomResourceDefinition {
-        metadata: ObjectMeta { name: Some(format!("yardsandboxes.{GROUP}")), ..ObjectMeta::default() },
+        metadata: ObjectMeta { name: Some(format!("{plural}.{GROUP}")), ..ObjectMeta::default() },
         spec: CustomResourceDefinitionSpec {
             group: GROUP.into(),
             names: CustomResourceDefinitionNames {
-                kind: "YardSandbox".into(),
-                plural: "yardsandboxes".into(),
-                singular: Some("yardsandbox".into()),
-                short_names: Some(vec!["ysandbox".into()]),
+                kind: kind.into(),
+                plural: plural.into(),
+                singular: Some(kind.to_lowercase()),
+                short_names: Some(vec![short.into()]),
                 ..Default::default()
             },
             scope: "Namespaced".into(),
@@ -402,12 +525,7 @@ fn sandbox_crd() -> CustomResourceDefinition {
                 served: true,
                 storage: true,
                 schema: Some(CustomResourceValidation { open_api_v3_schema: Some(root) }),
-                additional_printer_columns: Some(vec![
-                    column("Template", "string", ".spec.template"),
-                    column("Phase", "string", ".status.phase"),
-                    column("Reason", "string", ".status.reason"),
-                    column("Generation", "integer", ".status.generation"),
-                ]),
+                additional_printer_columns: Some(columns),
                 ..Default::default()
             }],
             ..Default::default()
@@ -416,9 +534,47 @@ fn sandbox_crd() -> CustomResourceDefinition {
     }
 }
 
+fn column(name: &str, type_: &str, path: &str) -> CustomResourceColumnDefinition {
+    CustomResourceColumnDefinition { name: name.into(), type_: type_.into(), json_path: path.into(), ..Default::default() }
+}
+
+fn sandbox_crd() -> CustomResourceDefinition {
+    record_crd(
+        "YardSandbox",
+        "yardsandboxes",
+        "ysandbox",
+        "A Yard sandbox's record. Only the controller writes it.",
+        schema::<YardSandboxSpec>(),
+        schema::<YardSandboxStatus>(),
+        vec![
+            column("Template", "string", ".spec.template"),
+            column("Phase", "string", ".status.phase"),
+            column("Reason", "string", ".status.reason"),
+            column("Generation", "integer", ".status.generation"),
+        ],
+    )
+}
+
+fn task_crd() -> CustomResourceDefinition {
+    record_crd(
+        "YardTask",
+        "yardtasks",
+        "ytask",
+        "A Yard task's record. Only the controller writes it.",
+        schema::<YardTaskSpec>(),
+        schema::<YardTaskStatus>(),
+        vec![
+            column("Sandbox", "string", ".spec.sandbox"),
+            column("Agent", "string", ".spec.agent"),
+            column("Phase", "string", ".status.phase"),
+            column("Reason", "string", ".status.reason"),
+        ],
+    )
+}
+
 /// Every definition, as `deploy/crds.json` holds them.
 pub fn crds() -> serde_json::Value {
-    let items = [YardTemplate::crd(), YardTenant::crd(), sandbox_crd()];
+    let items = [YardTemplate::crd(), YardTenant::crd(), sandbox_crd(), task_crd()];
     let mut list = serde_json::json!({"apiVersion": "v1", "kind": "List", "items": items});
     for crd in list["items"].as_array_mut().into_iter().flatten() {
         for version in crd["spec"]["versions"].as_array_mut().into_iter().flatten() {

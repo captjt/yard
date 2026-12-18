@@ -219,7 +219,8 @@ async fn retention(cx: Ctx) -> R {
     let id = cx.name();
     let first = cx.put_task(&id, cx.task_spec(m.name())).await?.expect(201)?.task()?;
     cx.api().delete(&format!("/v1/tasks/{id}")).await?.expect(200)?;
-    let keep = yard_types::TASK_RETENTION.std();
+    // 7 days, or what the target says it keeps (a cluster made for tests keeps them less).
+    let keep = cx.target().task_retention.max(cx.target().event_retention);
     let margin = cx.target().margin;
     cx.advance(keep - margin).await?;
     ensure_eq!(cx.task(&id).await?.phase, TaskPhase::Canceled, "kept, finished, for 7 days");

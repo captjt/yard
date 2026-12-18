@@ -145,6 +145,8 @@ pub struct Target {
     pub wake_timeout: Duration,
     /// How long the target keeps events (at least 10 minutes).
     pub event_retention: Duration,
+    /// How long it keeps a finished task's record: 7 days, or less on a target made for tests.
+    pub task_retention: Duration,
     /// What the gateway's Rex route is asked for (`/s/{name}/api/<this>`), and deckhand's.
     pub rex_path: String,
     pub deckhand_path: String,
@@ -167,6 +169,7 @@ impl Target {
             ready_timeout: Duration::from_secs(10),
             wake_timeout: Duration::from_secs(120),
             event_retention: Duration::from_secs(600),
+            task_retention: yard_types::TASK_RETENTION.std(),
             rex_path: "control".into(),
             deckhand_path: "healthz".into(),
             concurrency: 8,

@@ -1,5 +1,12 @@
 //! What happens with time, per tenant: a start that runs past its template's `start_timeout`,
-//! idle pausing, `release_after`, `ttl`, and how long deleted records and events are kept.
+//! idle pausing, `release_after`, `ttl`, and how long deleted records, finished tasks and events
+//! are kept.
+//!
+//! Idle: a sandbox with a task `delivered` or `working` is held awake. Otherwise it's paused
+//! once nothing has happened in it for its `idle.after`, or for `idle.waiting_after` while an
+//! agent in it waits on a person (a task `waiting`, or any agent deckhand sees blocked).
+//! deckhand is asked before a pause, with the template's `ignore_clients` and `probes`: busy, or
+//! no answer, keeps it up.
 //!
 //! Every deadline is worked out from the times in the records (`phase_at`, `ready_at`,
 //! `active_at`), so a restart keeps them. The loop sleeps until the next one, or until a commit
@@ -12,14 +19,14 @@ use std::{
     time::{Duration as StdDuration, Instant},
 };
 
-use serde::Deserialize;
 use serde_json::json;
-use yard_types::{DEFAULT_START_TIMEOUT, Phase, SandboxName, Time, reasons};
+use yard_types::{DEFAULT_START_TIMEOUT, Phase, SandboxName, TaskId, TemplateIdle, Time, reasons};
 
 use crate::{
     ctl::{Ctl, Tenant, log},
-    objects::DECKHAND_PORT,
-    store::{Rules, Tx, now, plus},
+    deckhand,
+    store::{Rules, TenantState, Tx, now, plus},
+    tasks,
 };
 
 /// Something due.
@@ -32,11 +39,13 @@ enum Due {
 }
 
 /// A ready sandbox whose idle time is up, as the decision to check it saw it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 struct IdleCheck {
     name: SandboxName,
+    uid: String,
     generation: u64,
     active: Option<Time>,
+    idle: TemplateIdle,
 }
 
 pub async fn run(ctl: Arc<Ctl>, t: Arc<Tenant>) {
@@ -59,7 +68,17 @@ pub async fn run(ctl: Arc<Ctl>, t: Arc<Tenant>) {
     }
 }
 
-fn due_at(rules: &Rules, r: &crate::crd::YardSandbox, active: Option<Time>) -> Option<(Time, Option<Due>)> {
+/// How long it may sit idle now: none while a task holds it, `waiting_after` while an agent waits.
+fn idle_for(state: &TenantState, name: &SandboxName, idle: &TemplateIdle) -> Option<yard_types::Duration> {
+    let (held, task_waiting) = state.task_hold(name);
+    if held {
+        return None;
+    }
+    let waiting = task_waiting || state.agents_waiting.contains(name);
+    if waiting { idle.waiting_after } else { idle.after }.duration()
+}
+
+fn due_at(rules: &Rules, state: &TenantState, name: &SandboxName, r: &crate::crd::YardSandbox, active: Option<Time>) -> Option<(Time, Option<Due>)> {
     let st = &r.status;
     let idle = r.spec.idle.resolve(&rules.idle(&r.spec.template));
     match st.phase {
@@ -67,7 +86,7 @@ fn due_at(rules: &Rules, r: &crate::crd::YardSandbox, active: Option<Time>) -> O
             let timeout = rules.templates.get(&r.spec.template).map_or(DEFAULT_START_TIMEOUT, |t| t.start_timeout());
             Some((st.phase_at.plus(timeout), Some(Due::StartTimeout { generation: st.generation })))
         }
-        Phase::Ready => idle.after.duration().map(|d| (active.unwrap_or(st.phase_at).plus(d), None)),
+        Phase::Ready => idle_for(state, name, &idle).map(|d| (active.unwrap_or(st.phase_at).plus(d), None)),
         Phase::Paused => idle.release_after.duration().map(|d| (st.phase_at.plus(d), Some(Due::Release))),
         Phase::Released | Phase::Failed => r.spec.ttl.unwrap_or(yard_types::Limit::After(yard_types::DEFAULT_TTL)).duration().map(|d| (st.phase_at.plus(d), Some(Due::Ttl))),
         Phase::Deleted => Some((plus(st.phase_at, rules.retention), Some(Due::Drop))),
@@ -78,7 +97,7 @@ fn due_at(rules: &Rules, r: &crate::crd::YardSandbox, active: Option<Time>) -> O
 /// Does what's due; when the next thing is.
 async fn tick(ctl: &Arc<Ctl>, t: &Arc<Tenant>, checking: &Arc<Mutex<HashSet<SandboxName>>>) -> Option<Time> {
     let at = now();
-    let (due, idle, admit, next) = {
+    let (due, idle, admit, next, drop) = {
         let mut st = t.state.lock().await;
         let mut next = st.prune(at, ctl.cfg.event_retention);
         let templates = ctl.templates.read().expect("templates");
@@ -87,24 +106,35 @@ async fn tick(ctl: &Arc<Ctl>, t: &Arc<Tenant>, checking: &Arc<Mutex<HashSet<Sand
         let (mut due, mut idle) = (vec![], vec![]);
         for (name, r) in &st.records {
             let active = st.active_at(name);
-            let Some((when, what)) = due_at(&rules, r, active) else { continue };
+            let Some((when, what)) = due_at(&rules, &st, name, r, active) else { continue };
             if when > at {
                 next = Some(next.map_or(when, |n: Time| n.min(when)));
                 continue;
             }
             match what {
                 Some(d) => due.push((name.clone(), r.status.phase_at, d)),
-                None => idle.push(IdleCheck { name: name.clone(), generation: r.status.generation, active }),
+                None => idle.push(IdleCheck {
+                    name: name.clone(),
+                    uid: r.status.uid.clone(),
+                    generation: r.status.generation,
+                    active,
+                    idle: r.spec.idle.resolve(&rules.idle(&r.spec.template)),
+                }),
             }
+        }
+        let keep = ctl.cfg.task_retention.max(ctl.cfg.event_retention);
+        let (drop, task_next) = tasks::retention(&st, at, keep);
+        if let Some(n) = task_next {
+            next = Some(next.map_or(n, |m: Time| m.min(n)));
         }
         let admit = {
             let mut tx = Tx::new(&st, &rules, at);
             tx.admit_all();
             !tx.steps.is_empty()
         };
-        (due, idle, admit, next)
+        (due, idle, admit, next, drop)
     };
-    if !due.is_empty() || admit {
+    if !due.is_empty() || admit || !drop.is_empty() {
         let r = ctl
             .act(t, |tx| {
                 tx.admit_all();
@@ -124,6 +154,9 @@ async fn tick(ctl: &Arc<Ctl>, t: &Arc<Tenant>, checking: &Arc<Mutex<HashSet<Sand
                         (Due::Drop, Phase::Deleted) => tx.drop_record(name),
                         _ => {}
                     }
+                }
+                for (id, uid) in &drop {
+                    drop_task(tx, id, uid);
                 }
                 Ok(())
             })
@@ -147,38 +180,37 @@ async fn tick(ctl: &Arc<Ctl>, t: &Arc<Tenant>, checking: &Arc<Mutex<HashSet<Sand
     next
 }
 
-/// deckhand's `GET /v1/activity`.
-#[derive(Debug, Deserialize)]
-struct Activity {
-    busy: bool,
-    #[serde(default)]
-    last_activity: Option<jiff::Timestamp>,
-}
-
-async fn deckhand(ctl: &Ctl, ip: &str) -> Result<Activity, String> {
-    let url = format!("http://{ip}:{DECKHAND_PORT}/v1/activity");
-    let r = ctl.http.get(&url).timeout(StdDuration::from_secs(5)).send().await.map_err(|e| e.to_string())?;
-    if !r.status().is_success() {
-        return Err(format!("deckhand answered {}", r.status()));
+/// A finished task whose retention is over: its record goes.
+fn drop_task(tx: &mut Tx, id: &TaskId, uid: &str) {
+    if tx.task_get(id).is_some_and(|t| t.status.uid == uid && t.status.phase.is_finished()) {
+        tx.drop_task(id);
     }
-    let bytes = r.bytes().await.map_err(|e| e.to_string())?;
-    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
 /// Asks deckhand, outside the lock, then decides under it: only if nothing moved meanwhile (its
 /// phase, its generation, and its last activity: a connection may have woken or touched it), and
-/// only if it's been idle for its whole `idle.after`.
+/// only if it's been idle for its whole idle time.
 async fn idle_check(ctl: &Arc<Ctl>, t: &Arc<Tenant>, check: IdleCheck) {
     let name = &check.name;
     let seen = match t.pod(name).and_then(|p| p.ip) {
-        Some(ip) => deckhand(ctl, &ip).await,
+        Some(ip) => deckhand::activity(ctl, &deckhand::At { ip, sandbox: check.uid.clone() }, &check.idle).await,
         None => Err("no address for its pod yet".into()),
     };
     if let Err(e) = &seen {
         // A deckhand that doesn't answer counts as busy, as a probe does.
         log("idle check", json!({"tenant": t.namespace, "sandbox": name, "error": e}));
     }
-    let busy = seen.as_ref().map_or(true, |a| a.busy);
+    // A bundle on its way counts too: deckhand sees no client while git takes it in.
+    let busy = t.transferring(name) || seen.as_ref().map_or(true, |a| a.busy);
+    if let Ok(a) = &seen {
+        let mut st = t.state.lock().await;
+        if a.waiting {
+            st.agents_waiting.insert(name.clone());
+        } else {
+            st.agents_waiting.remove(name);
+        }
+    }
+    let waiting = seen.as_ref().is_ok_and(|a| a.waiting);
     let r = ctl
         .act(t, |tx| {
             let Some(r) = tx.get(name) else { return Ok(false) };
@@ -186,14 +218,17 @@ async fn idle_check(ctl: &Arc<Ctl>, t: &Arc<Tenant>, check: IdleCheck) {
                 return Ok(false);
             }
             let at = tx.now;
-            if busy {
+            let (held, task_waiting) = tx.state().task_hold(name);
+            if busy || held {
                 tx.saw_activity(name, at);
                 return Ok(true);
             }
+            // deckhand's word, so never later than now: a time to come would keep it up for good.
             if let Some(last) = seen.as_ref().ok().and_then(|a| a.last_activity) {
-                tx.saw_activity(name, Time(last));
+                tx.saw_activity(name, Time(last.min(at.0)));
             }
-            let after = tx.idle(name).and_then(|i| i.after.duration());
+            let idle = tx.idle(name);
+            let after = idle.and_then(|i| if waiting || task_waiting { i.waiting_after } else { i.after }.duration());
             let since = tx.active_at(name).unwrap_or(at);
             if after.is_some_and(|d| since.plus(d) <= at) {
                 tx.stop_pod(name, Phase::Paused, reasons::IDLE);

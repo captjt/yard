@@ -25,10 +25,10 @@ use kube::{
     runtime::{WatchStreamExt as _, watcher},
 };
 use serde_json::json;
-use yard_types::{Phase, SandboxName, TemplateName, reasons};
+use yard_types::{Phase, SandboxName, TaskId, TemplateName, reasons};
 
 use crate::{
-    crd::{YardSandbox, YardTemplate, YardTenant},
+    crd::{YardSandbox, YardTask, YardTemplate, YardTenant},
     ctl::{Config, Ctl, Tenant, log},
     objects::{ROLE_LABEL, SANDBOX_LABEL, TEMPLATE_LABEL, agent_sandbox_resource},
     reconcile::{Queue, saw_pod},
@@ -63,8 +63,9 @@ pub async fn load(client: kube::Client, cfg: Config) -> anyhow::Result<Arc<Ctl>>
     for t in Api::<YardTenant>::all(client.clone()).list(&lp).await? {
         let ns = t.name_any();
         let records = Api::<YardSandbox>::namespaced(client.clone(), &ns).list(&lp).await?.items;
-        log("tenant", json!({"tenant": ns, "templates": t.spec.templates, "sandboxes": records.len()}));
-        tenants.insert(ns.clone(), Arc::new(Tenant::new(&ns, t.spec.templates.into_iter().collect(), records)));
+        let tasks = Api::<YardTask>::namespaced(client.clone(), &ns).list(&lp).await?.items;
+        log("tenant", json!({"tenant": ns, "templates": t.spec.templates, "sandboxes": records.len(), "tasks": tasks.len()}));
+        tenants.insert(ns.clone(), Arc::new(Tenant::new(&ns, t.spec.templates.into_iter().collect(), records, tasks)));
     }
     log("loaded", json!({"templates": templates.len(), "tenants": tenants.len(), "tokens": tokens.len()}));
     let ctl = Arc::new(Ctl {
@@ -76,6 +77,7 @@ pub async fn load(client: kube::Client, cfg: Config) -> anyhow::Result<Arc<Ctl>>
         tokens: RwLock::new(tokens),
         work: Queue::new(),
         http: reqwest::Client::new(),
+        tasks_wake: tokio::sync::Notify::new(),
     });
     ctl.work.start(&ctl);
     Ok(ctl)
@@ -106,11 +108,13 @@ pub fn start(ctl: &Arc<Ctl>) {
     tokio::spawn(templates(ctl.clone()));
     tokio::spawn(tenants_watch(ctl.clone()));
     tokio::spawn(tokens(ctl.clone()));
+    tokio::spawn(crate::tasks::run(ctl.clone()));
 }
 
 fn start_tenant(ctl: &Arc<Ctl>, t: Arc<Tenant>) {
     tokio::spawn(timers::run(ctl.clone(), t.clone()));
     tokio::spawn(records(ctl.clone(), t.clone()));
+    tokio::spawn(task_records(ctl.clone(), t.clone()));
     tokio::spawn(pods(ctl.clone(), t.clone()));
     tokio::spawn(objects(ctl.clone(), t.clone()));
     let (ctl, t) = (ctl.clone(), t.clone());
@@ -184,15 +188,20 @@ async fn tenants_watch(ctl: Arc<Ctl>) {
                 }
             }
             None if !allowed.is_empty() => {
-                let records = match Api::<YardSandbox>::namespaced(ctl.client.clone(), &ns).list(&ListParams::default()).await {
-                    Ok(l) => l.items,
+                let lists = async {
+                    let records = Api::<YardSandbox>::namespaced(ctl.client.clone(), &ns).list(&ListParams::default()).await?.items;
+                    let tasks = Api::<YardTask>::namespaced(ctl.client.clone(), &ns).list(&ListParams::default()).await?.items;
+                    Ok::<_, kube::Error>((records, tasks))
+                };
+                let (records, tasks) = match lists.await {
+                    Ok(l) => l,
                     Err(e) => {
                         log("tenant", json!({"tenant": ns, "error": e.to_string()}));
                         continue;
                     }
                 };
-                log("tenant", json!({"tenant": ns, "templates": allowed, "sandboxes": records.len()}));
-                let t = Arc::new(Tenant::new(&ns, allowed, records));
+                log("tenant", json!({"tenant": ns, "templates": allowed, "sandboxes": records.len(), "tasks": tasks.len()}));
+                let t = Arc::new(Tenant::new(&ns, allowed, records, tasks));
                 ctl.tenants.write().expect("tenants").insert(ns, t.clone());
                 start_tenant(&ctl, t);
             }
@@ -263,6 +272,43 @@ async fn records(ctl: Arc<Ctl>, t: Arc<Tenant>) {
     }
 }
 
+/// The tenant's tasks: one deleted outside (`kubectl delete`) while it's unfinished is canceled,
+/// reason `external`; the finalizer keeps the record until its retention is over. One gone
+/// altogether (its finalizer taken off by hand) is gone from memory too.
+async fn task_records(ctl: Arc<Ctl>, t: Arc<Tenant>) {
+    let stream = events(Api::<YardTask>::namespaced(ctl.client.clone(), &t.namespace), watcher::Config::default());
+    tokio::pin!(stream);
+    while let Some(e) = stream.next().await {
+        let (obj, gone) = match e {
+            watcher::Event::InitApply(o) | watcher::Event::Apply(o) => (o, false),
+            watcher::Event::Delete(o) => (o, true),
+            _ => continue,
+        };
+        let Ok(id) = obj.name_any().parse::<TaskId>() else { continue };
+        let uid = obj.status.uid.clone();
+        if gone {
+            let mut st = t.state.lock().await;
+            if st.tasks.get(&id).is_some_and(|r| r.status.uid == uid) {
+                log("task record gone outside", json!({"tenant": t.namespace, "task": id}));
+                st.tasks.remove(&id);
+            }
+        } else if obj.metadata.deletion_timestamp.is_some() {
+            let r = ctl
+                .act(&t, |tx| {
+                    if tx.task_get(&id).is_some_and(|r| r.status.uid == uid && !r.status.phase.is_finished()) {
+                        log("task deleted outside", json!({"tenant": t.namespace, "task": id}));
+                        tx.cancel_task(&id, &uid, Some(false), yard_types::task_reasons::EXTERNAL)?;
+                    }
+                    Ok(())
+                })
+                .await;
+            if let Err(e) = r {
+                log("task deleted outside", json!({"tenant": t.namespace, "task": id, "error": e.body.error.message}));
+            }
+        }
+    }
+}
+
 /// A record gone from Kubernetes altogether (its finalizer taken off by hand): memory says it's
 /// deleted, as far as anyone can tell, and drops it after retention.
 async fn vanished(ctl: &Arc<Ctl>, t: &Arc<Tenant>, name: &SandboxName, uid: &str) {
@@ -273,6 +319,16 @@ async fn vanished(ctl: &Arc<Ctl>, t: &Arc<Tenant>, name: &SandboxName, uid: &str
         }
         log("record gone outside", json!({"tenant": t.namespace, "sandbox": name}));
         st.gone_outside(name, crate::store::now());
+    }
+    // Its tasks go with it, as they do with any deleted sandbox.
+    if let Err(e) = ctl
+        .act(t, |tx| {
+            tx.fail_tasks(name, yard_types::task_reasons::SANDBOX_DELETED);
+            Ok(())
+        })
+        .await
+    {
+        log("record gone outside", json!({"tenant": t.namespace, "sandbox": name, "error": e.body.error.message}));
     }
     t.changed.send_modify(|n| *n += 1);
     t.tick.notify_one();

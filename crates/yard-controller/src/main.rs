@@ -13,6 +13,7 @@
 //! | `YARD_NAMESPACE` | `yard-system` | Yard's own namespace: tokens, the Lease, yard-egress |
 //! | `YARD_LISTEN` | `0.0.0.0:8080` | The API and the gateway |
 //! | `YARD_EVENT_RETENTION` | `10m` | How long events, and deleted records, are kept |
+//! | `YARD_TASK_RETENTION` | `7d` | How long a finished task's record is kept; shorter only for tests |
 //! | `YARD_WAKE_TIMEOUT` | `120s` | How long the gateway holds a connection for a sandbox to wake |
 //! | `YARD_DECKHAND_IMAGE` | `yard-base:dev` | deckhand's image, added to every sandbox |
 //! | `YARD_DECKHAND_PULL_POLICY` | (Kubernetes') | |
@@ -22,11 +23,13 @@
 mod api;
 mod crd;
 mod ctl;
+mod deckhand;
 mod gateway;
 mod lease;
 mod objects;
 mod reconcile;
 mod store;
+mod tasks;
 mod timers;
 mod token;
 mod watch;
@@ -58,9 +61,14 @@ fn config() -> anyhow::Result<Config> {
     if retention.as_secs() < yard_types::MIN_EVENT_RETENTION_SECS {
         bail!("YARD_EVENT_RETENTION: events are kept at least {}s", yard_types::MIN_EVENT_RETENTION_SECS);
     }
+    let task_retention = duration("YARD_TASK_RETENTION", "7d")?;
+    if task_retention < retention {
+        bail!("YARD_TASK_RETENTION: a finished task is kept at least as long as events are");
+    }
     Ok(Config {
         listen: env("YARD_LISTEN", "0.0.0.0:8080").parse().context("YARD_LISTEN")?,
         event_retention: retention,
+        task_retention,
         wake_timeout: duration("YARD_WAKE_TIMEOUT", "120s")?,
         pods: PodConfig {
             deckhand_image: env("YARD_DECKHAND_IMAGE", "yard-base:dev"),

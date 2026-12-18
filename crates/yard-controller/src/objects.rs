@@ -240,7 +240,12 @@ pub fn sandbox(cfg: &PodConfig, record: &YardSandbox, t: &YardTemplateSpec) -> R
         image: Some(cfg.deckhand_image.clone()),
         image_pull_policy: cfg.deckhand_pull_policy.clone(),
         command: Some(["/usr/bin/tini", "--", "/usr/local/bin/deckhand"].map(String::from).to_vec()),
-        env: Some(merge_env(base_env.iter().cloned())),
+        // The agents a task may name: the template's, and nothing a task says. The sandbox's uid,
+        // so it refuses a call meant for another sandbox's pod.
+        env: Some(merge_env(base_env.iter().cloned().chain([
+            ("DECKHAND_AGENTS".to_string(), t.capabilities.agents.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(",")),
+            ("YARD_SANDBOX_UID".to_string(), uid.clone()),
+        ]))),
         ports: Some(vec![ContainerPort { name: Some("deckhand".into()), container_port: DECKHAND_PORT as i32, ..ContainerPort::default() }]),
         readiness_probe: Some(Probe {
             http_get: Some(HTTPGetAction { path: Some("/healthz".into()), port: IntOrString::Int(DECKHAND_PORT as i32), ..HTTPGetAction::default() }),
@@ -337,6 +342,7 @@ mod tests {
             reason: None,
             message: None,
             generation: 1,
+            repos: Default::default(),
             volume: yard_types::VolumeState::Kept,
             volume_bound: false,
             files: vec![],

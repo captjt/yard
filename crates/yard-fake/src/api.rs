@@ -185,6 +185,8 @@ impl Backend for Shared {
     async fn put_repo(&self, who: &Principal, name: &SandboxName, repo: &RepoName, bundle: BundleIn) -> Result<RepoReceipt> {
         self.with(|st, _| st.tenant(&who.tenant).sandbox(name))?;
         self.wake_and_hold(&who.tenant, name, ErrorCode::WrongPhase, "put a repository in").await?;
+        // A bundle on its way is activity, as a connection is.
+        self.with(|st, now| st.tenant(&who.tenant).touch(name, now))?;
         let heads = bundle.heads.clone();
         let size = bundle.collect().await?.len() as u64;
         self.with(|st, _| st.tenant(&who.tenant).put_repo(name, repo, heads, size))
@@ -213,6 +215,7 @@ impl Backend for Shared {
     async fn bundle(&self, who: &Principal, id: &TaskId) -> Result<Option<BundleOut>> {
         let (sandbox, _) = self.with(|st, _| st.tenant(&who.tenant).bundle_target(id))?;
         self.wake_and_hold(&who.tenant, &sandbox, ErrorCode::WrongPhase, "read a bundle from").await?;
+        self.with(|st, now| st.tenant(&who.tenant).touch(&sandbox, now))?;
         Ok(self.with(|st, _| st.tenant(&who.tenant).bundle(id)).map(|b| BundleOut::capped(axum::body::Body::from(b))))
     }
 }

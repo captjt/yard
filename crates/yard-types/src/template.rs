@@ -66,8 +66,8 @@ pub enum Isolation {
     Microvm,
 }
 
-/// A template's idle rules. A sandbox's spec can override each.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// A template's idle rules. A sandbox's spec can override the three times.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TemplateIdle {
     /// How long a ready sandbox may sit idle before it's paused.
     pub after: Limit,
@@ -75,6 +75,53 @@ pub struct TemplateIdle {
     pub waiting_after: Limit,
     /// How long a paused sandbox keeps its place before it's released.
     pub release_after: Limit,
+    /// Rex client names that aren't people, such as a supervisor's own connection: a client by
+    /// one of these names doesn't keep a sandbox up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore_clients: Vec<String>,
+    /// Programs in the pod to ask too, before a pause. A sandbox is idle only when deckhand and
+    /// every probe say so, and a probe that doesn't answer counts as busy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probes: Vec<IdleProbe>,
+}
+
+/// An address in the pod that answers `GET` with `{busy, reason, last_activity}`:
+/// `http://localhost:<port><path>`, asked from inside the pod.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IdleProbe {
+    pub port: u16,
+    /// Starts with `/`.
+    pub path: String,
+}
+
+/// The most clients `ignore_clients` names, and probes a template has.
+pub const MAX_IGNORED_CLIENTS: usize = 16;
+pub const MAX_PROBES: usize = 8;
+
+impl TemplateIdle {
+    /// The checks on the two lists: short, printable, and no more than a few of each.
+    pub fn validate(&self) -> Result<(), crate::ValidationError> {
+        use crate::ValidationError;
+        if self.ignore_clients.len() > MAX_IGNORED_CLIENTS {
+            return Err(ValidationError::new("idle.ignore_clients", format!("names at most {MAX_IGNORED_CLIENTS} clients")));
+        }
+        for c in &self.ignore_clients {
+            if c.is_empty() || c.len() > 128 || c.chars().any(|ch| ch.is_control()) {
+                return Err(ValidationError::new("idle.ignore_clients", "each is 1 to 128 printable characters"));
+            }
+        }
+        if self.probes.len() > MAX_PROBES {
+            return Err(ValidationError::new("idle.probes", format!("at most {MAX_PROBES}")));
+        }
+        for p in &self.probes {
+            let ok = p.port != 0 && p.path.starts_with('/') && p.path.len() <= 256 && p.path.chars().all(|c| c.is_ascii_graphic());
+            if !ok {
+                return Err(ValidationError::new("idle.probes", "each has a port, and a path starting with / of at most 256 printable characters"));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// One file a sandbox of the template takes.

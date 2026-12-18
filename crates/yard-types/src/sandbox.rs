@@ -140,6 +140,8 @@ impl IdleOverrides {
             after: self.after.unwrap_or(template.after),
             waiting_after: self.waiting_after.unwrap_or(template.waiting_after),
             release_after: self.release_after.unwrap_or(template.release_after),
+            ignore_clients: template.ignore_clients.clone(),
+            probes: template.probes.clone(),
         }
     }
 }

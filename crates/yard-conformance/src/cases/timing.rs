@@ -255,7 +255,8 @@ async fn waiting_after(cx: Ctx) -> R {
     ensure!(waiting > after + margin(&cx) * 2, "the fixture waits longer for a person than for nothing");
     cx.advance(after + margin(&cx)).await?;
     ensure_eq!(cx.get(m.name()).await?.phase, Phase::Ready, "waiting_after, not after, while it waits");
-    cx.advance(waiting).await?;
+    // To waiting_after and a margin since it began waiting: paused, and not yet released.
+    cx.advance(waiting - after).await?;
     ensure_eq!(cx.get(m.name()).await?.phase, Phase::Paused, "paused after waiting_after");
     let t = cx.task(&id).await?;
     ensure_eq!((t.phase, t.sandbox_phase), (TaskPhase::Waiting, Some(Phase::Paused)), "the task still waits, and shows its sandbox's phase");

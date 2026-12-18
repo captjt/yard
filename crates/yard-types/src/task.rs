@@ -73,6 +73,9 @@ pub mod task_reasons {
     pub const AGENT_FAILED: &str = "agent_failed";
     /// `canceled`: a client canceled it.
     pub const REQUESTED: &str = "requested";
+    /// `canceled`: not through the API (its record was deleted outside Yard, or it was canceled in
+    /// its sandbox).
+    pub const EXTERNAL: &str = "external";
 }
 
 /// `PUT /v1/tasks/{id}`: give an agent a prompt in a sandbox.
@@ -176,7 +179,7 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<u32>,
     /// Why it's in this phase: `interrupted`, `sandbox_failed`, `sandbox_deleted`, `unknown_ref`,
-    /// `agent_failed`, `requested`. More may come.
+    /// `agent_failed`, `requested`, `external`. More may come.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

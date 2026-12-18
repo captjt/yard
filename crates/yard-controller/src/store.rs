@@ -1,10 +1,11 @@
 //! A tenant's records and events, and every rule that moves a sandbox between phases: the
-//! controller's memory, behind the tenant's one lock.
+//! controller's memory, behind the tenant's one lock. A task's own moves are in
+//! [`crate::tasks`]; a sandbox's moves carry its tasks with them here.
 //!
 //! A decision is made on a [`Tx`]: a working copy of the records it touches, and the steps that
 //! got there, each a record as it should be written and the event it sends. [`commit`] writes
-//! each step's `YardSandbox` (the whole object, compared on `resourceVersion`), then puts it in
-//! memory, then sends its event: so an event is never ahead of what Kubernetes holds, and a list
+//! each step's `YardSandbox` or `YardTask` (the whole object, compared on `resourceVersion`), then
+//! puts it in memory, then sends its event: so an event is never ahead of what Kubernetes holds, and a list
 //! and its cursor, read under the same lock, are from one moment. A step that can't be written
 //! stops the rest; whatever was left undone is done again from what the records say (the queue
 //! is admitted on every tick).
@@ -22,13 +23,50 @@ use std::{
     time::Duration as StdDuration,
 };
 
+use serde::{Serialize, de::DeserializeOwned};
 use yard_server::ApiError;
 use yard_types::{
-    ErrorCode, Event, FileKey, FileStatus, LabelSelector, Labels, Phase, Revision, Sandbox, SandboxEvent, SandboxEventType, SandboxName, SandboxPatch, SandboxSpec, TemplateIdle,
-    TemplateName, Time, VolumeChoice, VolumeState, reasons,
+    ErrorCode, Event, FileKey, FileStatus, LabelSelector, Labels, Phase, Revision, Sandbox, SandboxEvent, SandboxEventType, SandboxName, SandboxPatch, SandboxSpec, TaskEvent,
+    TaskId, TemplateIdle, TemplateName, Time, VolumeChoice, VolumeState, reasons,
 };
 
-use crate::crd::{YardSandbox, YardSandboxSpec, YardSandboxStatus, YardTemplateSpec};
+use crate::crd::{YardSandbox, YardSandboxSpec, YardSandboxStatus, YardTask, YardTemplateSpec};
+
+/// A record only the controller writes: a `YardSandbox` or a `YardTask`.
+pub trait Record:
+    kube::Resource<DynamicType = (), Scope = k8s_openapi::NamespaceResourceScope> + Clone + std::fmt::Debug + Serialize + DeserializeOwned + Send + Sync + 'static
+{
+    /// Whether two copies hold the same spec and status, whatever their metadata.
+    fn same_content(&self, other: &Self) -> bool;
+    /// A new object holding this one's spec and status.
+    fn fresh(&self, name: &str, namespace: &str) -> Self;
+    /// Yard's own uid for it: a record taking over a deleted one has a new one.
+    fn uid(&self) -> &str;
+}
+
+impl Record for YardSandbox {
+    fn same_content(&self, other: &Self) -> bool {
+        self.spec == other.spec && self.status == other.status
+    }
+    fn fresh(&self, name: &str, namespace: &str) -> Self {
+        YardSandbox::new(name, namespace, self.spec.clone(), self.status.clone())
+    }
+    fn uid(&self) -> &str {
+        &self.status.uid
+    }
+}
+
+impl Record for YardTask {
+    fn same_content(&self, other: &Self) -> bool {
+        self.spec == other.spec && self.status == other.status
+    }
+    fn fresh(&self, name: &str, namespace: &str) -> Self {
+        YardTask::new(name, namespace, self.spec.clone(), self.status.clone())
+    }
+    fn uid(&self) -> &str {
+        &self.status.uid
+    }
+}
 
 pub fn new_uid() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -84,7 +122,13 @@ impl Rules<'_> {
 impl YardTemplateSpec {
     fn default_idle() -> TemplateIdle {
         let after = yard_types::Limit::After(yard_types::Duration::from_secs(15 * 60).expect("15m"));
-        TemplateIdle { after, waiting_after: after, release_after: yard_types::Limit::After(yard_types::Duration::from_secs(86_400).expect("1d")) }
+        TemplateIdle {
+            after,
+            waiting_after: after,
+            release_after: yard_types::Limit::After(yard_types::Duration::from_secs(86_400).expect("1d")),
+            ignore_clients: vec![],
+            probes: vec![],
+        }
     }
 }
 
@@ -105,6 +149,9 @@ pub enum Poll {
 pub struct TenantState {
     pub namespace: String,
     pub records: BTreeMap<SandboxName, YardSandbox>,
+    pub tasks: BTreeMap<TaskId, YardTask>,
+    /// Sandboxes where deckhand last saw an agent waiting on a person: `waiting_after` applies.
+    pub agents_waiting: BTreeSet<SandboxName>,
     events: VecDeque<Stored>,
     /// The `seq` the next event gets.
     next_seq: u64,
@@ -115,9 +162,19 @@ pub struct TenantState {
 }
 
 impl TenantState {
-    pub fn new(namespace: &str, records: impl IntoIterator<Item = YardSandbox>) -> Self {
+    pub fn new(namespace: &str, records: impl IntoIterator<Item = YardSandbox>, tasks: impl IntoIterator<Item = YardTask>) -> Self {
         let records = records.into_iter().filter_map(|r| Some((r.metadata.name.as_deref()?.parse().ok()?, r))).collect();
-        TenantState { namespace: namespace.into(), records, events: VecDeque::new(), next_seq: 1, pruned_through: 0, active: HashMap::new() }
+        let tasks = tasks.into_iter().filter_map(|r| Some((r.metadata.name.as_deref()?.parse().ok()?, r))).collect();
+        TenantState {
+            namespace: namespace.into(),
+            records,
+            tasks,
+            agents_waiting: BTreeSet::new(),
+            events: VecDeque::new(),
+            next_seq: 1,
+            pruned_through: 0,
+            active: HashMap::new(),
+        }
     }
 
     pub fn last_seq(&self) -> u64 {
@@ -130,7 +187,7 @@ impl TenantState {
         [r.status.ready_at, r.status.active_at, self.active.get(name).copied()].into_iter().flatten().max()
     }
 
-    fn position(&self, r: &YardSandbox) -> Option<u32> {
+    pub(crate) fn position(&self, r: &YardSandbox) -> Option<u32> {
         if r.status.phase != Phase::Queued {
             return None;
         }
@@ -142,7 +199,8 @@ impl TenantState {
     pub fn view(&self, rules: &Rules, r: &YardSandbox) -> Sandbox {
         let (spec, st) = (&r.spec, &r.status);
         let idle = spec.idle.resolve(&rules.idle(&spec.template));
-        let ttl = spec.ttl.unwrap_or(yard_types::Limit::After(yard_types::DEFAULT_TTL));
+        let (release_after, ttl_limit) = (idle.release_after, spec.ttl);
+        let ttl = ttl_limit.unwrap_or(yard_types::Limit::After(yard_types::DEFAULT_TTL));
         Sandbox {
             name: r.metadata.name.as_deref().unwrap_or_default().parse().expect("a record's name is a sandbox name"),
             uid: st.uid.clone(),
@@ -158,13 +216,13 @@ impl TenantState {
             annotations: spec.annotations.clone(),
             env: spec.env.clone(),
             files: st.files.clone(),
-            repos: vec![],
+            repos: st.repos.keys().cloned().collect(),
             idle,
             ttl,
             created_at: st.created_at,
             phase_at: st.phase_at,
             ready_at: st.ready_at,
-            releases_at: (st.phase == Phase::Paused).then(|| idle.release_after.duration().map(|d| st.phase_at.plus(d))).flatten(),
+            releases_at: (st.phase == Phase::Paused).then(|| release_after.duration().map(|d| st.phase_at.plus(d))).flatten(),
             deletes_at: matches!(st.phase, Phase::Released | Phase::Failed).then(|| ttl.duration().map(|d| st.phase_at.plus(d))).flatten(),
         }
     }
@@ -194,6 +252,27 @@ impl TenantState {
         };
         let labels = r.spec.labels.clone();
         self.events.push_back(Stored { seq: self.next_seq, at, labels, event: Event::Sandbox(event) });
+        self.next_seq += 1;
+    }
+
+    /// A task moved to the phase its record holds.
+    fn emit_task(&mut self, id: &TaskId, at: Time) {
+        let r = &self.tasks[id];
+        let position = (r.status.phase == yard_types::TaskPhase::Queued)
+            .then(|| self.records.get(&r.spec.sandbox).filter(|s| s.status.uid == r.status.sandbox_uid).and_then(|s| self.position(s)))
+            .flatten();
+        let event = TaskEvent {
+            seq: self.next_seq,
+            at,
+            kind: r.status.phase,
+            task: id.clone(),
+            uid: r.status.uid.clone(),
+            sandbox: r.spec.sandbox.clone(),
+            position,
+            reason: r.status.reason.clone(),
+        };
+        let labels = r.spec.labels.clone();
+        self.events.push_back(Stored { seq: self.next_seq, at, labels, event: Event::Task(event) });
         self.next_seq += 1;
     }
 
@@ -251,19 +330,28 @@ fn queue_key(r: &YardSandbox) -> (Option<Time>, &str) {
 
 /// One write, and the event it sends.
 #[derive(Debug, Clone)]
-pub struct Step {
-    pub name: SandboxName,
-    /// The record as it should be written; `None` drops it.
-    pub record: Option<YardSandbox>,
-    pub event: Option<SandboxEventType>,
+pub enum Step {
+    Sandbox {
+        name: SandboxName,
+        /// The record as it should be written; `None` drops it.
+        record: Option<YardSandbox>,
+        event: Option<SandboxEventType>,
+    },
+    Task {
+        id: TaskId,
+        record: Option<YardTask>,
+        /// Whether it moved to a phase (the event says which).
+        event: bool,
+    },
 }
 
 /// A decision in progress: the records it changed, and how.
 pub struct Tx<'a> {
-    st: &'a TenantState,
-    rules: &'a Rules<'a>,
+    pub(crate) st: &'a TenantState,
+    pub(crate) rules: &'a Rules<'a>,
     pub now: Time,
     work: BTreeMap<SandboxName, Option<YardSandbox>>,
+    pub(crate) task_work: BTreeMap<TaskId, Option<YardTask>>,
     pub steps: Vec<Step>,
     /// Activity seen while deciding: memory only, put in [`TenantState::active`] with the commit.
     pub activity: BTreeMap<SandboxName, Time>,
@@ -271,7 +359,7 @@ pub struct Tx<'a> {
 
 impl<'a> Tx<'a> {
     pub fn new(st: &'a TenantState, rules: &'a Rules<'a>, now: Time) -> Self {
-        Tx { st, rules, now, work: BTreeMap::new(), steps: vec![], activity: BTreeMap::new() }
+        Tx { st, rules, now, work: BTreeMap::new(), task_work: BTreeMap::new(), steps: vec![], activity: BTreeMap::new() }
     }
 
     /// When it was last active, with what this decision has seen.
@@ -286,6 +374,11 @@ impl<'a> Tx<'a> {
 
     pub fn start_timeout(&self, name: &SandboxName) -> yard_types::Duration {
         self.get(name).and_then(|r| self.rules.templates.get(&r.spec.template)).map_or(yard_types::DEFAULT_START_TIMEOUT, |t| t.start_timeout())
+    }
+
+    /// The memory as it was when this decision began.
+    pub fn state(&self) -> &TenantState {
+        self.st
     }
 
     pub fn idle(&self, name: &SandboxName) -> Option<TemplateIdle> {
@@ -305,7 +398,7 @@ impl<'a> Tx<'a> {
         unchanged.chain(self.work.values().flatten())
     }
 
-    fn rec(&mut self, name: &SandboxName) -> &mut YardSandbox {
+    pub(crate) fn rec(&mut self, name: &SandboxName) -> &mut YardSandbox {
         if !self.work.contains_key(name) {
             let r = self.st.records.get(name).cloned();
             self.work.insert(name.clone(), r);
@@ -313,9 +406,9 @@ impl<'a> Tx<'a> {
         self.work.get_mut(name).and_then(Option::as_mut).expect("a record the decision knows")
     }
 
-    fn step(&mut self, name: &SandboxName, event: Option<SandboxEventType>) {
+    pub(crate) fn step(&mut self, name: &SandboxName, event: Option<SandboxEventType>) {
         let record = self.get(name).cloned();
-        self.steps.push(Step { name: name.clone(), record, event });
+        self.steps.push(Step::Sandbox { name: name.clone(), record, event });
     }
 
     pub fn view(&self, name: &SandboxName) -> Option<Sandbox> {
@@ -323,7 +416,7 @@ impl<'a> Tx<'a> {
         self.get(name).map(|r| self.st.view(self.rules, r))
     }
 
-    fn wrong_phase(&self, name: &SandboxName, doing: &str) -> ApiError {
+    pub(crate) fn wrong_phase(&self, name: &SandboxName, doing: &str) -> ApiError {
         let phase = self.get(name).map(|r| r.status.phase.to_string()).unwrap_or_default();
         let mut e = ApiError::new(ErrorCode::WrongPhase, format!("can't {doing} sandbox {name}: it's {phase}"));
         if let Some(v) = self.view(name) {
@@ -332,7 +425,7 @@ impl<'a> Tx<'a> {
         e
     }
 
-    fn existing(&self, name: &SandboxName) -> Result<&YardSandbox, ApiError> {
+    pub(crate) fn existing(&self, name: &SandboxName) -> Result<&YardSandbox, ApiError> {
         self.get(name).ok_or_else(|| not_found(name))
     }
 
@@ -354,7 +447,7 @@ impl<'a> Tx<'a> {
     }
 
     /// Starts it if its template has a place and no one is queued ahead of it; else queues it.
-    fn admit_or_queue(&mut self, name: &SandboxName, start_kind: SandboxEventType, queue_kind: SandboxEventType, reason: &str) {
+    pub(crate) fn admit_or_queue(&mut self, name: &SandboxName, start_kind: SandboxEventType, queue_kind: SandboxEventType, reason: &str) {
         let template = self.rec(name).spec.template.clone();
         let queued_ahead = self.all().any(|r| r.spec.template == template && r.status.phase == Phase::Queued && r.metadata.name.as_deref() != Some(name.as_str()));
         // One whose template can't start any more isn't queued for good: its start fails.
@@ -392,7 +485,7 @@ impl<'a> Tx<'a> {
     // ---- Moves between phases ----
 
     /// A start, from the template as it is now: one that's gone or no longer allowed fails it.
-    fn start(&mut self, name: &SandboxName, kind: SandboxEventType, reason: &str) {
+    pub(crate) fn start(&mut self, name: &SandboxName, kind: SandboxEventType, reason: &str) {
         let template = self.rec(name).spec.template.clone();
         let refused = self.rules.usable(&template).err();
         let now = self.now;
@@ -407,6 +500,7 @@ impl<'a> Tx<'a> {
         s.message = None;
         s.pod_uid = None;
         self.step(name, Some(kind));
+        self.tasks_follow(name);
         if let Some(why) = refused {
             self.fail_start(name, reasons::START_FAILED, &why);
         }
@@ -421,6 +515,7 @@ impl<'a> Tx<'a> {
         s.reason = Some(reason.into());
         s.message = None;
         self.step(name, Some(kind));
+        self.tasks_follow(name);
     }
 
     /// Its pod is ready. Only from `starting`, at the generation it was started for.
@@ -452,11 +547,15 @@ impl<'a> Tx<'a> {
         s.phase_at = now;
         let template = self.rec(name).spec.template.clone();
         self.step(name, Some(SandboxEventType::Failed));
+        self.fail_tasks(name, yard_types::task_reasons::SANDBOX_FAILED);
         self.admit(&template);
     }
 
-    /// The pod goes: paused or released.
+    /// The pod goes: paused or released. A task its agent was on is cut off.
+    /// The sandbox's write goes first, then its tasks': one that fails leaves the tasks as they
+    /// were, beside a pod that's still there.
     pub fn stop_pod(&mut self, name: &SandboxName, to: Phase, reason: &str) {
+        let had_pod = self.get(name).is_some_and(|r| r.status.phase.has_pod());
         let now = self.now;
         let s = &mut self.rec(name).status;
         s.phase = to;
@@ -466,6 +565,9 @@ impl<'a> Tx<'a> {
         s.pod_uid = None;
         let template = self.rec(name).spec.template.clone();
         self.step(name, Some(if to == Phase::Paused { SandboxEventType::Paused } else { SandboxEventType::Released }));
+        if had_pod {
+            self.interrupt_tasks(name);
+        }
         if to == Phase::Released {
             self.admit(&template);
         }
@@ -485,18 +587,21 @@ impl<'a> Tx<'a> {
         s.pod_uid = None;
         let template = self.rec(name).spec.template.clone();
         self.step(name, Some(SandboxEventType::Deleted));
+        self.fail_tasks(name, yard_types::task_reasons::SANDBOX_DELETED);
         self.admit(&template);
     }
 
-    /// Its pod died, or went: `starting` again on a new pod, its generation raised.
+    /// Its pod died, or went: `starting` again on a new pod, its generation raised. A task its
+    /// agent was on is cut off.
     pub fn restart(&mut self, name: &SandboxName) {
         self.start(name, SandboxEventType::Starting, reasons::RESTARTED);
+        self.interrupt_tasks(name);
     }
 
     /// The record goes, its retention over.
     pub fn drop_record(&mut self, name: &SandboxName) {
         self.work.insert(name.clone(), None);
-        self.steps.push(Step { name: name.clone(), record: None, event: None });
+        self.steps.push(Step::Sandbox { name: name.clone(), record: None, event: None });
     }
 
     /// Writes what's in the record without an event (a bound volume, activity).
@@ -554,6 +659,7 @@ impl<'a> Tx<'a> {
             ready_at: None,
             active_at: None,
             pod_uid: None,
+            repos: BTreeMap::new(),
         };
         let record = match self.get(name) {
             // A takeover keeps the object, and so its metadata.
@@ -651,7 +757,10 @@ impl<'a> Tx<'a> {
 
     /// For the gateway's Rex route: wakes it if it's paused. `Ok(true)` once it's ready;
     /// `Ok(false)` while it's starting.
-    pub fn wake(&mut self, name: &SandboxName, doing: &str) -> Result<bool, ApiError> {
+    /// For the gateway's Rex route, and the repos and bundle routes: wakes it if it's paused.
+    /// `Ok(true)` once it's ready. A deleted one is `deleted` (404 for the gateway, which can't
+    /// tell it from one never made; 409 for a route that names it to change it).
+    pub fn wake(&mut self, name: &SandboxName, doing: &str, deleted: ErrorCode) -> Result<bool, ApiError> {
         match self.get(name).map(|r| r.status.phase) {
             Some(Phase::Ready) => Ok(true),
             Some(Phase::Starting) => Ok(false),
@@ -659,7 +768,8 @@ impl<'a> Tx<'a> {
                 self.start(name, SandboxEventType::Resumed, reasons::RESUMED);
                 Ok(false)
             }
-            None | Some(Phase::Deleted) => Err(not_found(name)),
+            None => Err(not_found(name)),
+            Some(Phase::Deleted) if deleted == ErrorCode::NotFound => Err(not_found(name)),
             Some(_) => Err(self.wrong_phase(name, doing)),
         }
     }
@@ -676,12 +786,12 @@ pub enum WriteError {
 
 /// Where records are written: Kubernetes, or memory in tests.
 pub trait Writer: Send + Sync {
-    fn create(&self, record: &YardSandbox) -> impl Future<Output = Result<YardSandbox, WriteError>> + Send;
+    fn create<R: Record>(&self, record: &R) -> impl Future<Output = Result<R, WriteError>> + Send;
     /// Replaces it, if `resourceVersion` is still the one it carries.
-    fn replace(&self, record: &YardSandbox) -> impl Future<Output = Result<YardSandbox, WriteError>> + Send;
-    fn get(&self, namespace: &str, name: &str) -> impl Future<Output = Result<Option<YardSandbox>, WriteError>> + Send;
+    fn replace<R: Record>(&self, record: &R) -> impl Future<Output = Result<R, WriteError>> + Send;
+    fn get<R: Record>(&self, namespace: &str, name: &str) -> impl Future<Output = Result<Option<R>, WriteError>> + Send;
     /// Takes the finalizer off and deletes it: the record is gone.
-    fn remove(&self, record: &YardSandbox) -> impl Future<Output = Result<(), WriteError>> + Send;
+    fn remove<R: Record>(&self, record: &R) -> impl Future<Output = Result<(), WriteError>> + Send;
 }
 
 impl std::fmt::Display for WriteError {
@@ -695,7 +805,7 @@ impl std::fmt::Display for WriteError {
 }
 
 fn unavailable(what: &str, e: &WriteError) -> ApiError {
-    ApiError::new(ErrorCode::Unavailable, format!("Kubernetes didn't take the change to sandbox {what}: {e}"))
+    ApiError::new(ErrorCode::Unavailable, format!("Kubernetes didn't take the change to {what}: {e}"))
 }
 
 /// Writes each step, then puts it in memory, then sends its event. Stops at the first step that
@@ -703,60 +813,89 @@ fn unavailable(what: &str, e: &WriteError) -> ApiError {
 pub async fn commit<W: Writer>(st: &mut TenantState, w: &W, now: Time, steps: Vec<Step>) -> Result<bool, ApiError> {
     let mut sent = false;
     for step in steps {
-        let name = step.name.clone();
-        let Some(mut record) = step.record else {
-            if let Some(old) = st.records.get(&name) {
-                w.remove(old).await.map_err(|e| unavailable(name.as_str(), &e))?;
-            }
-            st.records.remove(&name);
-            st.active.remove(&name);
-            continue;
-        };
-        let written = match st.records.get(&name) {
-            None => create(w, &record).await,
-            // A record deleted outside can't be taken over in place: it goes, and a new one is made.
-            Some(old) if old.metadata.deletion_timestamp.is_some() && old.status.uid != record.status.uid => {
-                w.remove(old).await.map_err(|e| unavailable(name.as_str(), &e))?;
-                record.metadata = YardSandbox::new(name.as_str(), &st.namespace, record.spec.clone(), record.status.clone()).metadata;
-                create(w, &record).await
-            }
-            Some(old) => {
-                record.metadata = old.metadata.clone();
-                replace(w, old, record).await
-            }
-        };
-        match written {
-            Ok(r) => {
-                st.records.insert(name.clone(), r);
-                if let Some(kind) = step.event {
+        match step {
+            Step::Sandbox { name, record, event } => {
+                let what = format!("sandbox {name}");
+                let ns = st.namespace.clone();
+                let written = write(w, &ns, &mut st.records, &name, record, &what).await?;
+                if !written {
+                    st.active.remove(&name);
+                } else if let Some(kind) = event {
                     st.emit(&name, now, kind);
                     sent = true;
                 }
             }
-            Err(Resync(fresh)) => {
-                // Someone else wrote it: Kubernetes is right, and memory takes what it has.
-                match fresh.map(|r| *r) {
-                    Some(r) => st.records.insert(name.clone(), r),
-                    None => st.records.remove(&name),
-                };
-                return Err(ApiError::new(ErrorCode::Unavailable, format!("sandbox {name} was changed outside Yard; try again")));
+            Step::Task { id, record, event } => {
+                let what = format!("task {id}");
+                let ns = st.namespace.clone();
+                let written = write(w, &ns, &mut st.tasks, &id, record, &what).await?;
+                if written && event {
+                    st.emit_task(&id, now);
+                    sent = true;
+                }
             }
-            Err(Failed(e)) => return Err(unavailable(name.as_str(), &e)),
         }
     }
     Ok(sent)
 }
 
-enum Unwritten {
+/// Writes one record (or removes it, for `None`) and puts what Kubernetes answered in `memory`.
+/// Whether a record is there after.
+async fn write<W: Writer, K: Ord + Clone + AsRef<str>, R: Record>(
+    w: &W,
+    namespace: &str,
+    memory: &mut BTreeMap<K, R>,
+    key: &K,
+    record: Option<R>,
+    what: &str,
+) -> Result<bool, ApiError> {
+    let Some(mut record) = record else {
+        if let Some(old) = memory.get(key) {
+            w.remove(old).await.map_err(|e| unavailable(what, &e))?;
+        }
+        memory.remove(key);
+        return Ok(false);
+    };
+    let written = match memory.get(key) {
+        None => create(w, &record).await,
+        // A record deleted outside can't be taken over in place: it goes, and a new one is made.
+        Some(old) if old.meta().deletion_timestamp.is_some() && old.uid() != record.uid() => {
+            w.remove(old).await.map_err(|e| unavailable(what, &e))?;
+            record = record.fresh(key.as_ref(), namespace);
+            create(w, &record).await
+        }
+        Some(old) => {
+            *record.meta_mut() = old.meta().clone();
+            replace(w, old, record).await
+        }
+    };
+    match written {
+        Ok(r) => {
+            memory.insert(key.clone(), r);
+            Ok(true)
+        }
+        Err(Resync(fresh)) => {
+            // Someone else wrote it: Kubernetes is right, and memory takes what it has.
+            match fresh.map(|r| *r) {
+                Some(r) => memory.insert(key.clone(), r),
+                None => memory.remove(key),
+            };
+            Err(ApiError::new(ErrorCode::Unavailable, format!("{what} was changed outside Yard; try again")))
+        }
+        Err(Failed(e)) => Err(unavailable(what, &e)),
+    }
+}
+
+enum Unwritten<R> {
     /// Changed by someone else: this is what Kubernetes has.
-    Resync(Option<Box<YardSandbox>>),
+    Resync(Option<Box<R>>),
     Failed(WriteError),
 }
 use Unwritten::{Failed, Resync};
 
-async fn create<W: Writer>(w: &W, record: &YardSandbox) -> Result<YardSandbox, Unwritten> {
+async fn create<W: Writer, R: Record>(w: &W, record: &R) -> Result<R, Unwritten<R>> {
     let mut record = record.clone();
-    record.metadata.resource_version = None;
+    record.meta_mut().resource_version = None;
     for _ in 0..20 {
         match w.create(&record).await {
             // The old one's finalizer is off and it's on its way out.
@@ -770,13 +909,14 @@ async fn create<W: Writer>(w: &W, record: &YardSandbox) -> Result<YardSandbox, U
 /// Replaces `old` with `record`. On a conflict it reads the record again: if its status is still
 /// what memory holds (only metadata moved: a label, a `kubectl delete`), it writes on top of
 /// that; otherwise someone else wrote it.
-async fn replace<W: Writer>(w: &W, old: &YardSandbox, mut record: YardSandbox) -> Result<YardSandbox, Unwritten> {
+async fn replace<W: Writer, R: Record>(w: &W, old: &R, mut record: R) -> Result<R, Unwritten<R>> {
     for _ in 0..3 {
         match w.replace(&record).await {
             Err(WriteError::Conflict) => {
-                let fresh = w.get(record.metadata.namespace.as_deref().unwrap_or_default(), record.metadata.name.as_deref().unwrap_or_default()).await.map_err(Failed)?;
+                let (ns, name) = (record.meta().namespace.clone().unwrap_or_default(), record.meta().name.clone().unwrap_or_default());
+                let fresh: Option<R> = w.get(&ns, &name).await.map_err(Failed)?;
                 match fresh {
-                    Some(f) if f.status == old.status && f.spec == old.spec => record.metadata = f.metadata,
+                    Some(f) if f.same_content(old) => *record.meta_mut() = f.meta().clone(),
                     other => return Err(Resync(other.map(Box::new))),
                 }
             }
@@ -792,12 +932,33 @@ pub mod tests {
 
     use super::*;
 
-    /// Records in memory, with `resourceVersion`s, as Kubernetes keeps them.
+    /// Records in memory, with `resourceVersion`s, as Kubernetes keeps them: by kind and name.
     #[derive(Default)]
     pub struct MemWriter {
-        pub objects: Mutex<BTreeMap<String, YardSandbox>>,
+        pub objects: Mutex<BTreeMap<(String, String), serde_json::Value>>,
         pub fail: Mutex<Option<String>>,
         rv: Mutex<u64>,
+    }
+
+    fn key<R: Record>(name: &str) -> (String, String) {
+        (R::kind(&()).to_string(), name.to_string())
+    }
+
+    impl MemWriter {
+        pub fn sandbox(&self, name: &str) -> YardSandbox {
+            serde_json::from_value(self.objects.lock().unwrap()[&key::<YardSandbox>(name)].clone()).unwrap()
+        }
+
+        pub fn task(&self, name: &str) -> Option<YardTask> {
+            self.objects.lock().unwrap().get(&key::<YardTask>(name)).map(|v| serde_json::from_value(v.clone()).unwrap())
+        }
+
+        /// Changes a sandbox's record as someone outside Yard would.
+        pub fn outside(&self, name: &str, f: impl FnOnce(&mut YardSandbox)) {
+            let mut r = self.sandbox(name);
+            f(&mut r);
+            self.objects.lock().unwrap().insert(key::<YardSandbox>(name), serde_json::to_value(&r).unwrap());
+        }
     }
 
     impl MemWriter {
@@ -812,47 +973,47 @@ pub mod tests {
     }
 
     impl Writer for MemWriter {
-        async fn create(&self, record: &YardSandbox) -> Result<YardSandbox, WriteError> {
-            let name = record.metadata.name.clone().unwrap();
+        async fn create<R: Record>(&self, record: &R) -> Result<R, WriteError> {
+            let name = record.meta().name.clone().unwrap();
             if self.failing(&name) {
                 return Err(WriteError::Other("down".into()));
             }
             let mut objects = self.objects.lock().unwrap();
-            if objects.contains_key(&name) {
+            if objects.contains_key(&key::<R>(&name)) {
                 return Err(WriteError::AlreadyExists);
             }
             let mut r = record.clone();
-            r.metadata.resource_version = Some(self.next_rv());
-            objects.insert(name, r.clone());
+            r.meta_mut().resource_version = Some(self.next_rv());
+            objects.insert(key::<R>(&name), serde_json::to_value(&r).unwrap());
             Ok(r)
         }
-        async fn replace(&self, record: &YardSandbox) -> Result<YardSandbox, WriteError> {
-            let name = record.metadata.name.clone().unwrap();
+        async fn replace<R: Record>(&self, record: &R) -> Result<R, WriteError> {
+            let name = record.meta().name.clone().unwrap();
             if self.failing(&name) {
                 return Err(WriteError::Other("down".into()));
             }
             let mut objects = self.objects.lock().unwrap();
-            let have = objects.get(&name).ok_or(WriteError::Other("gone".into()))?;
-            if have.metadata.resource_version != record.metadata.resource_version {
+            let have = objects.get(&key::<R>(&name)).ok_or(WriteError::Other("gone".into()))?;
+            if have["metadata"]["resourceVersion"].as_str() != record.meta().resource_version.as_deref() {
                 return Err(WriteError::Conflict);
             }
             let mut r = record.clone();
-            r.metadata.resource_version = Some(self.next_rv());
-            objects.insert(name, r.clone());
+            r.meta_mut().resource_version = Some(self.next_rv());
+            objects.insert(key::<R>(&name), serde_json::to_value(&r).unwrap());
             Ok(r)
         }
-        async fn get(&self, _: &str, name: &str) -> Result<Option<YardSandbox>, WriteError> {
-            Ok(self.objects.lock().unwrap().get(name).cloned())
+        async fn get<R: Record>(&self, _: &str, name: &str) -> Result<Option<R>, WriteError> {
+            Ok(self.objects.lock().unwrap().get(&key::<R>(name)).map(|v| serde_json::from_value(v.clone()).unwrap()))
         }
-        async fn remove(&self, record: &YardSandbox) -> Result<(), WriteError> {
-            self.objects.lock().unwrap().remove(record.metadata.name.as_deref().unwrap());
+        async fn remove<R: Record>(&self, record: &R) -> Result<(), WriteError> {
+            self.objects.lock().unwrap().remove(&key::<R>(record.meta().name.as_deref().unwrap()));
             Ok(())
         }
     }
 
     fn template(max: u32) -> YardTemplateSpec {
         serde_json::from_value(serde_json::json!({
-            "capabilities": {"os": "linux", "arch": "arm64"}, "isolation": "runc", "max": max,
+            "capabilities": {"os": "linux", "arch": "arm64", "agents": ["scripted"]}, "isolation": "runc", "max": max,
             "containers": [{"name": "rex", "image": "x"}], "volume": {"size": "1Gi"},
             "files": [{"key": "seed", "containers": ["rex"]}],
         }))
@@ -870,7 +1031,7 @@ pub mod tests {
         pub fn new() -> Self {
             let templates = BTreeMap::from([("t".parse().unwrap(), template(2)), ("one".parse().unwrap(), template(1))]);
             let allowed = templates.keys().cloned().collect();
-            World { st: TenantState::new("ns", []), w: MemWriter::default(), templates, allowed }
+            World { st: TenantState::new("ns", [], []), w: MemWriter::default(), templates, allowed }
         }
 
         /// Decides, then commits.
@@ -895,7 +1056,7 @@ pub mod tests {
                 .iter()
                 .map(|e| match e {
                     Event::Sandbox(s) => format!("{}:{}", s.sandbox, serde_json::to_value(s.kind).unwrap().as_str().unwrap()),
-                    Event::Task(_) => unreachable!(),
+                    Event::Task(t) => format!("{}:{}", t.task, t.kind),
                 })
                 .collect()
         }
@@ -912,7 +1073,7 @@ pub mod tests {
         }
     }
 
-    fn n(s: &str) -> SandboxName {
+    pub fn n(s: &str) -> SandboxName {
         s.parse().unwrap()
     }
 
@@ -938,8 +1099,7 @@ pub mod tests {
         assert_eq!((w.phase("a"), w.phase("b"), w.phase("c")), (Phase::Deleted, Phase::Starting, Phase::Queued));
         assert_eq!(w.kinds(), ["a:starting", "b:queued", "c:queued", "a:deleted", "b:starting"]);
         // Kubernetes holds what memory does.
-        let objects = w.w.objects.lock().unwrap();
-        assert_eq!(objects["b"].status, w.st.records[&n("b")].status);
+        assert_eq!(w.w.sandbox("b").status, w.st.records[&n("b")].status);
     }
 
     #[tokio::test]
@@ -1064,21 +1224,17 @@ pub mod tests {
         let mut w = World::new();
         make(&mut w, "a", "t").await;
         // A label added outside moves resourceVersion only.
-        {
-            let mut objects = w.w.objects.lock().unwrap();
-            let o = objects.get_mut("a").unwrap();
+        w.w.outside("a", |o| {
             o.metadata.labels = Some([("x".to_string(), "y".to_string())].into());
             o.metadata.resource_version = Some("999".into());
-        }
+        });
         w.act(|tx| tx.pause(&n("a"))).await.unwrap();
-        assert_eq!(w.w.objects.lock().unwrap()["a"].status.phase, Phase::Paused);
+        assert_eq!(w.w.sandbox("a").status.phase, Phase::Paused);
         // A status written outside: memory takes Kubernetes' word, and the request fails.
-        {
-            let mut objects = w.w.objects.lock().unwrap();
-            let o = objects.get_mut("a").unwrap();
+        w.w.outside("a", |o| {
             o.status.reason = Some("someone else".into());
             o.metadata.resource_version = Some("1000".into());
-        }
+        });
         let e = w.act(|tx| tx.resume(&n("a"))).await.unwrap_err();
         assert_eq!(e.code(), ErrorCode::Unavailable);
         assert_eq!(w.st.records[&n("a")].status.reason.as_deref(), Some("someone else"));

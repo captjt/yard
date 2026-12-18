@@ -3,8 +3,11 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::{Arc, Mutex, RwLock},
-    time::Duration as StdDuration,
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration as StdDuration, Instant},
 };
 
 use kube::{
@@ -16,9 +19,9 @@ use yard_server::ApiError;
 use yard_types::{Sandbox, SandboxName, TemplateName, Time};
 
 use crate::{
-    crd::{YardSandbox, YardTemplateSpec},
+    crd::{YardSandbox, YardTask, YardTemplateSpec},
     objects::PodConfig,
-    store::{Rules, TenantState, Tx, WriteError, Writer, commit, now},
+    store::{Record, Rules, Step, TenantState, Tx, WriteError, Writer, commit, now},
     token,
 };
 
@@ -47,6 +50,8 @@ pub struct Config {
     pub namespace: String,
     pub listen: std::net::SocketAddr,
     pub event_retention: StdDuration,
+    /// How long a finished task's record is kept: 7 days, shorter only for tests.
+    pub task_retention: StdDuration,
     pub wake_timeout: StdDuration,
     pub pods: PodConfig,
     /// Who holds the Lease: the pod's name.
@@ -74,6 +79,33 @@ pub struct Tenant {
     /// One request at a time per name for what reads and writes a sandbox's Secret.
     names: Mutex<HashMap<SandboxName, Arc<tokio::sync::Mutex<()>>>>,
     pub pods: Mutex<HashMap<SandboxName, PodSeen>>,
+    /// Bundles on their way in or out, by sandbox, and when each began.
+    transfers: Mutex<HashMap<SandboxName, BTreeMap<u64, Instant>>>,
+    next_transfer: AtomicU64,
+}
+
+/// The longest a bundle on its way holds its sandbox up, and the longest deckhand has to take
+/// one in: a client that stops reading or sending doesn't keep a sandbox up for good.
+pub const TRANSFER_LIMIT: StdDuration = StdDuration::from_secs(15 * 60);
+
+/// A bundle on its way in or out of a sandbox: while it lasts (up to [`TRANSFER_LIMIT`]) the
+/// sandbox is busy, as it is while a task is at work.
+pub struct Transfer {
+    t: Arc<Tenant>,
+    name: SandboxName,
+    id: u64,
+}
+
+impl Drop for Transfer {
+    fn drop(&mut self) {
+        let mut all = self.t.transfers.lock().expect("transfers");
+        if let Some(m) = all.get_mut(&self.name) {
+            m.remove(&self.id);
+            if m.is_empty() {
+                all.remove(&self.name);
+            }
+        }
+    }
 }
 
 pub struct Ctl {
@@ -86,9 +118,11 @@ pub struct Ctl {
     pub tokens: RwLock<HashMap<String, token::Record>>,
     pub work: crate::reconcile::Queue,
     pub http: reqwest::Client,
+    /// Wakes the task work: every commit might give a task something to do.
+    pub tasks_wake: tokio::sync::Notify,
 }
 
-/// The `YardSandbox` writer: Kubernetes.
+/// The writer of `YardSandbox` and `YardTask` records: Kubernetes.
 pub struct KubeWriter {
     pub client: kube::Client,
 }
@@ -102,24 +136,24 @@ fn write_error(e: kube::Error) -> WriteError {
 }
 
 impl Writer for KubeWriter {
-    async fn create(&self, record: &YardSandbox) -> Result<YardSandbox, WriteError> {
-        let api: Api<YardSandbox> = Api::namespaced(self.client.clone(), record.metadata.namespace.as_deref().unwrap_or_default());
+    async fn create<R: Record>(&self, record: &R) -> Result<R, WriteError> {
+        let api: Api<R> = Api::namespaced(self.client.clone(), record.meta().namespace.as_deref().unwrap_or_default());
         api.create(&PostParams::default(), record).await.map_err(write_error)
     }
 
-    async fn replace(&self, record: &YardSandbox) -> Result<YardSandbox, WriteError> {
-        let api: Api<YardSandbox> = Api::namespaced(self.client.clone(), record.metadata.namespace.as_deref().unwrap_or_default());
-        api.replace(record.metadata.name.as_deref().unwrap_or_default(), &PostParams::default(), record).await.map_err(write_error)
+    async fn replace<R: Record>(&self, record: &R) -> Result<R, WriteError> {
+        let api: Api<R> = Api::namespaced(self.client.clone(), record.meta().namespace.as_deref().unwrap_or_default());
+        api.replace(record.meta().name.as_deref().unwrap_or_default(), &PostParams::default(), record).await.map_err(write_error)
     }
 
-    async fn get(&self, namespace: &str, name: &str) -> Result<Option<YardSandbox>, WriteError> {
-        let api: Api<YardSandbox> = Api::namespaced(self.client.clone(), namespace);
+    async fn get<R: Record>(&self, namespace: &str, name: &str) -> Result<Option<R>, WriteError> {
+        let api: Api<R> = Api::namespaced(self.client.clone(), namespace);
         api.get_opt(name).await.map_err(write_error)
     }
 
-    async fn remove(&self, record: &YardSandbox) -> Result<(), WriteError> {
-        let api: Api<YardSandbox> = Api::namespaced(self.client.clone(), record.metadata.namespace.as_deref().unwrap_or_default());
-        let name = record.metadata.name.as_deref().unwrap_or_default();
+    async fn remove<R: Record>(&self, record: &R) -> Result<(), WriteError> {
+        let api: Api<R> = Api::namespaced(self.client.clone(), record.meta().namespace.as_deref().unwrap_or_default());
+        let name = record.meta().name.as_deref().unwrap_or_default();
         let gone = |r: Result<(), kube::Error>| match r {
             Err(kube::Error::Api(s)) if s.is_not_found() => Ok(()),
             r => r.map_err(write_error),
@@ -130,16 +164,29 @@ impl Writer for KubeWriter {
 }
 
 impl Tenant {
-    pub fn new(namespace: &str, allowed: BTreeSet<TemplateName>, records: Vec<YardSandbox>) -> Self {
+    pub fn new(namespace: &str, allowed: BTreeSet<TemplateName>, records: Vec<YardSandbox>, tasks: Vec<YardTask>) -> Self {
         Tenant {
             namespace: namespace.into(),
             allowed: RwLock::new(allowed),
-            state: tokio::sync::Mutex::new(TenantState::new(namespace, records)),
+            state: tokio::sync::Mutex::new(TenantState::new(namespace, records, tasks)),
             changed: tokio::sync::watch::Sender::new(0),
             tick: tokio::sync::Notify::new(),
             names: Mutex::new(HashMap::new()),
             pods: Mutex::new(HashMap::new()),
+            transfers: Mutex::new(HashMap::new()),
+            next_transfer: AtomicU64::new(0),
         }
+    }
+
+    pub fn transfer(self: &Arc<Self>, name: &SandboxName) -> Transfer {
+        let id = self.next_transfer.fetch_add(1, Ordering::Relaxed);
+        self.transfers.lock().expect("transfers").entry(name.clone()).or_default().insert(id, Instant::now());
+        Transfer { t: self.clone(), name: name.clone(), id }
+    }
+
+    /// Whether a bundle is on its way in or out, begun within [`TRANSFER_LIMIT`].
+    pub fn transferring(&self, name: &SandboxName) -> bool {
+        self.transfers.lock().expect("transfers").get(name).is_some_and(|m| m.values().any(|at| at.elapsed() < TRANSFER_LIMIT))
     }
 
     /// The lock on one name, for a request that reads or writes its Secret.
@@ -204,10 +251,20 @@ impl Ctl {
             };
             return Ok((out, after));
         }
-        let touched: BTreeSet<SandboxName> = steps.iter().map(|s| s.name.clone()).collect();
-        for s in steps.iter().filter(|s| s.event.is_some()) {
-            if let Some(r) = &s.record {
-                log("sandbox", json!({"tenant": t.namespace, "sandbox": s.name, "phase": r.status.phase, "reason": r.status.reason, "generation": r.status.generation}));
+        let mut touched: BTreeSet<SandboxName> = BTreeSet::new();
+        for s in &steps {
+            match s {
+                Step::Sandbox { name, record, event } => {
+                    touched.insert(name.clone());
+                    if let (Some(r), Some(_)) = (record, event) {
+                        log("sandbox", json!({"tenant": t.namespace, "sandbox": name, "phase": r.status.phase, "reason": r.status.reason, "generation": r.status.generation}));
+                    }
+                }
+                // Never the prompt: it isn't a secret, but it's the client's, and not for logs.
+                Step::Task { id, record: Some(r), event: true } => {
+                    log("task", json!({"tenant": t.namespace, "task": id, "sandbox": r.spec.sandbox, "phase": r.status.phase, "reason": r.status.reason}));
+                }
+                Step::Task { .. } => {}
             }
         }
         let result = commit(&mut st, &self.writer(), at, steps).await;
@@ -222,6 +279,7 @@ impl Ctl {
         }
         t.changed.send_modify(|n| *n += 1);
         t.tick.notify_one();
+        self.tasks_wake.notify_one();
         for name in touched {
             self.work.push(&t.namespace, &name);
         }

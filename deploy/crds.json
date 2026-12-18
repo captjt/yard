@@ -269,6 +269,36 @@
                             "pattern": "^([0-9]{1,9}[smhd]|never)$",
                             "type": "string"
                           },
+                          "ignore_clients": {
+                            "description": "Rex client names that aren't people: a client by one of them doesn't keep a sandbox up.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "probes": {
+                            "description": "Programs in the pod that deckhand asks too, at `http://localhost:<port><path>`.",
+                            "items": {
+                              "description": "An address in the pod that answers `GET` with `{busy, reason, last_activity}`:\n`http://localhost:<port><path>`, asked from inside the pod.",
+                              "properties": {
+                                "path": {
+                                  "description": "Starts with `/`.",
+                                  "type": "string"
+                                },
+                                "port": {
+                                  "maximum": 65535.0,
+                                  "minimum": 0.0,
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "path",
+                                "port"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
                           "release_after": {
                             "description": "Default 24h.",
                             "nullable": true,
@@ -630,6 +660,29 @@
                         "nullable": true,
                         "type": "string"
                       },
+                      "repos": {
+                        "additionalProperties": {
+                          "items": {
+                            "properties": {
+                              "commit": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "description": "`refs/heads/main`, or `HEAD`.",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "commit",
+                              "name"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "description": "The repositories put in it, with the refs their last bundle carried.",
+                        "type": "object"
+                      },
                       "revision": {
                         "maxLength": 256,
                         "type": "string"
@@ -663,6 +716,191 @@
                       "volume"
                     ],
                     "title": "YardSandboxStatus",
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "spec",
+                  "status"
+                ],
+                "type": "object"
+              }
+            },
+            "served": true,
+            "storage": true
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "apiextensions.k8s.io/v1",
+      "kind": "CustomResourceDefinition",
+      "metadata": {
+        "name": "yardtasks.yard.dev"
+      },
+      "spec": {
+        "group": "yard.dev",
+        "names": {
+          "kind": "YardTask",
+          "plural": "yardtasks",
+          "shortNames": [
+            "ytask"
+          ],
+          "singular": "yardtask"
+        },
+        "scope": "Namespaced",
+        "versions": [
+          {
+            "additionalPrinterColumns": [
+              {
+                "jsonPath": ".spec.sandbox",
+                "name": "Sandbox",
+                "type": "string"
+              },
+              {
+                "jsonPath": ".spec.agent",
+                "name": "Agent",
+                "type": "string"
+              },
+              {
+                "jsonPath": ".status.phase",
+                "name": "Phase",
+                "type": "string"
+              },
+              {
+                "jsonPath": ".status.reason",
+                "name": "Reason",
+                "type": "string"
+              }
+            ],
+            "name": "v1alpha1",
+            "schema": {
+              "openAPIV3Schema": {
+                "description": "A Yard task's record. Only the controller writes it.",
+                "properties": {
+                  "spec": {
+                    "description": "As the client sent it, without `create` (used once, to make the sandbox, and never compared).",
+                    "properties": {
+                      "agent": {
+                        "maxLength": 32,
+                        "pattern": "^[a-z][-a-z0-9]{0,31}$",
+                        "type": "string"
+                      },
+                      "labels": {
+                        "additionalProperties": {
+                          "maxLength": 63,
+                          "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$",
+                          "type": "string"
+                        },
+                        "type": "object"
+                      },
+                      "prompt": {
+                        "type": "string"
+                      },
+                      "ref": {
+                        "maxLength": 255,
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "repo": {
+                        "maxLength": 64,
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "sandbox": {
+                        "maxLength": 63,
+                        "pattern": "^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "agent",
+                      "prompt",
+                      "sandbox"
+                    ],
+                    "title": "YardTaskSpec",
+                    "type": "object"
+                  },
+                  "status": {
+                    "description": "Where it is. A delivered task's `generation` is its sandbox's when it was delivered, or when it\nwas carried, waiting, across a restart: `done` is only ever said within one.",
+                    "properties": {
+                      "created_at": {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "delivered_at": {
+                        "format": "date-time",
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "finished_at": {
+                        "format": "date-time",
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "generation": {
+                        "minimum": 0.0,
+                        "nullable": true,
+                        "type": "integer"
+                      },
+                      "interrupt_pending": {
+                        "description": "Canceled while its agent couldn't be reached: deckhand is told to interrupt it at its\nsandbox's next start.",
+                        "type": "boolean"
+                      },
+                      "message": {
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "pane": {
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "phase": {
+                        "description": "Where a task is.",
+                        "enum": [
+                          "queued",
+                          "starting",
+                          "delivered",
+                          "working",
+                          "waiting",
+                          "done",
+                          "failed",
+                          "canceled"
+                        ],
+                        "type": "string"
+                      },
+                      "phase_at": {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "reason": {
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "sandbox_uid": {
+                        "type": "string"
+                      },
+                      "seen_working": {
+                        "description": "The agent was seen working in this pod: back at an empty prompt, it's done.",
+                        "type": "boolean"
+                      },
+                      "session": {
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "uid": {
+                        "description": "Yard's own, new each time the ID is used.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "created_at",
+                      "phase",
+                      "phase_at",
+                      "sandbox_uid",
+                      "uid"
+                    ],
+                    "title": "YardTaskStatus",
                     "type": "object"
                   }
                 },

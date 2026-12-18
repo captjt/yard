@@ -26,5 +26,5 @@ pub use fields::{
 pub use names::{AgentName, AnnotationKey, Cursor, EnvName, FileKey, GitRef, LabelKey, LabelValue, QualifiedName, RepoName, Revision, SandboxName, TaskId, TemplateName};
 pub use sandbox::{BundleHead, DEFAULT_TTL, FileStatus, IdleOverrides, Phase, RepoReceipt, Sandbox, SandboxList, SandboxPatch, SandboxSpec, VolumeChoice, VolumeState, reasons};
 pub use task::{TASK_RETENTION, Task, TaskList, TaskPhase, TaskSpec, task_reasons};
-pub use template::{Capabilities, DEFAULT_START_TIMEOUT, FileSlot, Isolation, Template, TemplateIdle, TemplateList};
+pub use template::{Capabilities, DEFAULT_START_TIMEOUT, FileSlot, IdleProbe, Isolation, MAX_IGNORED_CLIENTS, MAX_PROBES, Template, TemplateIdle, TemplateList};
 pub use time::{Duration, Limit, Time};

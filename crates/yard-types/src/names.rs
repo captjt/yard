@@ -232,24 +232,21 @@ fn agent_name(s: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A branch name as `git check-ref-format --branch` would take it, more or less: no spaces or
-/// control characters, none of `~^:?*[\`, no `..` or `@{`, no part starting with `.` or ending
-/// with `.lock`.
+/// A branch name, from a set that can't climb out of a directory or read as an option: letters,
+/// digits, `.`, `_`, `-` and `/`, in parts split by `/`, none empty, none starting with `.` or
+/// `-` or ending with `.lock`, and no `..` anywhere.
 fn git_ref(s: &str) -> Result<(), String> {
     if s.is_empty() || s.len() > 255 {
         return Err("must be 1 to 255 characters long".into());
     }
-    if s.chars().any(|c| c.is_control() || c == ' ' || "~^:?*[\\".contains(c)) {
-        return Err("may not hold spaces, control characters or any of ~^:?*[\\".into());
+    if !s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/')) {
+        return Err("may hold only letters, digits, '.', '_', '-' and '/'".into());
     }
-    if s.contains("..") || s.contains("@{") || s.contains("//") || s == "@" {
-        return Err("may not hold '..', '@{' or '//', or be '@'".into());
+    if s.contains("..") {
+        return Err("may not hold '..'".into());
     }
-    if s.starts_with('/') || s.starts_with('-') || s.ends_with('/') || s.ends_with('.') {
-        return Err("may not start with '/' or '-', or end with '/' or '.'".into());
-    }
-    if s.split('/').any(|p| p.starts_with('.') || p.ends_with(".lock")) {
-        return Err("no part may start with '.' or end with '.lock'".into());
+    if s.split('/').any(|p| p.is_empty() || p.starts_with(['.', '-']) || p.ends_with(".lock")) {
+        return Err("no part may be empty, start with '.' or '-', or end with '.lock'".into());
     }
     Ok(())
 }
@@ -343,11 +340,12 @@ string_type!(
 );
 
 string_type!(
-    /// A git branch name.
+    /// A git branch name: letters, digits, `.`, `_`, `-` and `/`, in parts split by `/`, none
+    /// empty, none starting with `.` or `-` or ending with `.lock`, and no `..`.
     GitRef,
     "ref",
     git_ref,
-    json_schema!({"type": "string", "maxLength": 255})
+    json_schema!({"type": "string", "pattern": "^(?!.*\\.\\.)(?!.*\\.lock(/|$))[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$", "maxLength": 255})
 );
 
 string_type!(
@@ -423,7 +421,8 @@ mod tests {
         }
         assert!(GitRef::new("main").is_ok());
         assert!(GitRef::new("feat/x-1").is_ok());
-        for bad in ["", "a..b", "a b", "/a", "a/", "a.lock", "-a", "a:b"] {
+        assert!(GitRef::new("release/1.2_x").is_ok());
+        for bad in ["", "a..b", "a b", "/a", "a/", "a.lock", "a.lock/b", "-a", "a/-b", "a:b", "a//b", ".a", "a/.b", "@{u}", "a~1", "--orphan", "a\\b", "ü"] {
             assert!(GitRef::new(bad).is_err(), "{bad}");
         }
         assert!(EnvName::new("HOME_DIR").is_ok());

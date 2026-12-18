@@ -327,7 +327,31 @@ pub async fn reconcile(ctl: &Arc<Ctl>, t: &Arc<Tenant>, name: &SandboxName) -> R
                         if let Some(seen) = t.pods.lock().expect("pods").get_mut(name) {
                             seen.restarts_at_ready = Some(restarts(&pod));
                         }
-                        ctl.act(t, |tx| Ok(tx.become_ready(name, generation, &pod_uid))).await.map_err(|err| err.body.error.message)?;
+                        // `ready` waits for the tasks that were waiting in the earlier pod to be
+                        // settled, so a task still `waiting` then has its agent back at its
+                        // question. None waiting: no wait at all.
+                        let carried = ctl.read(t, |st, _| st.carried(name, generation)).await;
+                        let settled = match pod.status.as_ref().and_then(|s| s.pod_ip.clone()) {
+                            Some(ip) if !carried.is_empty() => {
+                                let started = std::time::Instant::now();
+                                let at = crate::deckhand::At { ip, sandbox: st.uid.clone() };
+                                let settled = crate::tasks::settle(ctl, &at, &carried).await;
+                                log(
+                                    "tasks settled",
+                                    json!({"tenant": ns, "sandbox": name, "waiting": carried.len(), "still_waiting": settled.waiting.len(), "ms": started.elapsed().as_millis() as u64}),
+                                );
+                                settled
+                            }
+                            _ => Default::default(),
+                        };
+                        ctl.act(t, |tx| {
+                            if tx.become_ready(name, generation, &pod_uid) {
+                                tx.settle_tasks(name, &settled);
+                            }
+                            Ok(())
+                        })
+                        .await
+                        .map_err(|err| err.body.error.message)?;
                         return Ok(None);
                     }
                     if let Some(why) = hopeless(&pod) {

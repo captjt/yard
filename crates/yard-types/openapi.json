@@ -322,6 +322,7 @@
       },
       "GitRef": {
         "maxLength": 255,
+        "pattern": "^(?!.*\\.\\.)(?!.*\\.lock(/|$))[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$",
         "type": "string"
       },
       "IdleOverrides": {
@@ -359,6 +360,27 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "IdleProbe": {
+        "additionalProperties": false,
+        "description": "An address in the pod that answers `GET` with `{busy, reason, last_activity}`:\n`http://localhost:<port><path>`, asked from inside the pod.",
+        "properties": {
+          "path": {
+            "description": "Starts with `/`.",
+            "type": "string"
+          },
+          "port": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "port",
+          "path"
+        ],
         "type": "object"
       },
       "Isolation": {
@@ -898,7 +920,7 @@
             "type": "string"
           },
           "reason": {
-            "description": "Why it's in this phase: `interrupted`, `sandbox_failed`, `sandbox_deleted`, `unknown_ref`,\n`agent_failed`, `requested`. More may come.",
+            "description": "Why it's in this phase: `interrupted`, `sandbox_failed`, `sandbox_deleted`, `unknown_ref`,\n`agent_failed`, `requested`, `external`. More may come.",
             "type": [
               "string",
               "null"
@@ -1203,11 +1225,25 @@
         "type": "object"
       },
       "TemplateIdle": {
-        "description": "A template's idle rules. A sandbox's spec can override each.",
+        "description": "A template's idle rules. A sandbox's spec can override the three times.",
         "properties": {
           "after": {
             "$ref": "#/components/schemas/Limit",
             "description": "How long a ready sandbox may sit idle before it's paused."
+          },
+          "ignore_clients": {
+            "description": "Rex client names that aren't people, such as a supervisor's own connection: a client by\none of these names doesn't keep a sandbox up.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "probes": {
+            "description": "Programs in the pod to ask too, before a pause. A sandbox is idle only when deckhand and\nevery probe say so, and a probe that doesn't answer counts as busy.",
+            "items": {
+              "$ref": "#/components/schemas/IdleProbe"
+            },
+            "type": "array"
           },
           "release_after": {
             "$ref": "#/components/schemas/Limit",

@@ -72,6 +72,9 @@ spec:
             - { name: YARD_NAMESPACE, value: yard-system }
             - { name: YARD_LISTEN, value: "0.0.0.0:8080" }
             - { name: YARD_EVENT_RETENTION, value: 10m }
+            # A finished task's record: 7 days by default; here, as short as allowed (the event
+            # retention), so the suite can see one go.
+            - { name: YARD_TASK_RETENTION, value: 10m }
             - { name: YARD_WAKE_TIMEOUT, value: 120s }
             - { name: YARD_DECKHAND_IMAGE, value: "yard-base:dev" }
             - { name: YARD_DECKHAND_PULL_POLICY, value: Never }

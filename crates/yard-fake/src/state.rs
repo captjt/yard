@@ -219,6 +219,7 @@ impl Tenant {
     fn view(&self, s: &Sbx) -> Sandbox {
         let template = &self.template(s).template;
         let idle = s.spec.idle.resolve(&template.idle);
+        let release_after = idle.release_after;
         let ttl = s.spec.ttl();
         Sandbox {
             name: s.name.clone(),
@@ -241,7 +242,7 @@ impl Tenant {
             created_at: s.created_at,
             phase_at: s.phase_at,
             ready_at: s.ready_at,
-            releases_at: (s.phase == Phase::Paused).then(|| idle.release_after.duration().map(|d| s.phase_at.plus(d))).flatten(),
+            releases_at: (s.phase == Phase::Paused).then(|| release_after.duration().map(|d| s.phase_at.plus(d))).flatten(),
             deletes_at: matches!(s.phase, Phase::Released | Phase::Failed).then(|| ttl.duration().map(|d| s.phase_at.plus(d))).flatten(),
         }
     }

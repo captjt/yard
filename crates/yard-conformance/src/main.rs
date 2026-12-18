@@ -17,8 +17,9 @@
 //! - optionally `control_url`, a control surface whose hooks it asks for (`GET /control/hooks`);
 //!   without one, only cases that need no hooks run;
 //! - optionally `fixtures` (the template names, as `Fixtures::example`), `ready_timeout_secs`,
-//!   `wake_timeout_secs`, `event_retention_secs`, `margin_secs`, `rex_path`, `deckhand_path`
-//!   and `concurrency`.
+//!   `wake_timeout_secs`, `event_retention_secs`, `task_retention_secs` (a target that keeps
+//!   finished tasks less than 7 days, for tests), `margin_secs`, `rex_path`, `deckhand_path` and
+//!   `concurrency`.
 //!
 //! Slow cases (they wait out event retention or the wake timeout) run with `--slow`; `--fake`
 //! always runs them, since the fake's clock jumps.
@@ -99,6 +100,7 @@ async fn target_from_file(path: &str) -> Result<Target, String> {
         ready_timeout: secs("ready_timeout_secs", 120),
         wake_timeout: secs("wake_timeout_secs", 120),
         event_retention: secs("event_retention_secs", 600),
+        task_retention: secs("task_retention_secs", yard_types::TASK_RETENTION.secs()),
         rex_path: v["rex_path"].as_str().unwrap_or("control").into(),
         deckhand_path: v["deckhand_path"].as_str().unwrap_or("healthz").into(),
         concurrency: v["concurrency"].as_u64().unwrap_or(4) as usize,
