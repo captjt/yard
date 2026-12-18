@@ -167,10 +167,20 @@ of its sandbox). An agent that reports `done` through Rex's program status after
 typed says the same. A task is never `done` because its agent sits at an empty prompt after a
 restart: after a resume, a cut-off agent sits at an empty prompt too.
 
-**An agent that dies mid-turn fails its task `interrupted`.** Under `runc`, Rex sees at once that
-the agent is no longer in front. Under gVisor it can't tell what runs in front, so deckhand
-watches the screen instead: an agent that looks busy, but whose screen and status don't move for
-10 minutes, is taken for gone (a live agent's spinner moves), and the `message` says so.
+**An agent that dies mid-turn fails its task `interrupted`.** In its first pod, the agent is its
+terminal's program, so the terminal goes with it, and the task fails within seconds under either
+runtime. An agent brought back after a pause runs under a shell. Under `runc`, Rex sees at once
+that the shell is in front. Under gVisor it can't tell what runs in front, so deckhand watches the
+screen instead: an agent that looks busy, but whose screen and status don't move for 10 minutes,
+is taken for gone (a live agent's spinner moves), and the `message` says so.
+
+**One death isn't seen, under gVisor:** an agent brought back after a pause that dies while its
+task is `waiting` leaves the task `waiting`. The agent's last status said it was waiting for an
+answer, nothing deckhand can read there tells that from a live agent, and the 10 minutes apply
+only to an agent that looks busy. Meanwhile its sandbox gets `idle.waiting_after`. `yard screen
+SANDBOX --task ID` shows a shell where the agent was, and `yard cancel ID` ends it: the task is
+`canceled`, and the sandbox pauses on `idle.after` like one with nothing running. Under `runc`, the
+same death fails the task within seconds.
 
 **A finished task stays finished.** `done`, `failed` and `canceled` are final: nothing moves a task
 after.

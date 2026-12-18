@@ -532,6 +532,11 @@ answer, or a deckhand that doesn't answer (`idle check` in the log). Or a client
 **A sandbox paused in the middle of a build under gVisor.** Rex can't see a program running in a
 terminal under gVisor, so it isn't activity. Add a probe, or use `runc` for that template.
 
+**A task stays `waiting` under gVisor, and its screen shows a shell.** Its agent, brought back
+after a pause, died while waiting for an answer, and under gVisor nothing tells that from a live
+agent waiting ([tasks](tasks.md#the-promises)). Cancel it (`yard cancel ID`); the sandbox then
+pauses on `idle.after`. Under `runc` the task would have failed `interrupted` within seconds.
+
 **An agent can't reach a host.** Look for `denied` in the egress proxy's log, with the sandbox's
 name: the reason says whether the host isn't in the template, isn't HTTPS, or resolves inside the
 cluster. Add it to `egress.hosts`, then pause and resume the sandbox.
