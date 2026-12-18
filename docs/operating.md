@@ -170,9 +170,11 @@ pod can type into a sandbox's Rex and every sandbox can reach anything. Both sel
 Give each tenant a namespace of its own, holding nothing else: the controller may read and
 change every Secret and delete every volume claim there.
 
-The namespace, the `YardTenant` and the two policies outlive the chart: taking a tenant out of
-the values, or `helm uninstall`, leaves them, with every sandbox, volume and record there, walled
-in still, and able to start again under a later install.
+The namespace, the `YardTenant` and the two policies outlive the chart. After `helm uninstall`
+they stay, with every sandbox, volume and record there, walled in still, and start again under a
+later install. A tenant taken out of the values keeps the same things, but its Roles go, and the
+controller can no longer act on it ([installing](install.md#uninstalling) says what that leaves).
+So taking a tenant out of the values is the last step of removing it, never a way to park it.
 
 **To remove a tenant for good**, in this order, as tried on the local cluster:
 
