@@ -165,12 +165,12 @@ async fn seen(r: Result<reqwest::Response, reqwest::Error>, uid: &str) -> Result
     let status = r.status();
     let bytes = body(r).await?;
     if !matches!(status.as_u16(), 200 | 409 | 422) {
-        // With what it said: it goes on the task while the controller asks again.
+        // The status goes on the task while the controller asks again; what deckhand said, to the
+        // log. A task's message is readable with `read`, and deckhand's own words for a failure
+        // can carry what Rex or git said about the sandbox's files.
         let why = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|v| v["error"].as_str().map(str::to_string));
-        return Err(match why {
-            Some(why) => format!("deckhand answered {status}: {why}"),
-            None => format!("deckhand answered {status}"),
-        });
+        crate::ctl::log("deckhand refused", json!({"task_uid": uid, "status": status.as_u16(), "error": why}));
+        return Err(format!("deckhand answered {status}"));
     }
     let s: Seen = serde_json::from_slice(&bytes).map_err(|e| format!("deckhand's answer isn't one: {e}"))?;
     if s.uid != uid {
@@ -283,5 +283,14 @@ mod tests {
     #[test]
     fn a_state_it_doesnt_know_is_refused() {
         assert!(serde_json::from_value::<Seen>(json!({"uid": "u", "state": "finished"})).is_err());
+    }
+
+    #[tokio::test]
+    async fn what_deckhand_said_of_a_failure_stays_off_the_task() {
+        // Its words can carry what git or Rex said about the sandbox's files; a task's message is
+        // readable with `read`.
+        let r = http::Response::builder().status(502).body(r#"{"error": "git -C /home/agent/work/demo: fatal: secret.txt"}"#).unwrap();
+        let e = seen(Ok(reqwest::Response::from(r)), "u").await.err().unwrap();
+        assert_eq!(e, "deckhand answered 502 Bad Gateway");
     }
 }
