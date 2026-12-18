@@ -2746,6 +2746,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "yard-kind-hooks"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "k8s-openapi",
+ "kube",
+ "reqwest",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "yard-server"
 version = "0.1.0"
 dependencies = [
