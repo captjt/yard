@@ -878,11 +878,12 @@ const EVIL: &str = "\u{1b}]0;pwned\u{7}\u{1b}[2Jhello";
 /// The same, as yard shows it.
 const SHOWN: &str = "␛]0;pwned␇␛[2Jhello";
 
-/// No control character but newline and tab in what yard printed (its colour is off here: neither
-/// stream is a terminal).
+/// No control character but newline and tab, and no bidi formatting character, in what yard
+/// printed (its colour is off here: neither stream is a terminal).
 fn harmless(r: &Run) {
     for (which, s) in [("stdout", &r.stdout), ("stderr", &r.stderr)] {
-        let bad: Vec<char> = s.chars().filter(|c| c.is_control() && *c != '\n' && *c != '\t').collect();
+        let bidi = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{061c}');
+        let bad: Vec<char> = s.chars().filter(|c| (c.is_control() && *c != '\n' && *c != '\t') || bidi(*c)).collect();
         assert!(bad.is_empty(), "{which} carries {bad:?}:\n{r:?}");
     }
 }
@@ -921,12 +922,13 @@ async fn log_lines_and_egress_hosts_from_a_sandbox_are_shown_not_acted_on() {
     let h = setup().await;
     h.yard(&["up", "sb1", "--template", "basic"]).await.ok();
     let sb1: yard_types::SandboxName = "sb1".parse().unwrap();
-    h.fake.control().set_logs("yard", &sb1, yard_types::LogContainer::Rex, vec![EVIL.into(), "a\ttab".into(), "a\rreturn".into()]).unwrap();
+    let rlo = "t1: \u{202e}enod\u{202c}";
+    h.fake.control().set_logs("yard", &sb1, yard_types::LogContainer::Rex, vec![EVIL.into(), "a\ttab".into(), "a\rreturn".into(), rlo.into()]).unwrap();
     let r = h.yard(&["logs", "sb1"]).await.ok();
     harmless(&r);
-    assert_eq!(r.stdout, format!("{SHOWN}\na\ttab\na␍return\n"), "tab kept, the rest shown");
+    assert_eq!(r.stdout, format!("{SHOWN}\na\ttab\na␍return\nt1: <U+202E>enod<U+202C>\n"), "tab kept, the rest shown");
     // --raw: the lines as the container wrote them, for whoever asks.
-    assert_eq!(h.yard(&["logs", "sb1", "--raw"]).await.ok().stdout, format!("{EVIL}\na\ttab\na\rreturn\n"));
+    assert_eq!(h.yard(&["logs", "sb1", "--raw"]).await.ok().stdout, format!("{EVIL}\na\ttab\na\rreturn\n{rlo}\n"));
     assert_eq!(h.yard(&["logs", "sb1", "-o", "json"]).await.ok().json()["lines"][0], EVIL);
 
     let at: yard_types::Time = serde_json::from_value(serde_json::json!("2026-12-18T01:02:03Z")).unwrap();

@@ -6,23 +6,26 @@
 //! colour of its own. `-o json` prints the answer's bytes as they came, as it says.
 //!
 //! A control character is shown, not acted on: C0 and DEL as their control pictures (ESC as ␛,
-//! BEL as ␇, CR as ␍), the C1 range (which some terminals take as CSI, OSC and the rest) as �.
-//! Tab is kept, and newline where a field is meant to have them: a task's prompt. Anywhere else a
-//! newline is shown as ␊, so a message can't forge a line of yard's own (`t1: done`).
+//! BEL as ␇, CR as ␍), the C1 range (which some terminals take as CSI, OSC and the rest) by its
+//! code point (`<U+009B>`). So are the bidi formatting characters (embeddings, overrides, isolates
+//! and marks: `<U+202E>`): they don't drive a terminal, but they reorder how a line reads, so a
+//! status line could say something its bytes don't. Tab is kept, and newline where a field is meant
+//! to have them: a task's prompt. Anywhere else a newline is shown as ␊, so a message can't forge a
+//! line of yard's own (`t1: done`).
 
-use std::borrow::Cow;
+use std::{borrow::Cow, fmt::Write};
 
 use serde_json::{Map, Value};
 
 /// The fields whose strings may hold newlines. Everything else is a line.
 const MULTILINE: &[&str] = &["prompt"];
 
-/// `s` with its control characters shown, keeping tab and newline.
+/// `s` with its control and bidi characters shown, keeping tab and newline.
 pub fn text(s: &str) -> Cow<'_, str> {
     clean(s, true)
 }
 
-/// `s` as one line: its control characters shown, newline included; tab kept.
+/// `s` as one line: its control and bidi characters shown, newline included; tab kept.
 pub fn line(s: &str) -> Cow<'_, str> {
     clean(s, false)
 }
@@ -57,20 +60,37 @@ fn clean(s: &str, newlines: bool) -> Cow<'_, str> {
     let acted_on = |c: char| match c {
         '\t' => false,
         '\n' => !newlines,
-        c => c.is_control(),
+        c => c.is_control() || is_bidi(c),
     };
     if !s.chars().any(acted_on) {
         return Cow::Borrowed(s);
     }
-    Cow::Owned(s.chars().map(|c| if acted_on(c) { shown(c) } else { c }).collect())
+    let mut out = String::with_capacity(s.len() + 16);
+    for c in s.chars() {
+        if acted_on(c) {
+            show(c, &mut out);
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
 }
 
-/// How a control character shows.
-fn shown(c: char) -> char {
+/// The bidi formatting characters: the embeddings and overrides (U+202A to U+202E), the isolates
+/// (U+2066 to U+2069), and the marks (LRM, RLM, ALM).
+fn is_bidi(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{061c}')
+}
+
+/// How a character a terminal or a reader would act on shows: C0 and DEL as their control
+/// pictures, anything else by its code point.
+fn show(c: char, out: &mut String) {
     match c as u32 {
-        n @ 0..=0x1f => char::from_u32(0x2400 + n).unwrap_or('\u{fffd}'),
-        0x7f => '\u{2421}',
-        _ => '\u{fffd}',
+        n @ 0..=0x1f => out.push(char::from_u32(0x2400 + n).unwrap_or('\u{fffd}')),
+        0x7f => out.push('\u{2421}'),
+        n => {
+            let _ = write!(out, "<U+{n:04X}>");
+        }
     }
 }
 
@@ -90,12 +110,24 @@ mod tests {
         assert_eq!(line(EVIL), "␛]0;pwned␇␛[2Jhello");
         assert_eq!(line("a\rb\u{8}c\u{7f}d"), "a␍b␈c␡d");
         // The C1 range: CSI and OSC in a byte of their own, for terminals that take them.
-        assert_eq!(line("a\u{9b}31mb\u{9d}0;x\u{9c}"), "a\u{fffd}31mb\u{fffd}0;x\u{fffd}");
+        assert_eq!(line("a\u{9b}31mb\u{9d}0;x\u{9c}"), "a<U+009B>31mb<U+009D>0;x<U+009C>");
         // Text keeps newline and tab; a line keeps tab and shows newline.
         assert_eq!(text("one\n\ttwo"), "one\n\ttwo");
         assert_eq!(line("one\n\ttwo"), "one␊\ttwo");
         // Nothing to do: nothing copied.
         assert!(matches!(line("plain, café ✓"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn bidi_formatting_characters_are_shown_so_a_line_reads_as_its_bytes() {
+        // Inside a right-to-left override, "enod" displays as "done": a terminal that honours it
+        // shows "t1: done" where the bytes don't say so.
+        assert_eq!(line("t1: \u{202e}enod\u{202c}"), "t1: <U+202E>enod<U+202C>");
+        for c in ['\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200e}', '\u{200f}', '\u{061c}'] {
+            assert_eq!(line(&format!("a{c}b")), format!("a<U+{:04X}>b", c as u32));
+        }
+        // Text that's right-to-left by itself, and other format characters, are left alone.
+        assert!(matches!(line("שלום مرحبا a\u{200d}b"), Cow::Borrowed(_)));
     }
 
     #[test]

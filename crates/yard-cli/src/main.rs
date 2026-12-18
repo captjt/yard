@@ -207,8 +207,8 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
         /// The last N lines (at most 5000).
         #[arg(long, value_name = "N")]
         tail: Option<u32>,
-        /// Each line as its container wrote it, escape sequences and all. Without it, control
-        /// characters show as symbols (ESC as ␛), since a sandbox's program writes these lines.
+        /// Each line as its container wrote it, escape sequences and all. Without it, control and
+        /// bidi characters show as symbols (ESC as ␛), since a sandbox's program writes these lines.
         #[arg(long)]
         raw: bool,
     },
