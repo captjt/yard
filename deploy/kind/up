@@ -10,9 +10,9 @@
 #   3. agent-sandbox, from the manifest kept here
 #   4. the images yard-system:dev, yard-base:dev and yard-fixture:dev (the base with the
 #      test-only scripted agent, for the fixtures), built if missing (--build: always), loaded.
-#      --images released: Yard's released images instead, at the version in Cargo.toml, from the
-#      chart's registry; yard-base is built here if that release didn't publish it, and the
-#      fixture image always is. Nothing then needs Rust on this machine: only Docker
+#      --images released: Yard's released images instead, at the version in Cargo.toml, pulled by
+#      the node from the chart's registry; yard-base is built here if that release didn't publish
+#      it, and the fixture image always is. Nothing then needs Rust on this machine: only Docker
 #   5. Yard, through its chart (charts/yard, with values.yaml here): the CRDs, yard-system (the
 #      controller, the egress proxy), rex-claude, and two tenants, yard and yard-other; then the
 #      conformance suite's fixtures, which aren't the chart's
@@ -139,23 +139,36 @@ if [[ $images == released ]]; then
 	version=$(awk '/^\[workspace.package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^version *=/ { gsub(/[" ]/, ""); sub(/^version=/, ""); print; exit }' "$ROOT/Cargo.toml")
 	registry=$(awk '/^registry:/ { print $2; exit }' "$ROOT/charts/yard/values.yaml")
 	system_image="$registry/yard-system:$version"
-	# One already here by that name is used as it is.
+	# The node pulls the released images itself, from the registry, as a cluster's nodes would: kind
+	# can't load a multi-platform image of which Docker holds only this machine's platform, which is
+	# what Docker's containerd image store keeps of one it pulled. Docker here has them for what's
+	# built on them (the fixture image) and run from them (yard-controller, for the tokens). One
+	# already here by that name, in Docker or in the node, is used as it is.
 	if ! image "$system_image"; then
 		say "pulling $system_image"
 		docker pull -q "$system_image" >/dev/null || die "no $system_image: is Yard $version released?"
 	fi
+	node_pulls=("$system_image")
+	loads=(yard-fixture:dev)
 	base_image="$registry/yard-base:$version"
 	if image "$base_image" || docker pull -q "$base_image" >/dev/null 2>&1; then
 		say "using $base_image"
+		node_pulls+=("$base_image")
 	else
 		say "$base_image isn't published: building yard-base:dev"
 		base_image=yard-base:dev
 		docker build -q -t yard-base:dev -f "$ROOT/images/Dockerfile" "$ROOT" >/dev/null
+		loads=(yard-base:dev yard-fixture:dev)
 	fi
 	say "building yard-fixture:dev on $base_image"
 	docker build -q -t yard-fixture:dev --build-arg "BASE=$base_image" -f "$ROOT/images/fixture.Dockerfile" "$ROOT" >/dev/null
-	say "loading the images into the node"
-	out=$("$KIND" load docker-image "$system_image" "$base_image" yard-fixture:dev --name "$CLUSTER" 2>&1) || die "loading the images failed: $out"
+	for i in "${node_pulls[@]}"; do
+		docker exec "$NODE" crictl inspecti "$i" >/dev/null 2>&1 && continue
+		say "the node pulling $i"
+		out=$(docker exec "$NODE" crictl pull "$i" 2>&1) || die "the node couldn't pull $i: $out"
+	done
+	say "loading ${loads[*]} into the node"
+	out=$("$KIND" load docker-image "${loads[@]}" --name "$CLUSTER" 2>&1) || die "loading the images failed: $out"
 	chart_images=(--set "images.system.repository=${system_image%:*}" --set "images.system.tag=$version" --set images.system.pullPolicy=IfNotPresent
 		--set "images.base.repository=${base_image%:*}" --set "images.base.tag=${base_image##*:}" --set images.base.pullPolicy=IfNotPresent)
 else

@@ -2,7 +2,8 @@
 # Fixtures::example names them. Each runs Rex under runc, with short idle times so the timing
 # cases take minutes rather than hours, and the agent `scripted` (in the yard-fixture image, a
 # test-only stand-in the suite moves from step to step through yard-kind-hooks). waiting_after
-# is well past after, so a case can tell which one applied.
+# is well past after, so a case can tell which one applied. Every container here runs
+# yard-fixture:dev, which deploy/kind/up builds on whichever yard-base it has, built or released.
 #
 #   basic, small (max 1), no-tasks, files (a required file seed): ready in seconds
 #   stuck: Rex never starts, so it's starting until its start_timeout (5m)
@@ -85,7 +86,7 @@ items:
       start_timeout: 5m
       containers:
         - name: rex
-          image: yard-base:dev
+          image: yard-fixture:dev
           image_pull_policy: Never
           command: [sleep, infinity]
           resources:
@@ -97,7 +98,7 @@ items:
       <<: *fixture
       containers:
         - name: rex
-          image: yard-base:dev
+          image: yard-fixture:dev
           image_pull_policy: Never
           command: [sh, -c, "echo 'this fixture always fails' >&2; exit 1"]
           resources:
@@ -170,7 +171,7 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 1000 }
       containers:
         - name: echo
-          image: yard-base:dev
+          image: yard-fixture:dev
           imagePullPolicy: Never
           command: [node, -e, "require('http').createServer((q, s) => s.end('echo\\n')).listen(8080)"]
           ports: [{ containerPort: 8080 }]
