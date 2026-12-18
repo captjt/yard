@@ -141,9 +141,13 @@ binaries() { # [TARGET]
 	# The CLI, once its crate is in the workspace.
 	if [[ -d "$ROOT/crates/yard-cli" ]]; then bins=(yard "${bins[@]}"); else say "no crate yard-cli yet: the tarball has no yard"; fi
 	for b in "${bins[@]}"; do
-		case $b in yard) pkgs+=(-p yard-cli) ;; *) pkgs+=(-p "$b") ;; esac
+		[[ $b == yard ]] || pkgs+=(-p "$b")
 	done
 	cargo build --release --locked --target "$target" "${pkgs[@]}"
+	# The CLI in a build of its own: cargo unifies the features of the packages one build names, and
+	# the CLI's TLS choice mustn't reach the controller (rustls with no process-wide provider panics
+	# in kube's client at start).
+	if [[ " ${bins[*]} " == *" yard "* ]]; then cargo build --release --locked --target "$target" -p yard-cli; fi
 	name="yard-$VERSION-$os-$arch"
 	dir=$(mktemp -d)
 	mkdir "$dir/$name"
