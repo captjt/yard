@@ -151,7 +151,9 @@ custom resources, every tenant's namespace, `YardTenant` and the two network pol
 them every sandbox, its volume and its records: they're walled in still, and start again under a
 later install. Taking a tenant out of the values leaves it the same way.
 
-To remove a tenant for good, delete its sandboxes through the API, then:
+To remove a tenant for good, delete its sandboxes through the API first, then its tokens'
+Secrets, then ([operating](operating.md#tenants) says why the order matters, and what's left
+behind otherwise):
 
 ```sh
 kubectl delete yardtenant team-a

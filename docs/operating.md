@@ -174,16 +174,25 @@ The namespace, the `YardTenant` and the two policies outlive the chart: taking a
 the values, or `helm uninstall`, leaves them, with every sandbox, volume and record there, walled
 in still, and able to start again under a later install.
 
-Deleting a `YardTenant` takes every template from it: its running sandboxes carry on, its tokens
-still read, pause and delete them, and none of them starts again. That lasts until the controller
-restarts: it loads only the tenants that exist, so from then on the tenant's tokens answer 401 and
-its sandboxes are no one's to manage. To remove a tenant for good,
-delete its sandboxes through the API (`?volume=delete`), its tokens' Secrets, and then:
+**To remove a tenant for good**, in this order:
 
-```sh
-kubectl delete yardtenant team-a
-kubectl delete namespace team-a
-```
+1. Delete its sandboxes through the API, with their volumes (`yard rm NAME --delete`, or
+   `DELETE /v1/sandboxes/{name}?volume=delete`), while its `YardTenant` is still there: the
+   controller removes their pods and volumes.
+2. Delete its tokens' Secrets ([revoking a token](#tokens)).
+3. Then:
+
+   ```sh
+   kubectl delete yardtenant team-a
+   kubectl delete namespace team-a
+   ```
+
+**Deleting the `YardTenant` first**, with sandboxes still in it, takes every template from it: its
+running sandboxes carry on, and its tokens can still read, pause and delete them, but none of them
+starts again. That lasts only until the controller restarts. It loads only the tenants that
+exist, so from then on the tenant's tokens answer 401 and nothing manages its sandboxes: their
+pods keep running and their volumes stay, in the namespace the chart keeps, until someone removes
+them with `kubectl`.
 
 ## Tokens
 
