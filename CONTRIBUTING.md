@@ -33,7 +33,7 @@ It runs, in order, stopping at the first failure:
 5. the test that `openapi.json` is what `yard-types` generates;
 6. the Helm chart, `scripts/check-chart`: its version, `helm lint`, that it renders, that its CRDs
    are the controller's, and that its Artifact Hub annotations name this version's `yard-system`
-   and those CRDs (it needs `jq`, and fetches the pinned `helm` into `.bin/`);
+   and `yard-base`, and those CRDs (it needs `jq`, and fetches the pinned `helm` into `.bin/`);
 7. the licence, `scripts/check-license`: that `LICENSE` is the Apache License 2.0's text,
    unaltered, that every crate, the chart and the `yard-system` and `yard-fake` images say
    Apache-2.0, that those two images hold `LICENSE` and `THIRD-PARTY-NOTICES`, and that `yard-base`
