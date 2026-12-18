@@ -82,6 +82,8 @@ pub struct Tenant {
     /// Bundles on their way in or out, by sandbox, and when each began.
     transfers: Mutex<HashMap<SandboxName, BTreeMap<u64, Instant>>>,
     next_transfer: AtomicU64,
+    /// Tasks an API cancel is on, by uid (how many at once): it marks them itself.
+    cancels: Mutex<HashMap<String, usize>>,
 }
 
 /// The longest a bundle on its way holds its sandbox up, and the longest deckhand has to take
@@ -94,6 +96,25 @@ pub struct Transfer {
     t: Arc<Tenant>,
     name: SandboxName,
     id: u64,
+}
+
+/// An API cancel on its way: while it lasts, deckhand's word that the task was canceled is the
+/// cancel's own, not a cancel in the sandbox.
+pub struct Canceling {
+    t: Arc<Tenant>,
+    uid: String,
+}
+
+impl Drop for Canceling {
+    fn drop(&mut self) {
+        let mut all = self.t.cancels.lock().expect("cancels");
+        if let Some(n) = all.get_mut(&self.uid) {
+            *n -= 1;
+            if *n == 0 {
+                all.remove(&self.uid);
+            }
+        }
+    }
 }
 
 impl Drop for Transfer {
@@ -175,7 +196,18 @@ impl Tenant {
             pods: Mutex::new(HashMap::new()),
             transfers: Mutex::new(HashMap::new()),
             next_transfer: AtomicU64::new(0),
+            cancels: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Notes an API cancel of the task by that uid, until it's marked (or given up).
+    pub fn canceling(self: &Arc<Self>, uid: &str) -> Canceling {
+        *self.cancels.lock().expect("cancels").entry(uid.to_string()).or_default() += 1;
+        Canceling { t: self.clone(), uid: uid.into() }
+    }
+
+    pub fn is_canceling(&self, uid: &str) -> bool {
+        self.cancels.lock().expect("cancels").contains_key(uid)
     }
 
     pub fn transfer(self: &Arc<Self>, name: &SandboxName) -> Transfer {

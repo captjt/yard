@@ -197,8 +197,9 @@ fn said(bytes: &[u8]) -> String {
 
 impl Ctl {
     /// The cancel: deckhand is told first, outside the lock, when the sandbox has a pod; then the
-    /// task is marked, whatever deckhand said.
-    async fn cancel(&self, t: &Tenant, id: &TaskId) -> Result<Task> {
+    /// task is marked, whatever deckhand said. Meanwhile the task work doesn't take deckhand's
+    /// `canceled` for a cancel in the sandbox.
+    async fn cancel(&self, t: &Arc<Tenant>, id: &TaskId) -> Result<Task> {
         let (uid, ip) = self
             .read(t, |st, _| {
                 let r = st.tasks.get(id).ok_or_else(|| tasks::not_found(id))?;
@@ -208,6 +209,7 @@ impl Ctl {
             .await?
             .unzip();
         let Some(uid) = uid else { return self.read(t, |st, _| st.task(id)).await };
+        let _canceling = t.canceling(&uid);
         let reached = match ip.flatten().map(|(name, sandbox)| t.pod(&name).and_then(|p| p.ip).map(|ip| deckhand::At { ip, sandbox })) {
             None => None,
             Some(None) => Some(false),

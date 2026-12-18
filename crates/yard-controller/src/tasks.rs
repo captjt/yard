@@ -330,8 +330,12 @@ impl Tx<'_> {
     }
 
     /// What deckhand said about a task, asked when its sandbox was `ready` at `generation`:
-    /// taken only if that's still so, and only for that task.
-    pub fn task_seen(&mut self, id: &TaskId, uid: &str, generation: u64, seen: &Seen) {
+    /// taken only if that's still so, and only for that task. `canceling`: an API cancel is on
+    /// its way, and marks the task itself; deckhand's `canceled` is its doing.
+    pub fn task_seen(&mut self, id: &TaskId, uid: &str, generation: u64, seen: &Seen, canceling: bool) {
+        if canceling && seen.state == State::Canceled {
+            return;
+        }
         if seen.uid != uid {
             return;
         }
@@ -504,7 +508,7 @@ async fn work(ctl: &Arc<Ctl>, t: &Arc<Tenant>, id: &TaskId, uid: &str) {
                     Ok(seen) => {
                         log("deckhand", json!({"tenant": t.namespace, "task": id, "state": seen.state.as_str()}));
                         let wait = matches!(seen.state, State::NotReady | State::Delivering | State::Undelivered);
-                        decide(ctl, t, |tx| tx.task_seen(id, uid, generation, &seen)).await;
+                        decide(ctl, t, |tx| tx.task_seen(id, uid, generation, &seen, t.is_canceling(uid))).await;
                         if wait {
                             tokio::time::sleep(StdDuration::from_secs(3)).await;
                         }
@@ -522,7 +526,7 @@ async fn work(ctl: &Arc<Ctl>, t: &Arc<Tenant>, id: &TaskId, uid: &str) {
                         if seen.state != after {
                             log("deckhand", json!({"tenant": t.namespace, "task": id, "state": seen.state.as_str()}));
                         }
-                        decide(ctl, t, |tx| tx.task_seen(id, uid, generation, &seen)).await;
+                        decide(ctl, t, |tx| tx.task_seen(id, uid, generation, &seen, t.is_canceling(uid))).await;
                     }
                     Err(e) => {
                         log("following", json!({"tenant": t.namespace, "task": id, "error": e}));
@@ -674,7 +678,7 @@ mod tests {
         let generation = ready(w, sandbox).await;
         let uid = task(w, t).status.uid;
         w.act(|tx| {
-            tx.task_seen(&id(t), &uid, generation, &seen(&uid, State::Delivered));
+            tx.task_seen(&id(t), &uid, generation, &seen(&uid, State::Delivered), false);
             Ok(())
         })
         .await
@@ -684,7 +688,7 @@ mod tests {
 
     async fn says(w: &mut World, t: &str, uid: &str, generation: u64, state: State) {
         w.act(|tx| {
-            tx.task_seen(&id(t), uid, generation, &seen(uid, state));
+            tx.task_seen(&id(t), uid, generation, &seen(uid, state), false);
             Ok(())
         })
         .await
@@ -792,6 +796,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deckhands_canceled_during_an_api_cancel_is_the_apis() {
+        let mut w = World::new();
+        let (uid, generation) = delivered(&mut w, "a", "t1").await;
+        says(&mut w, "t1", &uid, generation, State::Working).await;
+        // The API told deckhand; the task work's long poll hears `canceled` before the API marks it.
+        let t = Arc::new(crate::ctl::Tenant::new("t", BTreeSet::new(), vec![], vec![]));
+        let first = t.canceling(&uid);
+        let second = t.canceling(&uid);
+        w.act(|tx| {
+            tx.task_seen(&id("t1"), &uid, generation, &seen(&uid, State::Canceled), t.is_canceling(&uid));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(phase(&w, "t1"), (TaskPhase::Working, None), "left for the API to mark");
+        w.act(|tx| tx.cancel_task(&id("t1"), &uid, Some(true), task_reasons::REQUESTED)).await.unwrap();
+        assert_eq!(phase(&w, "t1"), (TaskPhase::Canceled, Some(task_reasons::REQUESTED.into())));
+        drop(first);
+        assert!(t.is_canceling(&uid), "two cancels at once: noted till both end");
+        drop(second);
+        assert!(!t.is_canceling(&uid));
+    }
+
+    #[tokio::test]
     async fn a_task_cut_off_is_never_called_done() {
         let mut w = World::new();
         let (uid, generation) = delivered(&mut w, "a", "t1").await;
@@ -823,7 +851,7 @@ mod tests {
         says(&mut w, "t1", "another-uid", generation, State::Done).await;
         let other = seen("another-uid", State::Done);
         w.act(|tx| {
-            tx.task_seen(&id("t1"), &uid, generation, &other);
+            tx.task_seen(&id("t1"), &uid, generation, &other, false);
             Ok(())
         })
         .await
