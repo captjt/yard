@@ -107,7 +107,7 @@ a typo without a lookup. Each is a Secret in Yard's own namespace (`yard-token-<
 tenant, the scopes and the secret's SHA-256, never the token. The controller compares in constant
 time. `yard-controller token create` writes a new token once, to a file with mode 0600, and prints
 only its ID. Deleting the Secret revokes the token: the controller watches them, and refuses a
-deleted one from the moment it sees it go (not yet tested: see the last section).
+deleted one from the moment it sees it go (see the last section).
 
 Yard's tools never take a token as an argument or put one in a URL, where other users of the
 machine, shell history and logs could read it: a token goes from a file to a header.
@@ -215,8 +215,9 @@ Yard v0 has been run on one kind cluster on one machine. Not yet:
   enforce NetworkPolicy leaves every sandbox open to the cluster and the internet, with nothing
   in Yard to say so. Check yours before trusting it (see [installing](install.md)).
 - **IPv6.** yard-egress parses IPv6 addresses, but every pod tested had IPv4.
-- **Revocation.** The controller drops a token when its watch sees the token's Secret deleted. No
-  test deletes one and checks the next request is refused.
+- **Revocation, on a cluster.** The controller drops a token when its watch sees the token's
+  Secret deleted. `deploy/kind/check-tasks token-revoked` deletes one and expects the next
+  request refused within 5 s, but it came after the last run on the local cluster.
 - **An API-server outage, or the Lease under a network partition.** The controller should keep
   answering reads from memory, refuse writes with 503, and exit when it can't renew its Lease.
   None of it has been seen.

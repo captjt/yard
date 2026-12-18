@@ -119,8 +119,9 @@ cargo run -p yard-conformance -- --target .tmp/kind/target.json --group agent --
 
 The second takes more than an hour: its cases wait for real time to pass. `deploy/kind/check-tasks`
 (with the hooks running) checks what the suite can't reach through the API: a pod cut at each
-point of a task, restarts in the middle of a delivery, a cancel that can't reach its agent, and
-idle's rules for clients and probes. `deploy/kind/check-cli` takes `yard` through a session on
+point of a task, restarts in the middle of a delivery, a cancel that can't reach its agent,
+idle's rules for clients and probes, more tasks than a sandbox has sessions, and a token revoked
+by deleting its Secret. `deploy/kind/check-cli` takes `yard` through a session on
 the cluster, through the API alone. `scripts/yard` runs `yard` against it.
 
 To remove the cluster, with every sandbox and volume in it:
