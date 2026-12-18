@@ -1,0 +1,331 @@
+#!/usr/bin/env bash
+# Steps read `a && b || fail …`: whichever part fails, the step fails, as intended.
+# shellcheck disable=SC2015
+# The yard CLI on the kind cluster, through Yard's API alone: the proof that what a person or a
+# script does with Yard, the yard binary does with a token and nothing else. It runs no kubectl
+# and reads no kubeconfig.
+#
+#   deploy/kind/check-cli
+#
+# Steps: templates; up; run on a template at its max, seen queued, starting, working and done;
+# push and fetch round-tripping a real commit onto yard/<id>; a failed run and a canceled one,
+# with their exit codes; screen and say; logs (and that a token without attach can't read them)
+# and egress, with a sample of each; attach and yard rex, for `rex ls`; pause, resume and rm.
+#
+# Needs deploy/kind/up: the API on 127.0.0.1:7300, the fixture templates, and the tokens it mints
+# into .tmp/kind/tokens/ (read from their files, never put in an argument). And git, jq, and the
+# rex CLI on PATH: rex only as a client, through yard rex or against yard attach's address, never
+# this machine's own Rex. The fixtures' agent, `scripted`, is moved from step to step by
+# `scripted ctl`, run in the sandbox's own Rex through yard rex: through the gateway, as a person
+# with an attach token could.
+#
+# Each step prints ok, or FAIL with what it saw, and the first failure stops it (exit 1).
+# Everything it made is deleted at the end, whatever happened.
+#
+# YARD_API and YARD_TOKEN_FILE point it elsewhere. To try the script itself without a cluster,
+# CHECK_CLI_FAKE=URL names a yard-fake's control address: the agent is moved through the fake's
+# control surface, and the steps only a real pod can show are skipped, and said so.
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+export YARD_API="${YARD_API:-http://127.0.0.1:7300}"
+export YARD_TOKEN_FILE="${YARD_TOKEN_FILE:-$ROOT/.tmp/kind/tokens/full}"
+TOKENS="$(dirname "$YARD_TOKEN_FILE")"
+unset YARD_TOKEN YARD_CONTEXT
+FAKE="${CHECK_CLI_FAKE:-}"
+YARD="${CARGO_TARGET_DIR:-$ROOT/target}/debug/yard"
+RUN=$(printf 'cli%04x' $((RANDOM)))
+SCRATCH=$(mktemp -d)
+# yard's own config (contexts) is the check's, empty: only YARD_API and the token file count.
+export XDG_CONFIG_HOME="$SCRATCH/config"
+MADE=()     # sandboxes, deleted at the end
+PIDS=()     # yard processes in the background, stopped at the end
+SESSIONS="" # sandboxes holding the check's own Rex session
+LAST=""     # the pid of the last yard started in the background
+T0=$(date +%s)
+trap cleanup EXIT
+
+# ---------------------------------------------------------------- helpers
+
+pass() { printf 'ok    %-14s %s\n' "$1" "${2:-}"; }
+skip() { printf 'skip  %-14s %s\n' "$1" "$2"; }
+fail() { # STEP WHAT [FILE…]: the files' contents are shown under it
+	local f
+	printf 'FAIL  %-14s %s\n' "$1" "$2"
+	shift 2
+	for f in "$@"; do [[ -s $f ]] && sed 's/^/      | /' "$f"; done
+	exit 1
+}
+sample() { sed -n "1,${2:-12}p" "$1" | sed 's/^/      | /'; } # FILE [LINES]: a few lines, shown
+
+# yo NAME ARGS…: yard, its output kept in $SCRATCH/NAME.out and NAME.err; its exit code returned.
+yo() {
+	local n=$1
+	shift
+	"$YARD" "$@" >"$SCRATCH/$n.out" 2>"$SCRATCH/$n.err"
+}
+out() { echo "$SCRATCH/$1.out"; }
+err() { echo "$SCRATCH/$1.err"; }
+
+# bg NAME ARGS…: yard in the background, its output kept as yo keeps it; its pid in LAST.
+bg() {
+	local n=$1
+	shift
+	"$YARD" "$@" >"$SCRATCH/$n.out" 2>"$SCRATCH/$n.err" &
+	LAST=$!
+	PIDS+=("$LAST")
+}
+ended() { # PID: its exit code, once it ends
+	wait "$1"
+}
+
+# wait_for FILE TEXT SECS [PID]: true once FILE holds TEXT; false after SECS, or once PID has
+# ended without it.
+wait_for() {
+	local i
+	for ((i = 0; i < $3 * 2; i++)); do
+		grep -qF -- "$2" "$1" 2>/dev/null && return 0
+		if [[ -n ${4:-} ]] && ! kill -0 "$4" 2>/dev/null; then
+			grep -qF -- "$2" "$1" 2>/dev/null
+			return
+		fi
+		sleep 0.5
+	done
+	return 1
+}
+
+phase() { "$YARD" get "$1" -o json 2>/dev/null | jq -r .phase; } # SANDBOX
+
+# The check's own Rex session in a sandbox, made once, for the commands it runs there.
+session() { # SANDBOX
+	[[ " $SESSIONS " == *" $1 "* ]] && return 0
+	"$YARD" rex "$1" new yard-check >"$SCRATCH/session.out" 2>&1 && SESSIONS="$SESSIONS $1"
+}
+# in_rex SANDBOX COMMAND…: COMMAND in a new block of the sandbox's Rex, through yard rex; its
+# exit status returned. Its output stays in that block.
+in_rex() {
+	local sb=$1
+	shift
+	session "$sb" && "$YARD" rex "$sb" run -s yard-check --focus=false --wait -- "$@" >"$SCRATCH/in_rex.out" 2>&1
+}
+# agent SANDBOX TASK STEP: the task's scripted agent takes STEP (working, idle, error, commit).
+agent() {
+	if [[ -n $FAKE ]]; then
+		[[ $3 == commit ]] && return 0 # the fake's agent makes no commits
+		curl -fsS -o /dev/null -X POST -H 'Content-Type: application/json' -d "{\"step\":\"$3\"}" "$FAKE/control/tenants/yard/tasks/$2/agent"
+		return
+	fi
+	in_rex "$1" scripted ctl "$2" "$3"
+}
+
+cleanup() {
+	local p s
+	for p in ${PIDS[@]+"${PIDS[@]}"}; do kill -INT "$p" 2>/dev/null; done
+	for s in ${MADE[@]+"${MADE[@]}"}; do "$YARD" rm "$s" --delete >/dev/null 2>&1; done
+	rm -rf "$SCRATCH"
+}
+
+# ---------------------------------------------------------------- steps
+
+step_tools() {
+	local t
+	for t in git jq cargo; do command -v "$t" >/dev/null || fail tools "$t isn't on PATH"; done
+	[[ -n $FAKE ]] || command -v rex >/dev/null || fail tools "rex isn't on PATH: yard rex and yard attach need the rex CLI"
+	[[ -r $YARD_TOKEN_FILE ]] || fail tools "no token file $YARD_TOKEN_FILE: run deploy/kind/up"
+	cargo build -q --locked -p yard-cli --manifest-path "$ROOT/Cargo.toml" 2>"$(err build)" || fail tools "yard doesn't build" "$(err build)"
+	pass tools "$("$YARD" version), against $YARD_API${FAKE:+ (a yard-fake)}"
+}
+
+step_templates() {
+	yo templates templates || fail templates "exit $?" "$(err templates)"
+	yo templates-json templates -o json || fail templates "-o json: exit $?" "$(err templates-json)"
+	[[ $(jq -r '.templates[] | select(.name == "small") | "\(.max) \(.tasks)"' "$(out templates-json)") == "1 true" ]] ||
+		fail templates "no template small, with max 1, that takes tasks" "$(out templates)"
+	jq -e '.templates[] | select(.name == "basic" and .tasks)' "$(out templates-json)" >/dev/null || fail templates "no template basic that takes tasks" "$(out templates)"
+	pass templates "$(jq -r '[.templates[].name] | join(", ")' "$(out templates-json)")"
+}
+
+step_up() {
+	MADE+=("$SB")
+	yo up up "$SB" --template basic --timeout 3m || fail up "exit $?" "$(err up)"
+	[[ $(phase "$SB") == ready ]] || fail up "$SB isn't ready" "$(err up)"
+	pass up "$SB from basic, $(grep -o 'ready in .*' "$(err up)")"
+}
+
+step_queue() {
+	local p code phases
+	MADE+=("$BLOCK" "$Q")
+	yo block up "$BLOCK" --template small --timeout 3m || fail run "small's one place isn't free: $BLOCK didn't come up" "$(err block)"
+	bg run1 run "Say hello." --template small --sandbox "$Q" --id "$T1" --timeout 8m
+	p=$LAST
+	wait_for "$(err run1)" "$T1: queued" 60 "$p" || fail run "never saw $T1 queued" "$(err run1)"
+	yo unblock rm "$BLOCK" --delete || fail run "removing $BLOCK: exit $?" "$(err unblock)"
+	wait_for "$(err run1)" "$T1: delivered" 240 "$p" || fail run "never saw $T1 delivered" "$(err run1)"
+	agent "$Q" "$T1" working || fail run "the agent didn't take the step working" "$SCRATCH/in_rex.out"
+	wait_for "$(err run1)" "$T1: working" 60 "$p" || fail run "never saw $T1 working" "$(err run1)"
+	agent "$Q" "$T1" idle || fail run "the agent didn't take the step idle" "$SCRATCH/in_rex.out"
+	ended "$p"
+	code=$?
+	[[ $code == 0 ]] || fail run "yard run ended $code, not 0" "$(err run1)"
+	phases=$(grep -oE "^$T1: (queued|starting|delivered|working|done)( |$)" "$(err run1)" | cut -d' ' -f2 | tr '\n' ' ')
+	[[ $phases == "queued starting delivered working done " ]] || fail run "each phase once, in order: it printed $phases" "$(err run1)"
+	grep -qF "sandbox $Q stays:" "$(err run1)" || fail run "it didn't say what it left" "$(err run1)"
+	pass run "$T1: ${phases}(exit 0)"
+	sample "$(err run1)" 20
+}
+
+step_repo() {
+	local p code tip
+	REPO="$SCRATCH/app"
+	mkdir -p "$REPO" && git -C "$REPO" init -q -b main && git -C "$REPO" config user.email check@example.com &&
+		git -C "$REPO" config user.name check && echo hello >"$REPO/a.txt" && git -C "$REPO" add a.txt &&
+		git -C "$REPO" commit -q -m first && git -C "$REPO" branch kept-here || fail push "can't make a repository to push"
+	bg run2 run "Make a commit." --sandbox "$SB" --repo "$REPO" --id "$T2" --fetch --timeout 5m
+	p=$LAST
+	wait_for "$(err run2)" "$T2: delivered" 120 "$p" || fail push "never saw $T2 delivered" "$(err run2)"
+	grep -qF "as app: main (" "$(err run2)" && grep -qF "1 other branch stays here" "$(err run2)" ||
+		fail push "it didn't push main alone" "$(err run2)"
+	agent "$SB" "$T2" working && agent "$SB" "$T2" commit && agent "$SB" "$T2" idle ||
+		fail push "the agent didn't take its steps" "$SCRATCH/in_rex.out"
+	ended "$p"
+	code=$?
+	[[ $code == 0 ]] || fail push "yard run --fetch ended $code, not 0" "$(err run2)" "$(out run2)"
+	[[ $(git -C "$REPO" symbolic-ref --short HEAD) == main && -z $(git -C "$REPO" status --porcelain) ]] ||
+		fail fetch "the clone's branch or working tree changed"
+	if [[ -n $FAKE ]]; then
+		grep -qF "no commits to bring back" "$(err run2)" || fail fetch "the fake's task had commits?" "$(err run2)"
+		pass push "main in, as a bundle"
+		skip fetch "the fake's agent makes no commits"
+		return
+	fi
+	grep -qF "its commits are on yard/$T2" "$(out run2)" || fail fetch "no commits brought back" "$(err run2)" "$(out run2)"
+	tip=$(git -C "$REPO" rev-parse "yard/$T2") && [[ $tip != "$(git -C "$REPO" rev-parse main)" ]] &&
+		git -C "$REPO" merge-base --is-ancestor main "yard/$T2" || fail fetch "yard/$T2 isn't a commit on top of main"
+	pass push "main in, as a bundle; kept-here stayed"
+	pass fetch "yard/$T2 at $(git -C "$REPO" log -1 --format='%h %s' "yard/$T2")"
+}
+
+step_failed() {
+	local p code
+	bg run3 run "Fail, please." --sandbox "$SB" --id "$T3" --timeout 3m
+	p=$LAST
+	wait_for "$(err run3)" "$T3: delivered" 120 "$p" || fail failed "never saw $T3 delivered" "$(err run3)"
+	agent "$SB" "$T3" error || fail failed "the agent didn't take the step error" "$SCRATCH/in_rex.out"
+	ended "$p"
+	code=$?
+	[[ $code == 3 ]] && grep -qF "$T3: failed" "$(err run3)" || fail failed "yard run ended $code, not 3" "$(err run3)"
+	pass failed "exit 3: $(grep -F "$T3: failed" "$(err run3)")"
+}
+
+step_screen_say_cancel() {
+	local p code
+	bg run4 run "Wait for a word." --sandbox "$SB" --id "$T4" --timeout 5m
+	p=$LAST
+	wait_for "$(err run4)" "$T4: delivered" 120 "$p" || fail screen "never saw $T4 delivered" "$(err run4)"
+	yo screen screen "$SB" --task "$T4" --lines 15 || fail screen "exit $?" "$(err screen)"
+	if [[ -n $FAKE ]]; then
+		skip screen "the fake's gateway has no deckhand: only the call was made"
+	else
+		[[ -s $(out screen) ]] || fail screen "the agent's screen came back empty"
+		pass screen "$T4's agent, $(wc -l <"$(out screen)" | tr -d ' ') lines:"
+		sample "$(out screen)" 15
+	fi
+	yo say say "$SB" --task "$T4" "A word from yard say." && grep -qF "typed to its agent" "$(out say)" ||
+		fail say "exit $?" "$(err say)" "$(out say)"
+	pass say "typed to $T4's agent"
+	yo cancel cancel "$T4" || fail canceled "yard cancel: exit $?" "$(err cancel)"
+	ended "$p"
+	code=$?
+	[[ $code == 4 ]] && grep -qF "$T4: canceled" "$(err run4)" || fail canceled "yard run ended $code, not 4" "$(err run4)"
+	pass canceled "exit 4: $(grep -F "$T4: canceled" "$(err run4)")"
+}
+
+step_logs() {
+	yo logs-rex logs "$SB" --container rex --tail 15 || fail logs "rex's log: exit $?" "$(err logs-rex)"
+	yo logs-deckhand logs "$SB" --container deckhand --tail 15 || fail logs "deckhand's log: exit $?" "$(err logs-deckhand)"
+	if [[ -r $TOKENS/read ]]; then
+		YARD_TOKEN_FILE="$TOKENS/read" yo logs-read logs "$SB" && fail logs "a token without attach read the log"
+		grep -qF "(forbidden)" "$(err logs-read)" || fail logs "a read token: not refused as forbidden" "$(err logs-read)"
+	fi
+	pass logs "rex $(wc -l <"$(out logs-rex)" | tr -d ' ') lines, deckhand $(wc -l <"$(out logs-deckhand)" | tr -d ' '); a read token is refused"
+	echo "      rex's own log, its last lines:"
+	sample "$(out logs-rex)" 15
+	echo "      deckhand's:"
+	sample "$(out logs-deckhand)" 15
+}
+
+step_egress() {
+	local i secret="$RUN-not-for-the-log"
+	if [[ -n $FAKE ]]; then
+		yo egress egress "$SB" || fail egress "exit $?" "$(err egress)"
+		skip egress "the fake has no yard-egress: only the call was made"
+		return
+	fi
+	# A host basic doesn't allow, over HTTPS, and a plain-HTTP request with a secret in its query.
+	in_rex "$SB" sh -c "curl -s -o /dev/null --max-time 10 https://example.org/; curl -s -o /dev/null --max-time 10 'http://example.org/?token=$secret'; true" ||
+		fail egress "the requests couldn't be made in the sandbox" "$SCRATCH/in_rex.out"
+	for ((i = 0; i < 30; i++)); do
+		yo egress-json egress "$SB" --tail 50 -o json || fail egress "exit $?" "$(err egress-json)"
+		[[ $(jq '[.decisions[] | select(.host == "example.org" and .verdict == "denied")] | length' "$(out egress-json)") -ge 2 ]] && break
+		sleep 1
+	done
+	[[ $i -lt 30 ]] || fail egress "no two refusals for example.org" "$(out egress-json)"
+	yo egress egress "$SB" --tail 10 || fail egress "exit $?" "$(err egress)"
+	! grep -qF "$secret" "$(out egress)" "$(out egress-json)" || fail egress "the query string's secret is in what egress shows" "$(out egress)"
+	pass egress "example.org refused, twice; the query string isn't kept"
+	sample "$(out egress)" 11
+}
+
+step_attach_rex() {
+	local p code addr
+	if [[ -n $FAKE ]]; then
+		skip attach "the fake's gateway has no Rex"
+		skip rex "the fake's gateway has no Rex"
+		return
+	fi
+	bg attach attach "$SB"
+	p=$LAST
+	wait_for "$(out attach)" "ws://" 20 "$p" || fail attach "no address" "$(err attach)"
+	addr=$(grep -oE 'ws://127\.0\.0\.1:[0-9]+' "$(out attach)" | head -1)
+	[[ -n $addr ]] || fail attach "its address isn't this machine's loopback" "$(out attach)"
+	env -u REX_SERVER -u REX_SESSION -u REX_BLOCK rex -S "$addr" --autostart=false ls >"$(out attach-ls)" 2>&1 ||
+		fail attach "rex ls through $addr: exit $?" "$(out attach-ls)"
+	grep -qF yard-check "$(out attach-ls)" || fail attach "rex ls didn't list the check's session" "$(out attach-ls)"
+	kill -INT "$p"
+	ended "$p"
+	code=$?
+	[[ $code == 0 ]] || fail attach "yard attach ended $code at Ctrl-C, not 0" "$(err attach)"
+	pass attach "rex ls through $addr"
+	yo rex rex "$SB" ls || fail rex "yard rex $SB ls: exit $?" "$(err rex)" "$(out rex)"
+	grep -qF yard-check "$(out rex)" || fail rex "it didn't list the check's session" "$(out rex)"
+	pass rex "yard rex $SB ls:"
+	sample "$(out rex)" 8
+}
+
+step_lifecycle() {
+	yo pause pause "$SB" && [[ $(phase "$SB") == paused ]] || fail pause "$SB isn't paused" "$(err pause)" "$(out pause)"
+	pass pause "$SB"
+	yo resume resume "$SB" --wait --timeout 3m && [[ $(phase "$SB") == ready ]] || fail resume "$SB isn't ready again" "$(err resume)"
+	pass resume "$SB, $(grep -o 'ready in .*' "$(err resume)")"
+	yo keep rm "$SB" --keep && [[ $(phase "$SB") == released ]] || fail rm "--keep: $SB isn't released" "$(err keep)"
+	local gone
+	yo delete rm "$SB" --delete && gone=$(phase "$SB") && [[ -z $gone || $gone == deleted ]] || fail rm "--delete: $SB isn't deleted" "$(err delete)"
+	pass rm "$SB released, then deleted"
+}
+
+# ---------------------------------------------------------------- main
+
+SB=$RUN-sb BLOCK=$RUN-block Q=$RUN-q
+T1=$RUN-t1 T2=$RUN-t2 T3=$RUN-t3 T4=$RUN-t4
+echo "check-cli: $RUN"
+step_tools
+step_templates
+step_up
+step_queue
+step_repo
+step_failed
+step_screen_say_cancel
+step_logs
+step_egress
+step_attach_rex
+step_lifecycle
+echo "check-cli: every step passed ($(($(date +%s) - T0)) s)"
