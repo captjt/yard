@@ -304,8 +304,8 @@ two on kind, and within about a minute on any cluster. All of a sandbox's files 
 most 512 KiB.
 
 `rex-claude`'s slot `token` is the model token: Claude Code reads it through `YARD_LLM_TOKEN_FILE`
-and its `apiKeyHelper`, set up in `yard-base`. A sandbox without it starts Claude Code signed out,
-and someone has to sign in by hand through Rex.
+and its `apiKeyHelper`, set up in `yard-base`. Without it, Claude Code in the sandbox is signed out:
+a task there stays `starting` at its sign-in screen until someone signs in by hand through Rex.
 
 Every program in a slot's containers can read the file, the agent included. Give a sandbox only
 what its agent may hold, and see [security](security.md#what-isnt-protected).
