@@ -10,7 +10,9 @@
 # Steps: templates; up; run on a template at its max, seen queued, starting, working and done;
 # push and fetch round-tripping a real commit onto yard/<id>; a failed run and a canceled one,
 # with their exit codes; screen and say; screen and say for a task held before delivery, its
-# agent not taking input; logs (and that a token without attach can't read them)
+# agent not taking input; a dialog answered in the agent's own terminal, through yard rex for a
+# task held at it and through yard attach for one waiting on a person, each task then finishing;
+# logs (and that a token without attach can't read them)
 # and egress, with a sample of each; attach and yard rex, for `rex ls`; pause, resume and rm.
 #
 # Needs deploy/kind/up: the API on 127.0.0.1:7300, the fixture templates, and the tokens it mints
@@ -316,6 +318,90 @@ step_held() {
 	yo cancel5 cancel "$T5" || fail held "yard cancel: exit $?" "$(err cancel5)"
 }
 
+# A dialog, answered as a person would answer it: in the agent's own terminal, with a key sent to
+# the task's Rex session ("task ID", as deckhand labels it). deckhand types only at an empty
+# prompt, so yard say is refused there, with the dialog's title. scripted's dialog takes Escape
+# ("Esc to cancel"). Two tasks: one held at the dialog before delivery (it went up behind the
+# hold, so deckhand never typed), answered through yard rex, then delivered and done; and one
+# waiting on a person mid-task, answered through yard attach's address, then done. Before each
+# answer, the task is seen not to move on its own.
+step_dialog() {
+	local i p ap code addr
+	if [[ -n $FAKE ]]; then
+		skip dialog "the fake's gateway has no Rex"
+		skip dialog-attach "the fake's gateway has no Rex"
+		return
+	fi
+	# One held at the dialog: scripted held at its start, the dialog put up behind the hold, then
+	# the hold let go.
+	# shellcheck disable=SC2016 # $HOME and $1 are the sandbox shell's
+	in_rex "$SB" sh -c 'mkdir -p "$HOME/.yard/scripted/$1" && echo start >"$HOME/.yard/scripted/$1/hold"' sh "$T6" ||
+		fail dialog "the hold couldn't be made in the sandbox" "$SCRATCH/in_rex.out"
+	bg run6 run "Ask before you start." --sandbox "$SB" --id "$T6" --timeout 3m
+	p=$LAST
+	for ((i = 0; i < 60; i++)); do
+		yo screen6 screen "$SB" --task "$T6" --lines 100 && grep -qF "scripted agent · task $T6" "$(out screen6)" && break
+		sleep 0.5
+	done
+	((i < 60)) || fail dialog "$T6's agent never came up" "$(err screen6)" "$(out screen6)"
+	agent "$SB" "$T6" waiting || fail dialog "the agent didn't take the step waiting" "$SCRATCH/in_rex.out"
+	# shellcheck disable=SC2016 # $HOME and $1 are the sandbox shell's
+	in_rex "$SB" sh -c 'rm "$HOME/.yard/scripted/$1/hold"' sh "$T6" || fail dialog "the hold couldn't be let go" "$SCRATCH/in_rex.out"
+	for ((i = 0; i < 60; i++)); do
+		yo task6 task "$T6" -o json && jq -e '.phase == "starting" and (.message // "" | contains("(a dialog)"))' "$(out task6)" >/dev/null && break
+		sleep 0.5
+	done
+	((i < 60)) || fail dialog "$T6 wasn't held at the dialog" "$(out task6)" "$(err task6)"
+	yo screen6 screen "$SB" --task "$T6" --lines 100 && grep -qF "Esc to cancel" "$(out screen6)" ||
+		fail dialog "yard screen --task didn't show $T6's dialog" "$(err screen6)" "$(out screen6)"
+	yo say6 say "$SB" --task "$T6" "Yes"
+	code=$?
+	[[ $code == 1 ]] && grep -qF "(a dialog is open" "$(err say6)" || fail dialog "yard say to the dialog: exit $code, not refused" "$(err say6)"
+	sleep 7 # two of the controller's tries to deliver, 3 s apart
+	yo task6 task "$T6" -o json && jq -e '.phase == "starting"' "$(out task6)" >/dev/null ||
+		fail dialog "$T6 moved on before its dialog was answered" "$(out task6)" "$(err task6)"
+	yo key6 rex "$SB" send-key -s "task $T6" escape || fail dialog "yard rex send-key: exit $?" "$(err key6)" "$(out key6)"
+	wait_for "$(err run6)" "$T6: delivered" 30 "$p" || {
+		yo screen6 screen "$SB" --task "$T6" --lines 100
+		fail dialog "$T6 wasn't delivered after its dialog was answered; its run, then its screen:" "$(err run6)" "$(out screen6)"
+	}
+	agent "$SB" "$T6" working && agent "$SB" "$T6" idle || fail dialog "the agent didn't take its steps" "$SCRATCH/in_rex.out"
+	ended "$p"
+	code=$?
+	[[ $code == 0 ]] && grep -qF "$T6: done" "$(err run6)" || fail dialog "yard run ended $code, not 0" "$(err run6)"
+	pass dialog "$T6 held at a dialog; yard say refused ($(sed -n 's/.*(\(a dialog is open[^)]*\)).*/\1/p' "$(err say6)")); answered through yard rex send-key; then delivered and done:"
+	sample <(grep -v '^[[:space:]]*$' "$(out screen6)")
+
+	# One waiting on a person mid-task, answered through yard attach's address.
+	bg run7 run "Ask midway." --sandbox "$SB" --id "$T7" --timeout 3m
+	p=$LAST
+	wait_for "$(err run7)" "$T7: delivered" 120 "$p" || fail dialog-attach "never saw $T7 delivered" "$(err run7)"
+	# Seen at work first, as an agent asks mid-task: back at its prompt after the answer, it's done.
+	agent "$SB" "$T7" working || fail dialog-attach "the agent didn't take the step working" "$SCRATCH/in_rex.out"
+	wait_for "$(err run7)" "$T7: working" 60 "$p" || fail dialog-attach "never saw $T7 working" "$(err run7)"
+	agent "$SB" "$T7" waiting || fail dialog-attach "the agent didn't take the step waiting" "$SCRATCH/in_rex.out"
+	wait_for "$(err run7)" "$T7: waiting on a person" 60 "$p" || fail dialog-attach "never saw $T7 waiting" "$(err run7)"
+	sleep 5
+	yo task7 task "$T7" -o json && jq -e '.phase == "waiting"' "$(out task7)" >/dev/null ||
+		fail dialog-attach "$T7 moved on before its dialog was answered" "$(out task7)" "$(err task7)"
+	bg attach7 attach "$SB"
+	ap=$LAST
+	wait_for "$(out attach7)" "127.0.0.1:" 20 "$ap" || fail dialog-attach "no address" "$(err attach7)"
+	addr=$(grep -oE '^127\.0\.0\.1:[0-9]+$' "$(out attach7)" | head -1)
+	env -u REX_SERVER -u REX_SESSION -u REX_BLOCK rex -S "$addr" --autostart=false send-key -s "task $T7" escape >"$(out key7)" 2>&1 ||
+		fail dialog-attach "rex send-key through $addr: exit $?" "$(out key7)"
+	kill -INT "$ap"
+	ended "$ap"
+	wait_for "$(err run7)" "$T7: done" 30 "$p" || {
+		yo screen7 screen "$SB" --task "$T7" --lines 100
+		fail dialog-attach "$T7 didn't finish after its dialog was answered; its run, then its screen:" "$(err run7)" "$(out screen7)"
+	}
+	ended "$p"
+	code=$?
+	[[ $code == 0 ]] || fail dialog-attach "yard run ended $code, not 0" "$(err run7)"
+	pass dialog-attach "$T7 waiting on a person; answered through yard attach's address with rex send-key; then done"
+}
+
 step_logs() {
 	yo logs-rex logs "$SB" --container rex --tail 15 || fail logs "rex's log: exit $?" "$(err logs-rex)"
 	yo logs-deckhand logs "$SB" --container deckhand --tail 15 || fail logs "deckhand's log: exit $?" "$(err logs-deckhand)"
@@ -392,7 +478,7 @@ step_lifecycle() {
 # ---------------------------------------------------------------- main
 
 SB=$RUN-sb BLOCK=$RUN-block Q=$RUN-q
-T1=$RUN-t1 T2=$RUN-t2 T3=$RUN-t3 T4=$RUN-t4 T5=$RUN-t5
+T1=$RUN-t1 T2=$RUN-t2 T3=$RUN-t3 T4=$RUN-t4 T5=$RUN-t5 T6=$RUN-t6 T7=$RUN-t7
 echo "check-cli: $RUN"
 step_tools
 step_templates
@@ -402,6 +488,7 @@ step_repo
 step_failed
 step_screen_say_cancel
 step_held
+step_dialog
 step_logs
 step_egress
 step_attach_rex

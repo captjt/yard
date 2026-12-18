@@ -258,7 +258,9 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
     /// Type at an agent's empty prompt in a sandbox. - reads standard input.
     ///
     /// Anything else on its screen (a sign-in, a dialog deckhand doesn't close, text in its input
-    /// box, work under way) is refused, and yard says why.
+    /// box, work under way) is refused, and yard says why. A dialog is answered in the agent's own
+    /// terminal instead: send the key it asks for to its task's session, yard rex NAME send-key -s
+    /// 'task ID' KEY, or the same with rex -S on yard attach's address.
     #[command(after_help = "Example:\n  yard say sb1 --task fix-tests 'Yes, go ahead'")]
     Say {
         /// The sandbox.
