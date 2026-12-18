@@ -12,9 +12,11 @@
 #    page, against a yard-fake started for that page with its example config. Each must exit 0.
 #    A block straight after one, whose info string is `json output` or `text output`, is what it
 #    printed: they must match once the values that change from run to run (times, uids,
-#    revisions, cursors, commit hashes, bundle sizes, event numbers) are set aside. The pages say
-#    127.0.0.1:7400 and :7401, the fake's defaults; the examples run against the fake started
-#    here, on free ports.
+#    revisions, cursors, commit hashes, bundle sizes, event numbers, milliseconds) are set aside.
+#    The pages say 127.0.0.1:7400 and :7401, the fake's defaults; the examples run against the
+#    fake started here, on free ports, in a folder of their own where cargo finds the workspace.
+# 5. Quotes: a fenced block whose info string has `from=PATH` is a piece of that file, word for
+#    word; and a `json fake-config` block is a config yard-fake starts with.
 #
 #   scripts/check-docs                 check everything; exit 1 on a problem, listing each
 #   scripts/check-docs --no-run        everything but the examples (no build, no fake)
@@ -187,6 +189,37 @@ def check_commands(page, pkgs):
                         problem(where, f"cargo {sub} -p {pkg} --test {words[i + 1]}: no such test")
 
 
+def check_quotes(page):
+    for start, info, lines, _ in page.blocks:
+        src = next((w[5:] for w in info.split() if w.startswith("from=")), None)
+        if src is None:
+            continue
+        if not os.path.exists(src):
+            problem(f"{page.path}:{start}", f"from={src}: no such file")
+            continue
+        with open(src) as f:
+            text = f.read()
+        if "\n".join(lines).strip("\n") not in text:
+            problem(f"{page.path}:{start}", f"this block isn't word for word in {src}")
+
+
+def check_fake_configs(page, binary):
+    for start, info, lines, _ in page.blocks:
+        if info.split()[:2] != ["json", "fake-config"]:
+            continue
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            f.write("\n".join(lines))
+        try:
+            p = subprocess.Popen([binary, "--api", "127.0.0.1:0", "--control", "127.0.0.1:0", "--config", f.name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            line = p.stdout.readline()
+            if "API on" not in line:
+                problem(f"{page.path}:{start}", f"yard-fake doesn't start with this config: {line.strip()}")
+            p.kill()
+            p.wait()
+        finally:
+            os.unlink(f.name)
+
+
 # ---- Examples against yard-fake ----
 
 VOLATILE = [
@@ -197,6 +230,7 @@ VOLATILE = [
     (re.compile(r"\b[0-9a-f]{12}\b"), "<revision>"),
     (re.compile(r'("(?:bundle_bytes|seq)":\s*)\d+'), r"\1<n>"),
     (re.compile(r"^date: .*$", re.M | re.I), "date: <date>"),
+    (re.compile(r"\s+\d+ms$", re.M), " <ms>"),
 ]
 
 
@@ -224,7 +258,8 @@ def examples(page):
 
 
 def build_fake():
-    r = subprocess.run(["cargo", "build", "-q", "-p", "yard-fake", "--locked"])
+    # yard-conformance too, so an example that runs it doesn't spend its time building.
+    r = subprocess.run(["cargo", "build", "-q", "-p", "yard-fake", "-p", "yard-conformance", "--locked"])
     if r.returncode != 0:
         sys.exit("check-docs: building yard-fake failed")
     target = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
@@ -247,6 +282,9 @@ def run_examples(page, binary, update):
         return
     fake, api, control = start_fake(binary)
     work = tempfile.mkdtemp(prefix="yard-docs-")
+    # The examples run in a folder of their own, which looks like the repository to cargo.
+    for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates"):
+        os.symlink(os.path.join(ROOT, name), os.path.join(work, name))
     try:
         script = ["exec 2>&1"]
         for k, ((start, _, lines, _), _) in enumerate(found):
@@ -299,6 +337,7 @@ def example_env():
         env[f"GIT_AUTHOR_{k}"] = env[f"GIT_COMMITTER_{k}"] = "Yard docs" if k == "NAME" else "docs@example.com"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env.setdefault("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
     return env
 
 
@@ -324,10 +363,12 @@ def main():
             check_links(page, pages)
             check_paths(page)
             check_commands(page, pkgs)
+            check_quotes(page)
         ran = 0
         if run:
             binary = build_fake()
             for page in pages.values():
+                check_fake_configs(page, binary)
                 if examples(page):
                     run_examples(page, binary, False)
                     ran += len(examples(page))
