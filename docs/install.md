@@ -151,14 +151,9 @@ custom resources, every tenant's namespace, `YardTenant` and the two network pol
 them every sandbox, its volume and its records: they're walled in still, and start again under a
 later install. Taking a tenant out of the values leaves it the same way.
 
-To remove a tenant for good, delete its sandboxes through the API first, then its tokens'
-Secrets, then ([operating](operating.md#tenants) says why the order matters, and what's left
-behind otherwise):
-
-```sh
-kubectl delete yardtenant team-a
-kubectl delete namespace team-a
-```
+To remove a tenant for good, follow [operating](operating.md#tenants): its sandboxes through the
+API first, then its namespace while its `YardTenant` is still there, and the `YardTenant` last.
+In another order, its namespace can wait for good on Yard's finalizer.
 
 ## The chart's values
 
