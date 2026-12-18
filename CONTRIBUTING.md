@@ -30,11 +30,14 @@ It runs, in order, stopping at the first failure:
 5. the test that `openapi.json` is what `yard-types` generates;
 6. the Helm chart, `scripts/check-chart`: its version, `helm lint`, that it renders, and that its
    CRDs are the controller's (it needs `jq`, and fetches the pinned `helm` into `.bin/`);
-7. the conformance suite, every group, against `yard-fake`;
-8. the rest of the tests;
-9. the Rust API docs, `cargo doc` with warnings as errors (`yard-types` documents every public
-   item);
-10. the documents, `scripts/check-docs` (below), which needs `python3`, `curl`, `jq` and `git`.
+7. the licence, `scripts/check-license`: that `LICENSE` is the Apache License 2.0's text,
+   unaltered, that every crate, the chart and the `yard-system` and `yard-fake` images say
+   Apache-2.0, and that `yard-base` has no licence label (it needs `jq`);
+8. the conformance suite, every group, against `yard-fake`;
+9. the rest of the tests;
+10. the Rust API docs, `cargo doc` with warnings as errors (`yard-types` documents every public
+    item);
+11. the documents, `scripts/check-docs` (below), which needs `python3`, `curl`, `jq` and `git`.
 
 Each on its own:
 
