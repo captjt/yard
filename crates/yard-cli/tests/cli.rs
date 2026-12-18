@@ -302,6 +302,16 @@ async fn templates_lists_the_tenants_own() {
     assert!(r.stdout.contains("basic") && r.stdout.contains("no-tasks") && !r.stdout.contains("elsewhere"), "{r:?}");
     let j = h.yard(&["templates", "-o", "json"]).await.ok().json();
     assert!(j["templates"].as_array().unwrap().len() >= 7);
+
+    // Several to choose from: up shows the same table, on standard error, and asks for one.
+    let r = h.yard(&["up", "sb1"]).await;
+    assert_eq!(r.code, 2, "{r:?}");
+    let table = h.yard(&["templates"]).await.ok().stdout;
+    assert!(r.stdout.is_empty() && r.stderr.starts_with(&table), "{r:?}");
+    assert!(r.stderr.ends_with("yard: there are 7 templates to choose from: choose one of those above with --template NAME\n"), "{r:?}");
+    // run lists only those that take tasks.
+    let r = h.yard(&["run", "p"]).await;
+    assert!(r.code == 2 && r.stderr.contains("basic") && !r.stderr.contains("no-tasks") && r.stderr.contains("templates that take tasks"), "{r:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

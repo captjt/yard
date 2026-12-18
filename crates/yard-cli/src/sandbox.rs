@@ -27,9 +27,14 @@ pub async fn templates(api: &Api, out: &Out) -> R<i32> {
         out.raw(&got.raw);
         return Ok(exit::OK);
     }
-    let rows: Vec<Vec<String>> = got
-        .value
-        .templates
+    out.table(TEMPLATE_HEADER, &template_rows(&got.value.templates));
+    Ok(exit::OK)
+}
+
+const TEMPLATE_HEADER: &[&str] = &["NAME", "ISOLATION", "MAX", "TASKS", "AGENTS", "DESCRIPTION"];
+
+fn template_rows(templates: &[Template]) -> Vec<Vec<String>> {
+    templates
         .iter()
         .map(|t| {
             let agents: Vec<&str> = t.capabilities.agents.iter().map(|a| a.as_str()).collect();
@@ -42,14 +47,13 @@ pub async fn templates(api: &Api, out: &Out) -> R<i32> {
                 t.description.clone().unwrap_or_default(),
             ]
         })
-        .collect();
-    out.table(&["NAME", "ISOLATION", "MAX", "TASKS", "AGENTS", "DESCRIPTION"], &rows);
-    Ok(exit::OK)
+        .collect()
 }
 
 /// The template to make a sandbox from: the one named, or the tenant's only one (that takes
-/// tasks, when `for_tasks`).
-pub async fn pick_template(api: &Api, named: Option<&TemplateName>, for_tasks: bool) -> R<Template> {
+/// tasks, when `for_tasks`). With several, they're shown as `yard templates` shows them, so the
+/// reader can choose without another command.
+pub async fn pick_template(api: &Api, out: &Out, named: Option<&TemplateName>, for_tasks: bool) -> R<Template> {
     if let Some(t) = named {
         return Ok(api.json::<Template>(api.get(&format!("/v1/templates/{t}"))).await?.value);
     }
@@ -58,9 +62,10 @@ pub async fn pick_template(api: &Api, named: Option<&TemplateName>, for_tasks: b
     match fit.len() {
         1 => Ok(fit.into_iter().next().expect("one")),
         0 => Err(Fail::new(if for_tasks { "this tenant has no template that takes tasks" } else { "this tenant has no templates" })),
-        _ => {
-            let names: Vec<String> = fit.iter().map(|t| t.name.to_string()).collect();
-            Err(Fail::new(format!("there's more than one template: choose one with --template ({})", names.join(", "))).exit(exit::USAGE))
+        n => {
+            out.table_err(TEMPLATE_HEADER, &template_rows(&fit));
+            let which = if for_tasks { "that take tasks" } else { "to choose from" };
+            Err(Fail::new(format!("there are {n} templates {which}: choose one of those above with --template NAME")).exit(exit::USAGE))
         }
     }
 }
@@ -155,7 +160,7 @@ pub async fn up(api: &Api, out: &Out, a: UpArgs) -> R<i32> {
     let name = a.name.clone();
     let template = match &a.template {
         Some(t) => t.clone(),
-        None => pick_template(api, None, false).await?.name,
+        None => pick_template(api, out, None, false).await?.name,
     };
     let spec = spec(&a, template)?;
     let put = api.json::<Sandbox>(api.request(Method::PUT, &format!("/v1/sandboxes/{name}")).json(&spec)).await;

@@ -76,20 +76,12 @@ impl Out {
 
     /// Columns, each as wide as its widest cell. The last column isn't padded.
     pub fn table(&self, header: &[&str], rows: &[Vec<String>]) {
-        let n = header.len();
-        let mut widths: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
-        for r in rows {
-            for (i, c) in r.iter().enumerate().take(n) {
-                widths[i] = widths[i].max(visible_len(c));
-            }
-        }
-        let mut o = std::io::stdout().lock();
-        let head: Vec<String> = header.iter().map(|h| paint(self.color_out, h, Style::Bold)).collect();
-        let _ = writeln!(o, "{}", pad_row(&head, &widths));
-        for r in rows {
-            let _ = writeln!(o, "{}", pad_row(r, &widths));
-        }
-        let _ = o.flush();
+        write_table(&mut std::io::stdout().lock(), self.color_out, header, rows);
+    }
+
+    /// The same, on standard error: a table that comes with an error.
+    pub fn table_err(&self, header: &[&str], rows: &[Vec<String>]) {
+        write_table(&mut std::io::stderr().lock(), self.color_err, header, rows);
     }
 
     /// `key  value` lines, for one thing.
@@ -192,6 +184,22 @@ pub fn short(secs: u64) -> String {
 pub fn took(d: std::time::Duration) -> String {
     let s = d.as_secs();
     if s < 60 { format!("{:.1}s", d.as_secs_f64()) } else { format!("{}m{:02}s", s / 60, s % 60) }
+}
+
+fn write_table(o: &mut dyn Write, color: bool, header: &[&str], rows: &[Vec<String>]) {
+    let n = header.len();
+    let mut widths: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
+    for r in rows {
+        for (i, c) in r.iter().enumerate().take(n) {
+            widths[i] = widths[i].max(visible_len(c));
+        }
+    }
+    let head: Vec<String> = header.iter().map(|h| paint(color, h, Style::Bold)).collect();
+    let _ = writeln!(o, "{}", pad_row(&head, &widths));
+    for r in rows {
+        let _ = writeln!(o, "{}", pad_row(r, &widths));
+    }
+    let _ = o.flush();
 }
 
 #[cfg(test)]

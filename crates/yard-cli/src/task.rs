@@ -94,7 +94,7 @@ pub async fn run(api: &Api, out: &Out, a: RunArgs) -> R<i32> {
             }
             api.json::<Template>(api.get(&format!("/v1/templates/{}", s.template))).await?.value
         }
-        None => pick_template(api, a.template.as_ref(), true).await?,
+        None => pick_template(api, out, a.template.as_ref(), true).await?,
     };
     let agent = match &a.agent {
         Some(x) => x.clone(),
