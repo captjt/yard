@@ -44,6 +44,9 @@ rules:
   - apiGroups: [""]
     resources: [secrets]
     verbs: [get, list, watch]          # tokens: yard-controller token create makes them
+  - apiGroups: [""]
+    resources: [pods, pods/log]
+    verbs: [get, list]                 # yard-egress's decisions, for GET /v1/sandboxes/{name}/egress
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     verbs: [get, create, update]       # one controller at a time

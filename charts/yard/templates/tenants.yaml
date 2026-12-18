@@ -55,6 +55,9 @@ rules:
     resources: [pods]
     verbs: [get, list, watch]
   - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]                       # GET /v1/sandboxes/{name}/logs
+  - apiGroups: [""]
     resources: [persistentvolumeclaims]
     verbs: [get, list, watch, create, delete]
   - apiGroups: [""]
