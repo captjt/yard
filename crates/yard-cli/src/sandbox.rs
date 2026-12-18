@@ -186,7 +186,7 @@ pub async fn up(api: &Api, out: &Out, a: UpArgs) -> R<i32> {
         out.progress(format!("{name}: resuming it"));
         api.json::<Sandbox>(api.request(Method::POST, &format!("/v1/sandboxes/{name}/resume"))).await?;
     }
-    let ready = watch::sandbox(api, out, &name, Until::Ready, deadline(a.timeout)).await?;
+    let ready = watch::sandbox(api, out, &name, Until::Ready, deadline(a.timeout), None).await?;
     print_one(out, &ready);
     Ok(exit::OK)
 }
@@ -278,7 +278,7 @@ pub async fn resume(api: &Api, out: &Out, name: &SandboxName, wait: bool) -> R<i
         print_one(out, &got);
         return Ok(exit::OK);
     }
-    let ready = watch::sandbox(api, out, name, Until::Ready, None).await?;
+    let ready = watch::sandbox(api, out, name, Until::Ready, None, None).await?;
     print_one(out, &ready);
     Ok(exit::OK)
 }

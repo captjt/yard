@@ -59,8 +59,23 @@ async fn existing(api: &Api, name: &SandboxName) -> R<Option<Sandbox>> {
     }
 }
 
+/// What's left when yard stops before the task is made.
+async fn no_task(api: &Api, name: &SandboxName, made: bool) -> String {
+    let state = match existing(api, name).await {
+        Ok(Some(s)) => match s.position {
+            Some(p) => format!("{name} is still queued, position {p} in line for {}", s.template),
+            None => format!("{name} is {}", s.phase),
+        },
+        _ => format!("{name} may still be there (yard get {name})"),
+    };
+    let rm =
+        if made { format!("Remove it: yard rm {name} --delete") } else { format!("It was there before this run, so yard leaves it be (yard rm {name} --delete would remove it)") };
+    format!("no task was made. {state}. {rm}")
+}
+
 pub async fn run(api: &Api, out: &Out, a: RunArgs) -> R<i32> {
     let prompt = prompt(a.prompt.as_deref())?;
+    let mut stop = watch::interrupts()?;
     let task_labels = labels(&a.labels)?;
     let id = a.id.clone().unwrap_or_else(new_id);
     let name: SandboxName = match &a.sandbox {
@@ -88,37 +103,55 @@ pub async fn run(api: &Api, out: &Out, a: RunArgs) -> R<i32> {
     let create = SandboxSpec::new(template.name.clone());
 
     // 2. The repository, as a bundle. The repos route takes one only once the sandbox has a
-    // place (it answers 409 while it's queued), so yard waits for that first.
+    // place (it answers 409 while it's queued), so yard waits for that first, and the task is
+    // made only after it.
     let mut repo = None;
     if let Some(path) = &a.repo {
-        match &there {
-            None => {
-                let put = api.json::<Sandbox>(api.request(Method::PUT, &format!("/v1/sandboxes/{name}")).json(&create)).await;
-                match put {
-                    Ok(g) if g.status == 201 => out.progress(format!("{name}: made from {}", template.name)),
-                    Ok(_) => {}
-                    // Made meanwhile with another spec: a task only needs it to be there.
-                    Err(f) if f.is("spec_mismatch") => {}
-                    Err(f) => return Err(f),
+        let mut made = false;
+        let now: Sandbox = match &there {
+            None => match api.json::<Sandbox>(api.request(Method::PUT, &format!("/v1/sandboxes/{name}")).json(&create)).await {
+                Ok(g) => {
+                    if g.status == 201 {
+                        made = true;
+                        out.progress(format!("{name}: made from {}", template.name));
+                    }
+                    g.value
                 }
-            }
+                // Made meanwhile with another spec: a task only needs it to be there.
+                Err(f) if f.is("spec_mismatch") => existing(api, &name).await?.ok_or(f)?,
+                Err(f) => return Err(f),
+            },
             Some(s) if matches!(s.phase, Phase::Released | Phase::Failed) => {
                 out.progress(format!("{name}: resuming it ({})", s.phase));
-                api.json::<Sandbox>(api.request(Method::POST, &format!("/v1/sandboxes/{name}/resume"))).await?;
+                api.json::<Sandbox>(api.request(Method::POST, &format!("/v1/sandboxes/{name}/resume"))).await?.value
             }
-            Some(_) => {}
+            Some(s) => s.clone(),
+        };
+        if a.detach && now.phase == Phase::Queued {
+            out.progress(format!(
+                "{name} is queued, and the repository must go in before the task can be made: yard waits for its place, pushes, makes the task, and then detaches"
+            ));
         }
-        let placed = tokio::select! {
-            r = watch::sandbox(api, out, &name, Until::Placed, deadline(a.timeout)) => r,
-            _ = tokio::signal::ctrl_c() => {
-                out.progress(format!("\nyard: stopped before the task was made; {name} carries on (yard get {name})"));
+        let mut branches = a.branches.clone();
+        branches.extra.extend(a.git_ref.iter().map(|r| r.to_string()));
+        let pushed = tokio::select! {
+            r = async {
+                watch::sandbox(api, out, &name, Until::Placed, deadline(a.timeout), Some("the repository goes in once it has a place, and then the task is made")).await?;
+                git::push(api, out, &name, Some(path), a.repo_name.clone(), &branches).await
+            } => r,
+            _ = stop.recv() => {
+                out.progress(format!("\nyard: stopped: {}", no_task(api, &name, made).await));
                 return Ok(exit::INTERRUPTED);
             }
         };
-        placed?;
-        let mut branches = a.branches.clone();
-        branches.extra.extend(a.git_ref.iter().map(|r| r.to_string()));
-        repo = Some(git::push(api, out, &name, Some(path), a.repo_name.clone(), &branches).await?);
+        repo = match pushed {
+            Ok(r) => Some(r),
+            Err(mut f) if f.exit == exit::GAVE_UP => {
+                f.message = format!("gave up waiting: {}", no_task(api, &name, made).await);
+                return Err(f);
+            }
+            Err(f) => return Err(f),
+        };
     } else if !a.branches.extra.is_empty() || a.branches.all_branches {
         return Err(Fail::new("--branch and --all-branches need --repo").exit(exit::USAGE));
     }
@@ -126,7 +159,13 @@ pub async fn run(api: &Api, out: &Out, a: RunArgs) -> R<i32> {
     // 3. The task.
     let spec = TaskSpec { sandbox: name.clone(), create: Some(create), agent, prompt, repo, git_ref: a.git_ref.clone(), labels: task_labels };
     spec.validate().map_err(|e| Fail::new(e.to_string()).exit(exit::USAGE))?;
-    let put = api.json::<Task>(api.request(Method::PUT, &format!("/v1/tasks/{id}")).json(&spec)).await;
+    let put = tokio::select! {
+        r = api.json::<Task>(api.request(Method::PUT, &format!("/v1/tasks/{id}")).json(&spec)) => r,
+        _ = stop.recv() => {
+            out.progress(format!("\nyard: stopped while task {id} was being made: it may be there (yard task {id}), and yard cancel {id} stops it"));
+            return Ok(exit::INTERRUPTED);
+        }
+    };
     let made = match put {
         Ok(g) => g,
         Err(mut f) if f.is("spec_mismatch") => {
@@ -141,6 +180,9 @@ pub async fn run(api: &Api, out: &Out, a: RunArgs) -> R<i32> {
         out.progress(format!("{id}: already there ({})", made.value.phase));
     }
     if a.detach {
+        if made.value.phase == yard_types::TaskPhase::Queued {
+            out.progress(watch::task_line(out, &made.value, Instant::now()));
+        }
         print_task(out, &made);
         out.progress(format!("follow it: yard task {id} --follow"));
         return Ok(exit::OK);
@@ -148,7 +190,7 @@ pub async fn run(api: &Api, out: &Out, a: RunArgs) -> R<i32> {
 
     let followed = tokio::select! {
         r = watch::task(api, out, &id, deadline(a.timeout)) => r,
-        _ = tokio::signal::ctrl_c() => {
+        _ = stop.recv() => {
             out.progress(format!("\nyard: {id} carries on in {name}. Follow it: yard task {id} --follow. Cancel it: yard cancel {id}"));
             return Ok(exit::INTERRUPTED);
         }
@@ -158,7 +200,13 @@ pub async fn run(api: &Api, out: &Out, a: RunArgs) -> R<i32> {
     let code = watch::task_exit(t.phase);
     if code == exit::OK && t.branch.is_some() {
         match (&a.repo, a.fetch) {
-            (Some(path), true) => git::fetch(api, out, &id, Some(path)).await?,
+            (Some(path), true) => tokio::select! {
+                r = git::fetch(api, out, &id, Some(path)) => r?,
+                _ = stop.recv() => {
+                    out.progress(format!("\nyard: stopped: {id} is done; its commits: yard fetch {id} {}", path.display()));
+                    return Ok(exit::INTERRUPTED);
+                }
+            },
             (Some(path), false) => out.progress(format!("its commits: yard fetch {id} {}", path.display())),
             _ => {}
         }

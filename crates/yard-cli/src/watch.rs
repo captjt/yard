@@ -105,7 +105,16 @@ pub enum Until {
 }
 
 /// Follows a sandbox until it's `until`, printing each phase it passes through once.
-pub async fn sandbox(api: &Api, out: &Out, name: &SandboxName, until: Until, deadline: Option<Instant>) -> R<Got<Sandbox>> {
+/// Ctrl-C from now on. One pressed while nothing is waiting for it is kept for the next wait,
+/// not lost (and, once yard watches for it, it no longer stops yard by itself).
+pub fn interrupts() -> R<tokio::signal::unix::Signal> {
+    use tokio::signal::unix::{SignalKind, signal};
+    signal(SignalKind::interrupt()).map_err(|e| Fail::new(format!("can't watch for Ctrl-C: {e}")))
+}
+
+/// Waits for sandbox `name` to be `until`, printing each phase (and place in line) once.
+/// `queued` says, on each line in the queue, what waits on it.
+pub async fn sandbox(api: &Api, out: &Out, name: &SandboxName, until: Until, deadline: Option<Instant>, queued: Option<&str>) -> R<Got<Sandbox>> {
     let t0 = Instant::now();
     let mut cursor = cursor_now(api).await?;
     let mut last: Option<(Phase, Option<u32>)> = None;
@@ -126,6 +135,9 @@ pub async fn sandbox(api: &Api, out: &Out, name: &SandboxName, until: Until, dea
             let mut line = format!("{name}: {}", out.paint_err(s.phase.as_str(), crate::out::phase_style(s.phase)));
             if let Some(p) = s.position {
                 line.push_str(&format!(" (position {p} in line for {})", s.template));
+            }
+            if let (Phase::Queued, Some(why)) = (s.phase, queued) {
+                line.push_str(&format!(": {why}"));
             }
             if s.phase == Phase::Ready {
                 line.push_str(&format!(" in {}", took(t0.elapsed())));

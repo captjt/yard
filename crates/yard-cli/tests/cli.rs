@@ -862,6 +862,16 @@ async fn screen_and_say_reach_the_tasks_agent() {
     assert!(r.stderr.contains("(wrong_phase)"), "{r:?}");
 }
 
+/// The end of a run whose standard error was read up to `seen`.
+async fn finish_after(child: tokio::process::Child, mut err: tokio::process::ChildStderr, seen: String) -> Run {
+    let mut rest = String::new();
+    err.read_to_string(&mut rest).await.unwrap();
+    let mut r = finish(child).await;
+    r.stderr = format!("{seen}{rest}{}", r.stderr);
+    no_secret(&r);
+    r
+}
+
 /// The refs a push's receipt says went in, sorted.
 fn heads(receipt: &serde_json::Value) -> Vec<String> {
     let mut v: Vec<String> = receipt["heads"].as_array().unwrap().iter().map(|h| h["name"].as_str().unwrap().to_string()).collect();
@@ -926,4 +936,62 @@ async fn fetch_refuses_a_malformed_commit_from_the_sandbox() {
     assert!(r.stderr.contains("missingEmail") && r.stderr.contains("nothing was fetched"), "{r:?}");
     let has = std::process::Command::new("git").arg("-C").arg(&app).args(["rev-parse", "--verify", "--quiet", "refs/heads/yard/t1"]).status().unwrap();
     assert!(!has.success(), "yard/t1 was made");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_with_a_repository_waits_for_its_sandboxs_place_even_detached() {
+    let h = setup().await;
+    let app = repo(&h.dir);
+    h.yard(&["up", "first", "--template", "small"]).await.ok();
+    let mut child = h.command(&["run", "p", "--template", "small", "--sandbox", "sb-q", "--repo", &app.to_string_lossy(), "--id", "tq", "--detach"]).spawn().unwrap();
+    let mut err = child.stderr.take().unwrap();
+    let mut seen = String::new();
+    wait_for_line(&mut err, &mut seen, "sb-q: queued (position 1 in line for small): the repository goes in once it has a place, and then the task is made").await;
+    assert!(
+        seen.contains("sb-q is queued, and the repository must go in before the task can be made: yard waits for its place, pushes, makes the task, and then detaches"),
+        "{seen}"
+    );
+    assert!(!seen.contains("tq: made"), "{seen}");
+    h.yard(&["rm", "first", "--delete"]).await.ok();
+    let r = finish_after(child, err, seen).await;
+    assert_eq!(r.code, 0, "{r:?}");
+    let (pushed, made) = (r.stderr.find("pushing").unwrap(), r.stderr.find("tq: made").unwrap());
+    assert!(pushed < made, "{r:?}");
+    assert!(r.stdout.contains("tq") && r.stderr.contains("follow it: yard task tq --follow"), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ctrl_c_before_the_task_is_made_says_no_task_was_made() {
+    let h = setup().await;
+    let app = repo(&h.dir);
+    h.yard(&["up", "first", "--template", "small"]).await.ok();
+    let mut child = h.command(&["run", "p", "--template", "small", "--sandbox", "sb-q", "--repo", &app.to_string_lossy(), "--id", "tq"]).spawn().unwrap();
+    let mut err = child.stderr.take().unwrap();
+    let mut seen = String::new();
+    wait_for_line(&mut err, &mut seen, "sb-q: queued (position 1").await;
+    interrupt(&child);
+    let r = finish_after(child, err, seen).await;
+    assert_eq!(r.code, 130, "{r:?}");
+    assert!(r.stderr.contains("no task was made. sb-q is still queued, position 1 in line for small. Remove it: yard rm sb-q --delete"), "{r:?}");
+    let r = h.yard(&["task", "tq"]).await;
+    assert!(r.stderr.contains("(not_found)"), "{r:?}");
+    assert_eq!(h.yard(&["get", "sb-q", "-o", "json"]).await.ok().json()["phase"], "queued");
+
+    // A sandbox that was there before is left be, and said so.
+    let mut child = h.command(&["run", "p", "--sandbox", "sb-q", "--repo", &app.to_string_lossy(), "--id", "tq"]).spawn().unwrap();
+    let mut err = child.stderr.take().unwrap();
+    let mut seen = String::new();
+    wait_for_line(&mut err, &mut seen, "sb-q: queued (position 1").await;
+    interrupt(&child);
+    let r = finish_after(child, err, seen).await;
+    assert!(r.code == 130 && r.stderr.contains("It was there before this run, so yard leaves it be"), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn detach_without_a_repository_returns_at_once_and_the_task_shows_the_queue() {
+    let h = setup().await;
+    h.yard(&["up", "first", "--template", "small"]).await.ok();
+    let r = h.yard(&["run", "p", "--template", "small", "--sandbox", "sb-q", "--id", "tq", "--detach"]).await.ok();
+    assert!(r.stderr.contains("tq: queued (sandbox sb-q is position 1 in line)"), "{r:?}");
+    assert!(r.stdout.contains("queued (1)"), "{r:?}");
 }
