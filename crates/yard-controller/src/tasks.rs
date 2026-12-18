@@ -820,6 +820,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pod_that_dies_while_its_template_is_gone_interrupts_its_agents_task() {
+        let mut w = World::new();
+        delivered(&mut w, "a", "t1").await;
+        w.act(|tx| tx.create_task(&id("t2"), &spec("a"))).await.unwrap();
+        w.templates.remove(&"t".parse::<yard_types::TemplateName>().unwrap());
+        w.act(|tx| {
+            tx.restart(&n("a"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(w.phase("a"), Phase::Failed);
+        assert_eq!(phase(&w, "t1"), (TaskPhase::Failed, Some(task_reasons::INTERRUPTED.into())), "its agent had it");
+        assert_eq!(phase(&w, "t2"), (TaskPhase::Failed, Some(task_reasons::SANDBOX_FAILED.into())), "never delivered");
+    }
+
+    #[tokio::test]
     async fn a_task_cut_off_is_never_called_done() {
         let mut w = World::new();
         let (uid, generation) = delivered(&mut w, "a", "t1").await;
