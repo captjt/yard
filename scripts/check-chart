@@ -5,7 +5,8 @@
 # 2. helm lint passes, with the defaults and with the kind cluster's values
 # 3. it renders with both, with an ingress, and with DNS on the node; installed into a namespace
 #    not called yard-system nothing it renders says yard-system; what an uninstall must leave
-#    (each tenant's namespace, YardTenant and sandbox policies) is kept; bad values are refused
+#    (each tenant's namespace, YardTenant and sandbox policies) is kept; bad values, and a Kubernetes
+#    older than the chart's kubeVersion, are refused
 # 4. the CRDs it renders are the ones yard-controller's types generate
 set -euo pipefail
 cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
@@ -58,6 +59,9 @@ done
 for bad in 'sandboxes.dns.to=[]' 'sandboxes.dns.ports=[]'; do
 	if render --values "$KIND_VALUES" --set-json "$bad" >/dev/null 2>&1; then fail "--set-json $bad renders; it should be refused"; fi
 done
+# The floor, Kubernetes 1.33: the oldest the client library (kube 5.3) is tested against.
+render --kube-version 1.33.0 >/dev/null || fail "Kubernetes 1.33 is refused; it's the chart's floor"
+if render --kube-version 1.32.0 >/dev/null 2>&1; then fail "Kubernetes 1.32 renders; the chart's floor is 1.33"; fi
 
 # 4. the CRDs: each document the chart's crds/ gives, against yard-controller crds
 awk '/^# Source: yard\/crds\// { p = 1; next } /^---/ { p = 0 } p' "$out/default.yaml" | jq -S -s 'sort_by(.metadata.name)' >"$out/rendered-crds.json"

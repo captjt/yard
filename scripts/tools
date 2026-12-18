@@ -2,9 +2,10 @@
 # Pinned tools, installed into .bin/ at the repository root and checked against their checksums.
 # Prints the tool's path, installing it first if it's missing or another version.
 #
-#   scripts/tools helm
+#   scripts/tools helm|kind
 #
-# helm's checksums are the ones Helm publishes beside each tarball, and in its release notes.
+# helm's checksums are the ones Helm publishes beside each tarball, and in its release notes; kind's
+# are the ones kind publishes beside each binary on its GitHub release (kind-OS-ARCH.sha256sum).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,6 +18,17 @@ helm_sha256() {
 	darwin-amd64) echo 5507653dc84c6df03802241446486777b421737ea15cf16f5bc59db8b31244fe ;;
 	linux-amd64) echo 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656 ;;
 	linux-arm64) echo 4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637 ;;
+	*) return 1 ;;
+	esac
+}
+
+KIND_VERSION=v0.33.0
+kind_sha256() {
+	case $1 in
+	darwin-arm64) echo 0c8c7dbe5e23594a198b786c4bc13dacc101fa6196b0cb0b23a1ca44e61f4b4f ;;
+	darwin-amd64) echo 5a99f26f57246dc9319dd294803313197a0f34d33c525b3ea8b655db5916ece0 ;;
+	linux-amd64) echo aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d ;;
+	linux-arm64) echo 20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2 ;;
 	*) return 1 ;;
 	esac
 }
@@ -57,10 +69,29 @@ helm() {
 	echo "$bin"
 }
 
+kind() {
+	local bin="$BIN/kind" p sum
+	if [[ -x "$bin" ]] && [[ "$("$bin" version 2>/dev/null | awk '{ print $2 }')" == "$KIND_VERSION" ]]; then
+		echo "$bin"
+		return
+	fi
+	p=$(platform)
+	sum=$(kind_sha256 "$p") || die "no pinned kind checksum for $p"
+	dir=$(mktemp -d) # global: the trap runs after this function returns
+	trap 'rm -rf "$dir"' EXIT
+	echo "scripts/tools: installing kind $KIND_VERSION into .bin/" >&2
+	curl -fsSL -o "$dir/kind" "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-$p"
+	[[ "$(sha256 "$dir/kind")" == "$sum" ]] || die "kind-$p $KIND_VERSION doesn't match its pinned checksum"
+	mkdir -p "$BIN"
+	install -m 0755 "$dir/kind" "$bin"
+	echo "$bin"
+}
+
 case "${1:-}" in
 helm) helm ;;
+kind) kind ;;
 *)
-	echo "usage: scripts/tools helm" >&2
+	echo "usage: scripts/tools helm|kind" >&2
 	exit 2
 	;;
 esac

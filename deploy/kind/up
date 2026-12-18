@@ -21,15 +21,14 @@
 #      and .tmp/kind/target.json, which `yard-conformance --target` reads. yard-controller mints
 #      them: built here, or with --images released, the one in the system image, run in Docker
 #
-# Only .bin/kind, .bin/helm, .kube/config and Docker: never ~/.kube/config. kind is installed into
-# .bin/ with `go install` when it's missing, helm by scripts/tools. The API has no TLS: it listens on 127.0.0.1 only.
+# Only .bin/kind, .bin/helm, .kube/config and Docker: never ~/.kube/config. scripts/tools installs
+# kind and helm into .bin/, each a pinned release checked against its checksum, so nothing needs Go.
+# The API has no TLS: it listens on 127.0.0.1 only.
 # Removing it all: .bin/kind delete cluster --name yard --kubeconfig .kube/config
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 HERE="$ROOT/deploy/kind"
-KIND="$ROOT/.bin/kind"
-KIND_VERSION=v0.33.0
 CLUSTER=yard
 NODE=$CLUSTER-control-plane
 NS=yard-system
@@ -83,11 +82,7 @@ sha512() { if command -v sha512sum >/dev/null; then sha512sum "$1"; else shasum 
 docker info >/dev/null 2>&1 || die "Docker isn't running"
 command -v kubectl >/dev/null || die "kubectl isn't installed"
 [[ $images == released ]] || command -v cargo >/dev/null || die "cargo isn't installed (tokens are minted with yard-controller, built here; or use --images released)"
-if [[ ! -x "$KIND" ]]; then
-	command -v go >/dev/null || die "no .bin/kind: install kind $KIND_VERSION there (GOBIN=\"\$PWD/.bin\" go install sigs.k8s.io/kind@$KIND_VERSION)"
-	say "installing kind $KIND_VERSION into .bin/"
-	GOBIN="$ROOT/.bin" go install "sigs.k8s.io/kind@$KIND_VERSION"
-fi
+KIND=$("$ROOT/scripts/tools" kind)
 HELM=$("$ROOT/scripts/tools" helm)
 
 # ---------------------------------------------------------------- 1. the cluster
