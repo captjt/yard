@@ -275,7 +275,8 @@ impl fmt::Display for Report {
 /// Which cases to run. A case left out by `skip` or `slow` is reported as skipped, with why.
 #[derive(Clone, Debug, Default)]
 pub struct Filter {
-    /// Only these groups (all, when empty).
+    /// Only these groups (all, when empty). A case is in each group `--list` shows for it: its own,
+    /// and those whose hooks it needs.
     pub groups: Vec<Group>,
     /// Only IDs starting with one of these (all, when empty).
     pub prefixes: Vec<String>,
@@ -287,7 +288,7 @@ pub struct Filter {
 
 impl Filter {
     fn keeps(&self, c: &Case) -> bool {
-        (self.groups.is_empty() || self.groups.contains(&c.group)) && (self.prefixes.is_empty() || self.prefixes.iter().any(|p| c.id.starts_with(p.as_str())))
+        (self.groups.is_empty() || c.groups().iter().any(|g| self.groups.contains(g))) && (self.prefixes.is_empty() || self.prefixes.iter().any(|p| c.id.starts_with(p.as_str())))
     }
 
     /// Why a kept case isn't run.
@@ -389,6 +390,28 @@ mod tests {
         assert_eq!(ids.len(), before, "two cases share an ID");
         for id in ids {
             assert!(id.parse::<yard_types::LabelValue>().is_ok(), "{id} isn't a label value: each case labels what it makes with its ID");
+        }
+    }
+
+    /// `--group agent` ran 7 of the 10 cases `--list` shows under agent, and said "7 passed, 0
+    /// failed, 0 skipped": the three whose own group is timing or faults were left out unsaid.
+    #[test]
+    fn a_group_runs_every_case_listed_under_it() {
+        let all = cases();
+        for g in [Group::Core, Group::Agent, Group::Timing, Group::Faults] {
+            let filter = Filter { groups: vec![g], ..Filter::default() };
+            let kept: BTreeSet<&str> = all.iter().filter(|c| filter.keeps(c)).map(|c| c.id.as_str()).collect();
+            let listed: BTreeSet<&str> = all.iter().filter(|c| c.groups().contains(&g)).map(|c| c.id.as_str()).collect();
+            assert_eq!(kept, listed, "--group {}", g.as_str());
+        }
+        let agent = Filter { groups: vec![Group::Agent], ..Filter::default() };
+        assert!(all.iter().any(|c| c.group != Group::Agent && agent.keeps(c)), "a case that needs the agent's hooks runs with --group agent");
+        // One the group holds but can't run without --slow is reported, with why: never dropped.
+        let timing = Filter { groups: vec![Group::Timing], ..Filter::default() };
+        let slow: Vec<&Case> = all.iter().filter(|c| c.slow && timing.keeps(c)).collect();
+        assert!(!slow.is_empty());
+        for c in slow {
+            assert_eq!(timing.holds_back(c).as_deref(), Some("slow: --slow runs it"), "{}", c.id);
         }
     }
 
