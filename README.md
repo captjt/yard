@@ -133,7 +133,7 @@ moves it through its phases; deckhand, beside Rex in the sandbox, does the work.
 - **Delivered once.** deckhand writes the task's journal to the sandbox's volume before it types
   anything, and types a prompt at most once, whatever restarts. Cut off before the typing began,
   the task is delivered in the next pod; cut off while it was typed, it's `interrupted`, and it's
-  never typed again.
+  never typed again, though the agent may have taken that one typing.
 - **A worktree each.** A task with a repository works in `~/work/.tasks/<id>`, on the branch
   `yard/<id>`, made from origin's branch (or its HEAD). `GET /v1/tasks/{id}/bundle` is that
   branch's commits since the repository was given, as a git bundle, or 204 when there are none.
