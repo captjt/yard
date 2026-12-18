@@ -3,8 +3,8 @@ name: yard
 description: Sandboxes for coding agents on Kubernetes, each a Rex server, behind one API.
 type: application
 # Yard's version, from the workspace's Cargo.toml: scripts/ci checks the two are the same.
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.1.0-rc.1
+appVersion: "0.1.0-rc.1"
 # The oldest Kubernetes the client library (kube 5.3) is tested against. Yard itself has run only
 # on 1.37, kind's.
 kubeVersion: ">=1.33.0-0"
@@ -25,6 +25,7 @@ sources:
 annotations:
   artifacthub.io/license: Apache-2.0
   artifacthub.io/category: ai-machine-learning
+  artifacthub.io/prerelease: "true"
   artifacthub.io/links: |
     - name: Documentation
       url: https://github.com/captjt/yard/tree/main/docs
@@ -32,12 +33,12 @@ annotations:
       url: https://github.com/captjt/yard/issues
   artifacthub.io/images: |
     - name: yard-system
-      image: ghcr.io/captjt/yard-system:0.1.0
+      image: ghcr.io/captjt/yard-system:0.1.0-rc.1
       platforms:
         - linux/amd64
         - linux/arm64
     - name: yard-base
-      image: ghcr.io/captjt/yard-base:0.1.0
+      image: ghcr.io/captjt/yard-base:0.1.0-rc.1
       platforms:
         - linux/amd64
         - linux/arm64
