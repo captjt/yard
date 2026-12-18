@@ -6,7 +6,8 @@
 #
 #   sh install.sh [--version vX.Y.Z] [--dir DIR]
 #
-# Without --version, the latest release. Each release carries this script as install.sh.
+# Without --version, the latest release, which is never a pre-release (v0.1.0-rc.1): one of those is
+# installed only by name. Each release carries this script as install.sh.
 # YARD_RELEASE_URL, for testing, is where releases' files are instead (<url>/<version>/<file>).
 set -eu
 
@@ -32,7 +33,7 @@ while [ $# -gt 0 ]; do
 		shift 2
 		;;
 	-h | --help)
-		sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+		sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'
 		exit 0
 		;;
 	*) die "unknown argument $1 (try --help)" ;;
@@ -61,8 +62,18 @@ arm64 | aarch64) arch=arm64 ;;
 esac
 
 if [ -z "$version" ] && [ -z "${YARD_RELEASE_URL:-}" ]; then
-	latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest") || die "couldn't find the latest release"
-	version=${latest##*/}
+	# GitHub's latest release is the newest that isn't a pre-release. With none, it sends the list
+	# of releases instead; the newest of those, if any, is a pre-release, taken only by name.
+	latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest") || die "couldn't reach github.com for the latest release"
+	case $latest in
+	*/releases/tag/*) version=${latest##*/} ;;
+	*)
+		newest=$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=1" 2>/dev/null |
+			tr ',' '\n' | tr '{' '\n' | sed -n 's/^ *"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1) || true
+		[ -n "$newest" ] || die "Yard has no release yet (https://github.com/$REPO/releases)"
+		die "Yard has no stable release yet; the newest is the pre-release $newest. Install it by name: --version $newest"
+		;;
+	esac
 fi
 [ -n "$version" ] || die "with YARD_RELEASE_URL, give --version"
 case $version in

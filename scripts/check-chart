@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The chart's gates, run by scripts/ci:
 #
-# 1. its version and appVersion are Yard's ([workspace.package] version in Cargo.toml)
+# 1. its version and appVersion are Yard's ([workspace.package] version in Cargo.toml), and
+#    artifacthub.io/prerelease is "true" for a pre-release (such as 0.1.0-rc.1) and absent otherwise
 # 2. helm lint passes, with the defaults and with the kind cluster's values
 # 3. it renders with both, with an ingress, and with DNS on the node; installed into a namespace
 #    not called yard-system nothing it renders says yard-system; what an uninstall must leave
@@ -29,6 +30,12 @@ chart_version=$(awk '/^version:/ { print $2 }' "$CHART/Chart.yaml")
 app_version=$(awk '/^appVersion:/ { gsub(/"/, "", $2); print $2 }' "$CHART/Chart.yaml")
 [[ "$chart_version" == "$version" ]] || fail "$CHART/Chart.yaml version is $chart_version; Yard's is $version"
 [[ "$app_version" == "$version" ]] || fail "$CHART/Chart.yaml appVersion is $app_version; Yard's is $version"
+prerelease=$(awk '/^  artifacthub\.io\/prerelease:/ { gsub(/"/, "", $2); print $2 }' "$CHART/Chart.yaml")
+if [[ "$version" == *-* ]]; then
+	[[ "$prerelease" == true ]] || fail "Yard $version is a pre-release, so Chart.yaml's artifacthub.io/prerelease is to be \"true\", not ${prerelease:-absent} (scripts/release bump sets it)"
+else
+	[[ -z "$prerelease" ]] || fail "Yard $version isn't a pre-release, so Chart.yaml has no artifacthub.io/prerelease (scripts/release bump takes it out)"
+fi
 
 # 2. lint
 "$HELM" lint --quiet --strict "$CHART" >/dev/null

@@ -7,6 +7,12 @@
 #       or each named), this machine's binaries and Linux's for docker's CPU, the chart, the
 #       assets, SHA256SUMS, the notes
 #
+#   scripts/release bump VERSION
+#       makes Yard VERSION (X.Y.Z, or X.Y.Z-PRE such as 0.1.0-rc.1): Cargo.toml, Yard's crates in
+#       Cargo.lock, and Chart.yaml's version, appVersion, images and artifacthub.io/prerelease
+#       ("true" for a pre-release, absent otherwise). Runs scripts/check-chart, and lists the
+#       tracked pages that still name the old version; it edits no prose, and commits and tags
+#       nothing
 #   scripts/release check-tag TAG          the tag is v<version>, Yard's version from Cargo.toml
 #   scripts/release login USER              docker and helm log in to the registry's host, with
 #                                           the token on standard input (never an argument)
@@ -29,8 +35,8 @@
 #                                           LICENSE, THIRD-PARTY-NOTICES
 #   scripts/release sums                    dist/SHA256SUMS, over the tarballs and assets
 #   scripts/release notes                   dist/notes.md
-#   scripts/release draft TAG               a draft GitHub release with dist/'s files; a person
-#                                           publishes it
+#   scripts/release draft TAG               a draft GitHub release with dist/'s files, marked a
+#                                           pre-release for a pre-release; a person publishes it
 #
 # Where images live is the chart's registry: (charts/yard/values.yaml), the one place it's named.
 # yard-base carries Rex and Claude Code, so it's built always but published only when
@@ -57,6 +63,8 @@ REGISTRY=$(registry)
 [[ -n "$REGISTRY" ]] || die "no registry: in $CHART/values.yaml"
 REVISION=$(git rev-parse HEAD)
 publish_base() { [[ "${YARD_PUBLISH_BASE:-false}" == true ]]; }
+# A pre-release, such as 0.1.0-rc.1: GitHub, Helm, Artifact Hub and install.sh take it only by name.
+prerelease() { [[ "$1" == *-* ]]; }
 
 # The Linux binaries are built in Debian 12's image, whatever machine runs the step: the glibc
 # they're linked against is the oldest they run on, and the runners' own is newer (Ubuntu 24.04's
@@ -84,6 +92,47 @@ login() { # USER, the token on stdin
 	printf '%s' "$token" | docker login "$host" --username "$1" --password-stdin >/dev/null
 	printf '%s' "$token" | "$helm" registry login "$host" --username "$1" --password-stdin >/dev/null
 	say "logged in to $host"
+}
+
+bump() { # VERSION
+	local new=$1 old=$VERSION pre="" pages
+	[[ "$new" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] ||
+		die "$new isn't a version: X.Y.Z, or X.Y.Z-PRE such as 0.1.0-rc.1, without a v"
+	[[ "$new" != "$old" ]] || die "Yard is already $new"
+	[[ -z "$(git status --porcelain -- Cargo.toml Cargo.lock "$CHART/Chart.yaml")" ]] ||
+		die "Cargo.toml, Cargo.lock or Chart.yaml has changes not committed: a bump is to be its own change"
+	! prerelease "$new" || pre=true
+
+	# Cargo.toml's [workspace.package], which every crate takes, then Yard's own crates in Cargo.lock.
+	local out
+	out=$(awk -v v="$new" '
+		/^\[/ { p = ($0 == "[workspace.package]") }
+		p && !done && /^version *=/ { print "version = \"" v "\""; done = 1; next }
+		{ print }' "$ROOT/Cargo.toml")
+	printf '%s\n' "$out" >"$ROOT/Cargo.toml"
+	[[ "$(version)" == "$new" ]] || die "Cargo.toml's [workspace.package] version didn't become $new"
+	cargo update -q --workspace --offline || die "cargo update --workspace --offline failed"
+
+	# The chart: its version, appVersion, the images Artifact Hub lists, and whether it's a pre-release.
+	out=$(awk -v old="$old" -v new="$new" -v pre="$pre" '
+		/^  artifacthub\.io\/prerelease:/ { next }
+		$0 == "version: " old { print "version: " new; next }
+		$0 == "appVersion: \"" old "\"" { print "appVersion: \"" new "\""; next }
+		/^      image: / && substr($0, length($0) - length(old)) == ":" old {
+			print substr($0, 1, length($0) - length(old)) new; next
+		}
+		{ print }
+		/^  artifacthub\.io\/category:/ && pre { print "  artifacthub.io/prerelease: \"true\"" }' "$CHART/Chart.yaml")
+	printf '%s\n' "$out" >"$CHART/Chart.yaml"
+	"$ROOT/scripts/check-chart" >/dev/null || die "Chart.yaml isn't right for $new (check-chart, above): Cargo.toml, Cargo.lock and Chart.yaml are as the bump left them"
+
+	say "Yard is $new: Cargo.toml, Yard's crates in Cargo.lock, and Chart.yaml's version, appVersion, images and artifacthub.io/prerelease (${pre:-absent}). check-chart passes; nothing is committed or tagged"
+	# The pages: Markdown and GitHub's forms. 0.1.0 is named by "0.1.0," or "v0.1.0/", not "0.1.0-rc.1".
+	pages=$(git grep -nE "(^|[^0-9.])${old//./\\.}([^-0-9.]|\\.([^0-9]|$)|$)" -- '*.md' '.github/' || true)
+	if [[ -n "$pages" ]]; then
+		say "these pages still name $old; they're prose, to change by hand or leave:"
+		echo "$pages" >&2
+	fi
 }
 
 check_tag() {
@@ -304,9 +353,13 @@ notes() {
 	else
 		base_line="The sandbox image, yard-base, isn't published: it carries Rex and Claude Code, whose terms come first. Build it from \`images/Dockerfile\` (its default target), push it where your cluster can pull it, and set the chart's \`images.base\`."
 	fi
+	local first="Yard $VERSION."
+	if prerelease "$VERSION"; then
+		first="Yard $VERSION, a pre-release of ${VERSION%%-*}: for trying before ${VERSION%%-*} itself. Nothing installs it unless it's named, as below."
+	fi
 	mkdir -p "$DIST"
 	cat >"$DIST/notes.md" <<EOF
-Yard $VERSION.
+$first
 
 ## Install
 
@@ -329,19 +382,21 @@ $base_line
 
 ## Files
 
-Yard is licensed under the Apache License 2.0: \`LICENSE\`, which each tarball and the chart also carry. \`THIRD-PARTY-NOTICES\` holds the licences of the crates Yard is built from; each tarball, yard-system and yard-fake carry it too. yard-base, if you build it, holds Debian, Rex and Claude Code under their own terms.
+Yard is licensed under the Apache License 2.0: \`LICENSE\`, which each tarball and the chart also carry. \`THIRD-PARTY-NOTICES\` holds the licences of the crates Yard is built from; each tarball, yard-system and yard-fake carry it too. yard-base holds Debian, Rex and Claude Code under their own terms.
 
-The tarballs hold \`yard\`, \`yard-controller\`, \`yard-fake\` and \`yard-conformance\` for Linux and macOS; \`SHA256SUMS\` checks them and the rest. The Linux ones need glibc $GLIBC_FLOOR or newer: Debian 12, Ubuntu 22.04, RHEL 9 and later. \`install.sh\` installs the one for your machine into \`~/.local/bin\`, checked against \`SHA256SUMS\`: \`curl -fsSL https://github.com/captjt/yard/releases/download/v$VERSION/install.sh | sh\`. \`openapi.json\` is API v0.
+The tarballs hold \`yard\`, \`yard-controller\`, \`yard-fake\` and \`yard-conformance\` for Linux and macOS; \`SHA256SUMS\` checks them and the rest. The Linux ones need glibc $GLIBC_FLOOR or newer: Debian 12, Ubuntu 22.04, RHEL 9 and later. \`install.sh\` installs the one for your machine into \`~/.local/bin\`, checked against \`SHA256SUMS\`: \`curl -fsSL https://github.com/captjt/yard/releases/download/v$VERSION/install.sh | sh -s -- --version v$VERSION\`. \`openapi.json\` is API v0.
 EOF
 	say "dist/notes.md"
 }
 
 draft() { # TAG
-	local tag=$1
+	local tag=$1 pre=()
 	check_tag "$tag"
-	(cd "$DIST" && gh release create "$tag" --draft --verify-tag --title "Yard $VERSION" --notes-file notes.md \
+	# A pre-release isn't the repository's latest release, so install.sh doesn't take it unasked.
+	! prerelease "$VERSION" || pre=(--prerelease)
+	(cd "$DIST" && gh release create "$tag" --draft "${pre[@]}" --verify-tag --title "Yard $VERSION" --notes-file notes.md \
 		./*.tar.gz install.yaml crds.yaml openapi.json install.sh LICENSE THIRD-PARTY-NOTICES SHA256SUMS "yard-$VERSION.tgz")
-	say "draft release $tag made: a person publishes it"
+	say "draft release $tag made${pre:+, marked a pre-release}: a person publishes it"
 }
 
 dry_run() {
@@ -376,6 +431,7 @@ case "${1:-}" in
 	[[ "${2:-}" != --platforms ]] || [[ -n "${3:-}" ]] || die "--platforms needs a list"
 	dry_run "${3:-}"
 	;;
+bump) bump "${2:?a version, such as 0.1.0-rc.1}" ;;
 check-tag) check_tag "${2:?a tag}" ;;
 login) login "${2:?a user}" ;;
 image) image "${2:?a name}" "${3:?a platform}" "${4:-}" ;;
