@@ -246,11 +246,12 @@ docker build -t yard-fake:dev --target fake -f images/Dockerfile .
 docker build -t yard-fixture:dev -f images/fixture.Dockerfile .   # test only, after yard-base
 ```
 
-- `yard-system`: `yard-controller`, `yard-egress` and deckhand, on Debian slim. The controller
-  and the proxy run as uid 65532; the controller adds deckhand from this image to every
-  sandbox's pod, where it runs as the agent's uid.
+- `yard-system`: `yard-controller`, `yard-egress` and deckhand, on Debian slim, with the licence
+  at `/usr/share/doc/yard/LICENSE`. The controller and the proxy run as uid 65532; the controller
+  adds deckhand from this image to every sandbox's pod, where it runs as the agent's uid.
 - `yard-base`: a sandbox. Rex (pinned, checked against its published SHA-256), git, Node.js,
   ripgrep, and Claude Code (pinned, its updater off), as the user `agent` (uid 1000) with its
   home on the sandbox's volume.
-- `yard-fake`: `yard-fake` alone, for clients' tests: the API on 7400, its control surface on 7401.
+- `yard-fake`: `yard-fake` alone (and the licence, as in `yard-system`), for clients' tests: the
+  API on 7400, its control surface on 7401.
 - `yard-fixture`: `yard-base` with `scripted`, the test agent. No image Yard ships carries it.

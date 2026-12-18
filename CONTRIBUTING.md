@@ -32,7 +32,8 @@ It runs, in order, stopping at the first failure:
    CRDs are the controller's (it needs `jq`, and fetches the pinned `helm` into `.bin/`);
 7. the licence, `scripts/check-license`: that `LICENSE` is the Apache License 2.0's text,
    unaltered, that every crate, the chart and the `yard-system` and `yard-fake` images say
-   Apache-2.0, and that `yard-base` has no licence label (it needs `jq`);
+   Apache-2.0, that those two images hold `LICENSE`, and that `yard-base` has no licence label (it
+   needs `jq`);
 8. the conformance suite, every group, against `yard-fake`;
 9. the rest of the tests;
 10. the Rust API docs, `cargo doc` with warnings as errors (`yard-types` documents every public
