@@ -176,11 +176,9 @@ in still, and able to start again under a later install.
 
 **To remove a tenant for good**, in this order, as tried on the local cluster:
 
-1. If the tenant is in the chart's values, take it out and upgrade: that leaves its namespace and
-   `YardTenant` as they are.
-2. Delete its sandboxes through the API, keeping or deleting their volumes as you want
+1. Delete its sandboxes through the API, keeping or deleting their volumes as you want
    (`yard rm NAME --delete`, or `DELETE /v1/sandboxes/{name}?volume=delete`).
-3. Delete its tokens' Secrets, in Yard's own namespace, where the namespace's deletion doesn't
+2. Delete its tokens' Secrets, in Yard's own namespace, where the namespace's deletion doesn't
    reach. Until they're gone, a removed tenant's token still answers from what the controller
    remembers of it, until the controller restarts. (This command is the one step here that hasn't
    been run on a cluster.)
@@ -191,7 +189,7 @@ in still, and able to start again under a later install.
      | xargs -r kubectl -n yard-system delete secret
    ```
 
-4. Delete its namespace, take Yard's finalizer off its records, and then its `YardTenant`:
+3. Delete its namespace, take Yard's finalizer off its records, and then its `YardTenant`:
 
    ```sh
    kubectl delete namespace team-a --wait=false
@@ -199,6 +197,11 @@ in still, and able to start again under a later install.
      | xargs -r kubectl -n team-a patch --type merge -p '{"metadata":{"finalizers":null}}'
    kubectl delete yardtenant team-a
    ```
+
+4. Only now, if the tenant is in the chart's values, take it out and upgrade. Done first, that
+   takes away the Role that gives the controller its rights in the namespace, and leaves the
+   namespace and `YardTenant` the chart keeps: the controller can no longer act on the tenant's
+   sandboxes, even through the API.
 
 **Why the finalizer comes off by hand.** Each `YardSandbox` and `YardTask` carries
 `yard.dev/cleanup`, which the controller takes off when it lets a record go. Its only rights in a
