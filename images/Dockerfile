@@ -4,8 +4,11 @@
 #   docker build -t yard-system:dev --target system -f images/Dockerfile .  yard-controller, yard-egress, deckhand
 #   docker build -t yard-fake:dev --target fake -f images/Dockerfile .      the fake API, for clients' tests
 # scripts/release passes VERSION and REVISION, for the images' labels.
+# Every image here is pinned by its digest (the index's, for every CPU) beside the tag it was taken
+# from, and the build stage's Rust is rust-toolchain.toml's: scripts/check-pins keeps both true.
+# To move one, docker buildx imagetools inspect IMAGE:TAG and put the Digest it prints after the tag.
 
-FROM rust:1-slim-trixie AS build
+FROM rust:1.100.1-slim-trixie@sha256:996ea1f6b13cbc7c6af06cca5e109a178aadc9717bfcd58ca64240f9bbc15e7c AS build
 ARG TARGETARCH
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
@@ -19,7 +22,7 @@ RUN --mount=type=cache,id=yard-cargo-registry,target=/usr/local/cargo/registry,s
 # The cluster side: yard-controller (API v0, the gateway, the sandboxes), yard-egress, and
 # deckhand, which the controller adds to every sandbox's pod (it runs there as the agent's uid,
 # with the sandbox's home; git is for it). Its own user is for the controller and yard-egress.
-FROM debian:trixie-slim AS system
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS system
 ARG VERSION=dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="yard-system" \
@@ -38,7 +41,7 @@ ENTRYPOINT ["/usr/bin/tini", "--"]
 
 # yard-fake: API v0 in memory, for testing clients against. No shell; listens on every address
 # in the container (the API on 7400, its control API on 7401). Its tokens are the example's.
-FROM gcr.io/distroless/cc-debian13:nonroot AS fake
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS fake
 ARG VERSION=dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="yard-fake" \
@@ -55,7 +58,7 @@ EXPOSE 7400 7401
 ENTRYPOINT ["/usr/local/bin/yard-fake"]
 CMD ["--api", "0.0.0.0:7400", "--control", "0.0.0.0:7401"]
 
-FROM debian:trixie-slim AS sandbox
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS sandbox
 ARG VERSION=dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="yard-base" \

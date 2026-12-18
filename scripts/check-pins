@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# The images Yard is built from are the same images every time:
+#
+# 1. every FROM in images/'s Dockerfiles names its image by digest (the index's, which covers
+#    every CPU) beside the tag it was taken from. A FROM of an earlier stage, of a build argument
+#    (fixture.Dockerfile's BASE) or of scratch names nothing to pin
+# 2. the Rust that builds Yard is rust-toolchain.toml's: every rust image's tag starts with its
+#    channel, in the Dockerfiles and in scripts/release's LINUX_BUILD_IMAGE, which builds the
+#    Linux binaries (and checks the same when it runs)
+#
+# To move an image: docker buildx imagetools inspect IMAGE:TAG, and put the Digest it prints after
+# the tag. Moving Rust is rust-toolchain.toml, the rust images and LINUX_BUILD_IMAGE together.
+#
+#   scripts/check-pins
+set -euo pipefail
+cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+
+fail() {
+	echo "check-pins: $*" >&2
+	exit 1
+}
+
+channel=$(awk -F'"' '/^channel *=/ { print $2; exit }' rust-toolchain.toml)
+[[ $channel =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "rust-toolchain.toml's channel is '$channel', not a version such as 1.100.1"
+
+pinned='^[^@]+:[^@/]+@sha256:[0-9a-f]{64}$'
+rust() { [[ ${1%%:*} == rust || ${1%%:*} == */rust ]]; }
+# rust:1.100.1-slim-trixie@sha256:… is 1.100.1's; rust:1.100-… or rust:1-… isn't one Rust
+rust_ok() { local tag=${1#*:}; [[ ${tag%%@*} == "$channel" || ${tag%%@*} == "$channel"-* ]]; }
+
+images=0 files=0
+for f in images/Dockerfile images/*.Dockerfile; do
+	[[ -f $f ]] || continue
+	files=$((files + 1))
+	stages=" "
+	# Each FROM: its line, its image and its stage's name, if it has one (--platform is skipped).
+	while read -r n image stage; do
+		if [[ $image == \$* || $image == scratch || $stages == *" $(tr '[:upper:]' '[:lower:]' <<<"$image") "* ]]; then
+			:
+		elif [[ ! $image =~ $pinned ]]; then
+			fail "$f:$n: FROM $image isn't pinned: it's to be IMAGE:TAG@sha256:DIGEST, the digest the tag names now"
+		elif rust "$image" && ! rust_ok "$image"; then
+			fail "$f:$n: FROM ${image%@*} isn't Rust $channel, which rust-toolchain.toml says: change them together"
+		else
+			images=$((images + 1))
+		fi
+		[[ -z $stage ]] || stages+="$stage "
+	done < <(awk 'toupper($1) == "FROM" {
+		i = 2; while ($i ~ /^--/) i++
+		s = ""; if (toupper($(i + 1)) == "AS") s = tolower($(i + 2))
+		print NR, $i, s
+	}' "$f")
+done
+((images > 0)) || fail "no pinned images in images/: is this the repository root?"
+
+linux=$(awk -F= '/^LINUX_BUILD_IMAGE=/ { print $2; exit }' scripts/release)
+[[ $linux =~ $pinned ]] || fail "scripts/release's LINUX_BUILD_IMAGE ($linux) isn't pinned: it's to be IMAGE:TAG@sha256:DIGEST"
+{ rust "$linux" && rust_ok "$linux"; } || fail "scripts/release's LINUX_BUILD_IMAGE is ${linux%@*}, not Rust $channel, which rust-toolchain.toml says: change them together"
+
+echo "check-pins: the $images images in $files Dockerfiles and the Linux build's image are pinned by digest, each Rust at $channel"

@@ -61,7 +61,8 @@ publish_base() { [[ "${YARD_PUBLISH_BASE:-false}" == true ]]; }
 # The Linux binaries are built in Debian 12's image, whatever machine runs the step: the glibc
 # they're linked against is the oldest they run on, and the runners' own is newer (Ubuntu 24.04's
 # 2.39 takes pidfd_spawnp from Rust's std, which Debian 12 doesn't have). Pinned by digest (the
-# index, for both CPUs); its Rust is rust-toolchain.toml's, and in_linux checks the two agree.
+# index, for both CPUs); its Rust is rust-toolchain.toml's, which scripts/check-pins and in_linux
+# check.
 LINUX_BUILD_IMAGE=rust:1.100.1-bookworm@sha256:348bbd81d9ca743b08e1093f830fb4c0460cedbf34e99689bb8f68872a33efd8
 GLIBC_FLOOR=2.34
 

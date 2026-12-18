@@ -6,7 +6,8 @@
 # The base: yard-base:dev, or a released yard-base (deploy/kind/up --images released).
 ARG BASE=yard-base:dev
 
-FROM rust:1-slim-trixie AS build
+# Pinned like images/Dockerfile's build stage, with the same Rust (scripts/check-pins).
+FROM rust:1.100.1-slim-trixie@sha256:996ea1f6b13cbc7c6af06cca5e109a178aadc9717bfcd58ca64240f9bbc15e7c AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
