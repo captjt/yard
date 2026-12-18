@@ -240,7 +240,7 @@ if [[ $images == released ]]; then
 	trap 'rm -rf "$OUT/kube" "${unpacked:-}"' EXIT
 else
 	cargo build -q -p yard-controller --manifest-path "$ROOT/Cargo.toml"
-	CTL="$ROOT/target/debug/yard-controller"
+	CTL="${CARGO_TARGET_DIR:-$ROOT/target}/debug/yard-controller"
 fi
 mint full yard read,manage,attach
 mint read yard read
