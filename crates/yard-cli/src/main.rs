@@ -1,5 +1,9 @@
 //! `yard`: the command line for a Yard, through API v0 and nothing else.
 
+// The doc comments on the commands and their options are the help yard prints, plain text for a
+// terminal: `yard/<id>` there is a branch's name, not an HTML tag.
+#![allow(rustdoc::invalid_html_tags)]
+
 mod api;
 mod conn;
 mod context;

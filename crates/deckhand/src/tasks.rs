@@ -379,7 +379,7 @@ pub(crate) fn is_agent(fg: &str, agent: &str) -> bool {
     !agent.is_empty() && (fg == agent || fg.starts_with(agent) || (agent == "claude" && fg == "node"))
 }
 
-/// What runs in front of a task's terminal, as [`foreground`] tells it, except that it's the
+/// What runs in front of a task's terminal, as [`foreground`](crate::foreground) tells it, except that it's the
 /// agent when the agent is anywhere between that and the terminal's own program: a tool it runs, a
 /// pager or an editor in front is the agent at work. `None` when that can't be told.
 async fn in_front(c: &Client, b: &BlockRef, agent: &str) -> Option<String> {
