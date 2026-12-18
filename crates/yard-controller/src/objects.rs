@@ -262,8 +262,10 @@ pub fn sandbox(cfg: &PodConfig, record: &YardSandbox, t: &YardTemplateSpec) -> R
         image_pull_policy: cfg.deckhand_pull_policy.clone(),
         command: Some(["/usr/bin/tini", "--", "/usr/local/bin/deckhand"].map(String::from).to_vec()),
         // The agents a task may name: the template's, and nothing a task says. The sandbox's uid,
-        // so it refuses a call meant for another sandbox's pod.
+        // so it refuses a call meant for another sandbox's pod. Its home is the sandbox's, whatever
+        // its image says: the image has no account for the agent's uid.
         env: Some(merge_env(base_env.iter().cloned().chain([
+            ("HOME".to_string(), "/home/agent".to_string()),
             ("DECKHAND_AGENTS".to_string(), t.capabilities.agents.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(",")),
             ("YARD_SANDBOX_UID".to_string(), uid.clone()),
         ]))),
@@ -475,6 +477,19 @@ mod tests {
         assert_eq!(get("FOO").as_deref(), Some("bar"));
         assert_eq!(get("NO_PROXY").as_deref(), Some("localhost,echo.svc"));
         assert_eq!(get("https_proxy").as_deref(), Some("http://yard-egress.yard-system.svc.cluster.local:3128"));
+    }
+
+    #[test]
+    fn deckhand_runs_as_the_agent_in_the_sandboxs_home_whatever_its_image() {
+        let (_, pod) = pod_of(&sandbox(&cfg(), &record("s1"), &template()).unwrap());
+        let deckhand = pod.containers.iter().find(|c| c.name == DECKHAND).unwrap();
+        let home = deckhand.env.as_ref().unwrap().iter().find(|e| e.name == "HOME").and_then(|e| e.value.clone());
+        assert_eq!(home.as_deref(), Some("/home/agent"));
+        assert!(deckhand.volume_mounts.as_ref().unwrap().iter().any(|m| m.name == "home" && m.mount_path == "/home/agent"));
+        // The pod's uid, not the image's user; no account token.
+        assert_eq!(deckhand.security_context.as_ref().unwrap().run_as_user, None);
+        assert_eq!(pod.security_context.as_ref().unwrap().run_as_user, Some(1000));
+        assert_eq!(pod.automount_service_account_token, Some(false));
     }
 
     #[test]

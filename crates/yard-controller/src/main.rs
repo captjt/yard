@@ -15,7 +15,7 @@
 //! | `YARD_EVENT_RETENTION` | `10m` | How long events, and deleted records, are kept |
 //! | `YARD_TASK_RETENTION` | `7d` | How long a finished task's record is kept; shorter only for tests |
 //! | `YARD_WAKE_TIMEOUT` | `120s` | How long the gateway holds a connection for a sandbox to wake |
-//! | `YARD_DECKHAND_IMAGE` | `yard-base:dev` | deckhand's image, added to every sandbox |
+//! | `YARD_DECKHAND_IMAGE` | `yard-system:dev` | deckhand's image, added to every sandbox: the controller's own |
 //! | `YARD_DECKHAND_PULL_POLICY` | (Kubernetes') | |
 //! | `YARD_EGRESS_PROXY` | `http://yard-egress.<namespace>.svc.cluster.local:3128` | Every container's way out; empty for none |
 //! | `YARD_GVISOR_RUNTIME_CLASS` | `gvisor` | The `RuntimeClass` for gVisor; empty when the cluster has none, and templates that need it are left out |
@@ -75,7 +75,7 @@ fn config() -> anyhow::Result<Config> {
         task_retention,
         wake_timeout: duration("YARD_WAKE_TIMEOUT", "120s")?,
         pods: PodConfig {
-            deckhand_image: env("YARD_DECKHAND_IMAGE", "yard-base:dev"),
+            deckhand_image: env("YARD_DECKHAND_IMAGE", "yard-system:dev"),
             deckhand_pull_policy: std::env::var("YARD_DECKHAND_PULL_POLICY").ok().filter(|v| !v.is_empty()),
             egress_proxy: env("YARD_EGRESS_PROXY", &format!("http://yard-egress.{namespace}.svc.cluster.local:3128")),
             node_selector: serde_json::from_str(&env("YARD_SANDBOX_NODE_SELECTOR", "{}")).context("YARD_SANDBOX_NODE_SELECTOR: a JSON object of label values")?,

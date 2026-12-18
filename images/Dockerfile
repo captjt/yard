@@ -1,6 +1,6 @@
 # Yard's images (linux/arm64), from one Dockerfile. Build from the repository root:
-#   docker build -t yard-base:dev -f images/Dockerfile .                    a sandbox: Rex, deckhand, Claude Code
-#   docker build -t yard-system:dev --target system -f images/Dockerfile .  yard-controller, yard-egress
+#   docker build -t yard-base:dev -f images/Dockerfile .                    a sandbox: Rex, Claude Code
+#   docker build -t yard-system:dev --target system -f images/Dockerfile .  yard-controller, yard-egress, deckhand
 
 FROM rust:1-slim-trixie AS build
 WORKDIR /src
@@ -11,10 +11,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked -p deckhand -p yard-controller -p yard-egress \
  && mkdir /out && cp target/release/deckhand target/release/yard-controller target/release/yard-egress /out/
 
-# The cluster side: yard-controller (API v0, the gateway, the sandboxes) and yard-egress. No shell tools needed.
+# The cluster side: yard-controller (API v0, the gateway, the sandboxes), yard-egress, and
+# deckhand, which the controller adds to every sandbox's pod (it runs there as the agent's uid,
+# with the sandbox's home; git is for it). Its own user is for the controller and yard-egress.
 FROM debian:trixie-slim AS system
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tini && rm -rf /var/lib/apt/lists/*
-COPY --from=build /out/yard-controller /out/yard-egress /usr/local/bin/
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git tini && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/yard-controller /out/yard-egress /out/deckhand /usr/local/bin/
 USER 65532:65532
 ENTRYPOINT ["/usr/bin/tini", "--"]
 
@@ -47,7 +49,6 @@ RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && npm cac
 RUN useradd --create-home --uid 1000 --shell /bin/bash agent \
  && install -d -o agent -g agent /run/rex
 
-COPY --from=build /out/deckhand /usr/local/bin/deckhand
 COPY images/base/yard-entrypoint images/base/yard-llm-token /usr/local/bin/
 
 ENV HOME=/home/agent \
