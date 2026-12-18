@@ -24,15 +24,16 @@ It runs, in order, stopping at the first failure:
 1. the word rule, `scripts/check-words` (below);
 2. that `yard`, the command line, reaches Yard through the API alone: no Kubernetes client in
    its dependencies, and no `kubectl` or kubeconfig in its code;
-3. `cargo fmt --all --check`, and `cargo clippy --workspace --all-targets --locked -- -D warnings`;
-4. the test that `openapi.json` is what `yard-types` generates;
-5. the Helm chart, `scripts/check-chart`: its version, `helm lint`, that it renders, and that its
+3. `cargo fmt --all --check`;
+4. `cargo clippy --workspace --all-targets --locked -- -D warnings`;
+5. the test that `openapi.json` is what `yard-types` generates;
+6. the Helm chart, `scripts/check-chart`: its version, `helm lint`, that it renders, and that its
    CRDs are the controller's (it needs `jq`, and fetches the pinned `helm` into `.bin/`);
-6. the conformance suite, every group, against `yard-fake`;
-7. the rest of the tests;
-8. the Rust API docs, `cargo doc` with warnings as errors (`yard-types` documents every public
+7. the conformance suite, every group, against `yard-fake`;
+8. the rest of the tests;
+9. the Rust API docs, `cargo doc` with warnings as errors (`yard-types` documents every public
    item);
-9. the documents, `scripts/check-docs` (below), which needs `python3`, `curl`, `jq` and `git`.
+10. the documents, `scripts/check-docs` (below), which needs `python3`, `curl`, `jq` and `git`.
 
 Each on its own:
 
@@ -121,8 +122,9 @@ cargo run -p yard-conformance -- --target .tmp/kind/target.json --group agent --
 The second takes more than an hour: its cases wait for real time to pass. `deploy/kind/check-tasks`
 (with the hooks running) checks what the suite can't reach through the API: a pod cut at each
 point of a task, restarts in the middle of a delivery, a cancel that can't reach its agent,
-idle's rules for clients and probes, more tasks than a sandbox has sessions, and a token revoked
-by deleting its Secret. `deploy/kind/check-cli` takes `yard` through a session on
+idle's rules for clients and probes, an agent that dies (in its first pod, and brought back after
+a pause), an agent whose tool has the terminal, more tasks than a sandbox has sessions, and a
+token revoked by deleting its Secret. `restored-agent-dies-gvisor` alone takes up to 12 minutes. `deploy/kind/check-cli` takes `yard` through a session on
 the cluster, through the API alone. `scripts/yard` runs `yard` against it.
 
 To remove the cluster, with every sandbox and volume in it:

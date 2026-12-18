@@ -435,6 +435,13 @@ with its reason. A client reads them for one sandbox through the API
 Neither logs a token, a file's contents, or a prompt of Yard's. A refused plain-HTTP request is
 logged by its method and host alone.
 
+A sandbox's Rex logs failed requests and warnings only. To see each request it answers, and the
+server's own lines (ready, sessions restored), a template sets `REX_LOG_LEVEL` to `info` (or
+`debug`) in the `rex` container's `env`; a client can't. That's a lot of log: at `info`, Rex
+writes about 680 KB a minute while deckhand watches a task, so the 10 MiB a kubelet keeps by
+default holds about a quarter of an hour. A client reads a sandbox's Rex and deckhand logs with
+`yard logs` (`GET /v1/sandboxes/{name}/logs`), with `attach`.
+
 ## Troubleshooting
 
 Each of these happened while Yard was built.

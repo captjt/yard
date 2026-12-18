@@ -467,7 +467,8 @@ decided about it. Neither is in the conformance suite.
 (`?container=`), from its pod as it is now, oldest first: `tail` lines (200 by default, at most
 5000), and at most 1 MiB. It needs `attach`, since a container's log can hold what was on a
 screen. A sandbox with no pod (queued, paused, released or failed) answers 409 `wrong_phase`,
-carrying the sandbox; this route doesn't wake one.
+carrying the sandbox; this route doesn't wake one. Rex logs only failed requests and warnings
+unless its template asks for more ([operating](operating.md#logs)).
 
 `GET /v1/sandboxes/{name}/egress` gives the egress proxy's last decisions about the sandbox,
 oldest first, as many as `tail`: each a time, a `verdict` (`allowed`, `denied`, or `failed`:
