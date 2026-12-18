@@ -286,7 +286,8 @@ pub struct UpArgs {
     /// A label (k=v), fixed once it's made. Give it again for more.
     #[arg(long = "label", value_name = "K=V")]
     pub labels: Vec<String>,
-    /// An environment variable (K=V), not for secrets: those are files.
+    /// An environment variable (K=V), not for secrets: those are files. Not YARD_* or the proxy
+    /// settings, which are Yard's, nor REX_*, which are the template's.
     #[arg(long = "env", value_name = "K=V")]
     pub env: Vec<String>,
     /// A file for one of the template's slots, from a local file.

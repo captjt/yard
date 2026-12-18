@@ -330,6 +330,14 @@ async fn up_waits_until_ready_and_a_different_spec_says_what_differs() {
     assert!(r.stderr.contains("(spec_mismatch)"), "{r:?}");
     assert!(r.stderr.contains("its labels are team=a, not team=b"), "{r:?}");
     assert!(r.stderr.contains("its env differs in MODE"), "{r:?}");
+
+    // How Rex and Yard run in a sandbox isn't a client's to set: refused, saying whose it is,
+    // with nothing made.
+    for (k, whose) in [("REX_MAX_SESSIONS", "the template's"), ("rex_config", "the template's"), ("YARD_X", "Yard's")] {
+        let r = h.yard(&["up", "sb9", "--template", "basic", "--env", &format!("{k}=1")]).await;
+        assert!(r.code == 2 && r.stderr.contains(&format!("env {k} is {whose} to set")), "{r:?}");
+    }
+    assert_eq!(h.yard(&["get", "sb9"]).await.code, 1);
     assert!(r.stderr.contains("it pauses after 30m idle, not 1h"), "{r:?}");
 
     // --no-wait answers at once; -o json is the API's answer.
