@@ -68,7 +68,7 @@ pub mod task_reasons {
     /// `working`; or it was `waiting`, and after the resume what it waited on was gone.
     pub const INTERRUPTED: &str = "interrupted";
     /// `failed`: its `ref` isn't a branch of its repository, or it has no `ref` and the repository
-    /// has no default branch and more than one branch.
+    /// has no default branch and not exactly one branch.
     pub const UNKNOWN_REF: &str = "unknown_ref";
     /// `failed`: the agent stopped with an error.
     pub const AGENT_FAILED: &str = "agent_failed";
