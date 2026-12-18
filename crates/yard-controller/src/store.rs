@@ -567,6 +567,7 @@ impl<'a> Tx<'a> {
         let s = &mut self.rec(name).status;
         s.phase = to;
         s.phase_at = now;
+        s.queued_at = None;
         s.reason = Some(reason.into());
         s.message = None;
         s.pod_uid = None;
@@ -705,6 +706,8 @@ impl<'a> Tx<'a> {
         let s = &self.existing(name)?.status;
         match (volume, s.phase) {
             (_, Phase::Deleted) | (VolumeChoice::Keep, Phase::Released) => {}
+            // Queued after a resume from released (or failed), it still has its volume: kept.
+            (VolumeChoice::Keep, Phase::Queued) if s.volume == VolumeState::Kept => self.stop_pod(name, Phase::Released, reasons::REQUESTED),
             (VolumeChoice::Keep, Phase::Queued) => self.delete(name, reasons::REQUESTED),
             (VolumeChoice::Keep, Phase::Starting | Phase::Ready | Phase::Paused) => self.stop_pod(name, Phase::Released, reasons::REQUESTED),
             (VolumeChoice::Keep, Phase::Failed) if s.volume == VolumeState::Kept => self.stop_pod(name, Phase::Released, reasons::REQUESTED),
@@ -1154,6 +1157,26 @@ pub mod tests {
         // A resume from released goes through admission.
         w.act(|tx| tx.resume(&n("a"))).await.unwrap();
         assert_eq!(w.phase("a"), Phase::Queued);
+    }
+
+    #[tokio::test]
+    async fn a_delete_keep_while_queued_keeps_the_volume_it_has() {
+        let mut w = World::new();
+        make(&mut w, "a", "one").await;
+        w.act(|tx| tx.delete_sandbox(&n("a"), VolumeChoice::Keep)).await.unwrap();
+        make(&mut w, "b", "one").await;
+        // Resumed from released while its template is full: queued, with its volume.
+        w.act(|tx| tx.resume(&n("a"))).await.unwrap();
+        let a = &w.st.records[&n("a")].status;
+        assert_eq!((a.phase, a.volume), (Phase::Queued, VolumeState::Kept));
+        w.act(|tx| tx.delete_sandbox(&n("a"), VolumeChoice::Keep)).await.unwrap();
+        let a = &w.st.records[&n("a")].status;
+        assert_eq!((a.phase, a.volume, a.queued_at), (Phase::Released, VolumeState::Kept, None), "released again, its volume kept");
+        // One queued from the start has no volume to keep: deleted, as before.
+        make(&mut w, "c", "one").await;
+        w.act(|tx| tx.delete_sandbox(&n("c"), VolumeChoice::Keep)).await.unwrap();
+        let c = &w.st.records[&n("c")].status;
+        assert_eq!((c.phase, c.volume), (Phase::Deleted, VolumeState::None));
     }
 
     #[tokio::test]

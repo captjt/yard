@@ -2,7 +2,7 @@
 //! template with `max: 1`, so each runs alone.
 
 use serde_json::json;
-use yard_types::{Event, Phase, SandboxEventType};
+use yard_types::{Event, Phase, SandboxEventType, TaskPhase, VolumeState};
 
 use super::{R, case};
 use crate::{Case, Ctx, Group, ensure, ensure_eq};
@@ -20,6 +20,11 @@ pub(crate) fn cases() -> Vec<Case> {
         c("admission.paused-holds-place", "a paused sandbox counts against max: it keeps its place", paused_holds_place),
         c("admission.resume-paused-never-queued", "a resume from paused is never queued, even with a queue", resume_paused_never_queued),
         c("admission.resume-released-queues", "a resume from released goes through admission, and can be queued", resume_released_queues),
+        c(
+            "admission.queued-keeps-its-volume",
+            "a sandbox queued after a resume from released still has its volume: DELETE keep releases it again with the volume kept, and a later resume finds what was on it",
+            queued_keeps_its_volume,
+        ),
         c("admission.released-frees-place", "a released sandbox gives up its place", released_frees_place),
         c("admission.queued-delete", "a queued sandbox deleted leaves the queue, and those behind move up", queued_delete),
         c("admission.per-template", "one queue per tenant and template: a full template never holds up another", per_template),
@@ -93,6 +98,31 @@ async fn resume_released_queues(cx: Ctx) -> R {
     ensure_eq!(second.sandbox.phase, Phase::Starting, "the released one gave up its place");
     let s = cx.resume(first.name()).await?.expect(200)?.sandbox()?;
     ensure_eq!((s.phase, s.position), (Phase::Queued, Some(1)), "a resume from released goes through admission");
+    Ok(())
+}
+
+async fn queued_keeps_its_volume(cx: Ctx) -> R {
+    let small = cx.fx().small.clone();
+    let first = cx.create(&small).await?;
+    cx.wait_phase(first.name(), Phase::Ready).await?;
+    // Something on its volume: a repository, under ~/work.
+    cx.put_repo(first.name(), "repo").await?.expect(200)?;
+    cx.delete(first.name(), "keep").await?.expect(200)?;
+    let second = cx.create(&small).await?;
+    let s = cx.resume(first.name()).await?.expect(200)?.sandbox()?;
+    ensure_eq!((s.phase, s.volume), (Phase::Queued, VolumeState::Kept), "resumed while its template is full: queued, with its volume");
+    let s = cx.delete(first.name(), "keep").await?.expect(200)?.sandbox()?;
+    ensure_eq!((s.phase, s.volume, s.position), (Phase::Released, VolumeState::Kept, None), "DELETE keep while queued: released again, its volume kept");
+    cx.delete(second.name(), "delete").await?.expect(200)?;
+    cx.resume(first.name()).await?.expect(200)?;
+    let s = cx.wait_phase(first.name(), Phase::Ready).await?;
+    ensure_eq!(s.volume, VolumeState::Kept, "ready again on its volume");
+    // What was on the volume is still there: a task on the repository gets its worktree from it.
+    let mut spec = cx.task_spec(first.name());
+    spec["repo"] = "repo".into();
+    let id = cx.name();
+    cx.put_task(&id, spec).await?.expect(201)?;
+    cx.wait_task(&id, TaskPhase::Delivered).await?;
     Ok(())
 }
 

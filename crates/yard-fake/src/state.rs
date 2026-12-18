@@ -478,6 +478,7 @@ impl Tenant {
         let s = self.sbx(name);
         s.phase = to;
         s.phase_at = at;
+        s.queue_order = None;
         s.reason = Some(reason.into());
         s.message = None;
         let template = s.spec.template.clone();
@@ -803,6 +804,8 @@ impl Tenant {
         let s = self.get(name)?;
         match (volume, s.phase) {
             (_, Phase::Deleted) | (VolumeChoice::Keep, Phase::Released) => {}
+            // Queued after a resume from released (or failed), it still has its volume: kept.
+            (VolumeChoice::Keep, Phase::Queued) if s.volume == VolumeState::Kept => self.stop_pod(name, now, Phase::Released, reasons::REQUESTED),
             (VolumeChoice::Keep, Phase::Queued) => self.delete(name, now, reasons::REQUESTED),
             (VolumeChoice::Keep, Phase::Starting | Phase::Ready | Phase::Paused) => self.stop_pod(name, now, Phase::Released, reasons::REQUESTED),
             (VolumeChoice::Keep, Phase::Failed) if s.volume == VolumeState::Kept => self.stop_pod(name, now, Phase::Released, reasons::REQUESTED),
