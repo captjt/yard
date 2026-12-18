@@ -5,6 +5,8 @@ type: application
 # Yard's version, from the workspace's Cargo.toml: scripts/ci checks the two are the same.
 version: 0.1.0
 appVersion: "0.1.0"
-kubeVersion: ">=1.30.0-0"
+# The oldest Kubernetes the client library (kube 5.3) is tested against. Yard itself has run only
+# on 1.37, kind's.
+kubeVersion: ">=1.33.0-0"
 sources:
   - https://github.com/captjt/yard
