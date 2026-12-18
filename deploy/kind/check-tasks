@@ -386,8 +386,8 @@ cancel-unreachable() {
 }
 
 # idle-rules: after 1m, Rex clients named `rex` ignored, a probe on 7400 asked.
-probe() { # NAME busy|idle: a probe answering that ([y] so pgrep doesn't find this very shell)
-	in_pod "$1" rex "echo $2 > ~/probe; pgrep -f '[y]ard-check-probe' >/dev/null || nohup node -e \"require('http').createServer((q, s) => { let b = 'busy'; try { b = require('fs').readFileSync(process.env.HOME + '/probe', 'utf8').trim() } catch (e) {} s.setHeader('Content-Type', 'application/json'); s.end(JSON.stringify({ busy: b === 'busy', reason: 'yard-check-probe says ' + b })) }).listen(7400, '127.0.0.1')\" yard-check-probe >/dev/null 2>&1 &"
+probe() { # NAME busy|idle: a probe answering that. Started each time: a second one can't take the port, and exits
+	in_pod "$1" rex "echo $2 > ~/probe; nohup node -e \"require('http').createServer((q, s) => { let b = 'busy'; try { b = require('fs').readFileSync(process.env.HOME + '/probe', 'utf8').trim() } catch (e) {} s.setHeader('Content-Type', 'application/json'); s.end(JSON.stringify({ busy: b === 'busy', reason: 'the check probe says ' + b })) }).listen(7400, '127.0.0.1')\" >/dev/null 2>&1 &"
 }
 
 idle-ignored-client() {
@@ -483,6 +483,7 @@ settle-times() {
 			api POST "/v1/sandboxes/$n/pause" && wait_sandbox "$n" paused 120 &&
 				api POST "/v1/sandboxes/$n/resume" && wait_sandbox "$n" ready 240 || { fail "$c" "pause and resume $tpl"; return; }
 			out+=("$tpl, agent back $back: $(settle_ms "$n"), task $(phase_of "$t")")
+			say "  $c: ${out[${#out[@]} - 1]}"
 		done
 	done
 	pass "$c" "$(printf '%s; ' "${out[@]}")"
