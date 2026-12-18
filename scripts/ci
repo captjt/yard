@@ -10,14 +10,13 @@
 # 4. the OpenAPI document is what yard-types generates (UPDATE_OPENAPI=1 regenerates it)
 # 5. the Helm chart: its version, lint, renders, and CRDs (scripts/check-chart; needs jq, and
 #    fetches the pinned helm into .bin/ the first time)
-# 6. the conformance suite, every group, against yard-fake
-# 7. the rest of the tests
-# 8. the Rust API docs build without a warning (yard-types documents every public item)
-# 9. the documents: links, paths, commands and quotes, and their examples run against yard-fake
-#    (scripts/check-docs)
-#
-# The licence is checked after the chart: LICENSE, and that every crate, the chart and the images
-# say it (scripts/check-license).
+# 6. the licence: LICENSE, and that every crate, the chart and the images say it
+#    (scripts/check-license)
+# 7. the conformance suite, every group, against yard-fake
+# 8. the rest of the tests
+# 9. the Rust API docs build without a warning (yard-types documents every public item)
+# 10. the documents: links, paths, commands and quotes, and their examples run against yard-fake
+#     (scripts/check-docs)
 #
 # Each step's time is shown; the first failure stops it.
 set -euo pipefail
