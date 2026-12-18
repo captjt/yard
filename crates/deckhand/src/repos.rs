@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use tokio::process::Command;
 
+/// A repository's name, as the API takes it (`yard_types::RepoName`): a directory under ~/work and
+/// an argument to git, so nothing that climbs out or reads as an option.
 pub fn valid_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 64 && !name.starts_with('.') && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    !name.is_empty() && name.len() <= 64 && !name.starts_with(['.', '-']) && !name.contains("..") && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 pub struct Repos {
@@ -208,6 +210,9 @@ mod tests {
         assert!(!valid_name(".git"));
         assert!(!valid_name("a/b"));
         assert!(!valid_name(""));
+        assert!(!valid_name("-x"));
+        assert!(!valid_name("--upload-pack=x"));
+        assert!(!valid_name("a..b"));
         assert!(!valid_name("../x"));
     }
 

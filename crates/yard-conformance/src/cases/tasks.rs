@@ -41,6 +41,7 @@ pub(crate) fn cases() -> Vec<Case> {
         c("tasks.repos-phases", "the repos route wakes a paused sandbox, waits for a starting one, and is 409 for one that's released, failed or deleted", repos_phases),
         c("tasks.repos-queued", "the repos route is 409 for a queued sandbox", repos_queued).alone(),
         c("tasks.unknown-ref", "a ref that isn't a branch of the repository fails the task", unknown_ref),
+        c("tasks.names-refused", "a repository name or a ref that could climb out of ~/work or read as an option is 400, before anything else", names_refused),
         c("tasks.bundle-no-branch", "a task with no repository has no branch: 409 no_branch", bundle_no_branch),
         c("tasks.bundle-undelivered", "no bundle from a task that was never delivered: 409", bundle_undelivered).alone(),
         c("tasks.bundle-nothing-new", "a bundle with nothing new is 204", bundle_nothing_new),
@@ -311,6 +312,29 @@ async fn unknown_ref(cx: Ctx) -> R {
     cx.put_task(&id, spec).await?.expect(201)?;
     let t = cx.wait_task(&id, TaskPhase::Failed).await?;
     ensure_eq!(t.reason.as_deref(), Some("unknown_ref"), "its reason");
+    Ok(())
+}
+
+async fn names_refused(cx: Ctx) -> R {
+    let m = cx.in_phase(At::Ready).await?;
+    for repo in ["-x", "--upload-pack=touch", "a..b", ".git"] {
+        let r = cx
+            .api()
+            .call(
+                "PUT",
+                &format!("/v1/sandboxes/{}/repos/{repo}", m.name()),
+                crate::Body::Bytes(crate::ctx::TINY_BUNDLE.to_vec()),
+                &[("content-type", yard_types::api::GIT_BUNDLE)],
+            )
+            .await?;
+        r.expect_error(400, ErrorCode::InvalidRequest).map_err(|e| format!("repository {repo}: {e}"))?;
+    }
+    for (repo, git_ref) in [("-x", "main"), ("repo", "-x"), ("repo", "../main"), ("repo", "a..b"), ("repo", "--orphan")] {
+        let mut spec = cx.task_spec(m.name());
+        spec["repo"] = repo.into();
+        spec["ref"] = git_ref.into();
+        cx.put_task(&cx.name(), spec).await?.expect_error(400, ErrorCode::InvalidRequest).map_err(|e| format!("repo {repo}, ref {git_ref}: {e}"))?;
+    }
     Ok(())
 }
 

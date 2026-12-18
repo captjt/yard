@@ -136,8 +136,13 @@ fn repo_name(s: &str) -> Result<(), String> {
     if s.is_empty() || s.len() > 64 {
         return Err("must be 1 to 64 characters long".into());
     }
-    if s.starts_with('.') {
-        return Err("must not start with '.'".into());
+    // It becomes a directory (`~/work/<name>`) and an argument to git: nothing that climbs out
+    // of ~/work, and nothing git could take for an option.
+    if s.starts_with('.') || s.starts_with('-') {
+        return Err("must not start with '.' or '-'".into());
+    }
+    if s.contains("..") {
+        return Err("must not hold '..'".into());
     }
     if !s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
         return Err("may hold only letters, digits, '.', '_' and '-'".into());
@@ -286,11 +291,11 @@ string_type!(
 
 string_type!(
     /// A repository's name inside a sandbox (`~/work/<name>`): letters, digits, `.`, `_` and `-`,
-    /// not starting with `.`, at most 64.
+    /// not starting with `.` or `-`, without `..`, at most 64.
     RepoName,
     "repository name",
     repo_name,
-    json_schema!({"type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$", "maxLength": 64})
+    json_schema!({"type": "string", "pattern": "^(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$", "maxLength": 64})
 );
 
 string_type!(
@@ -413,7 +418,9 @@ mod tests {
         assert!(RepoName::new("rex-rs").is_ok());
         assert!(RepoName::new("yard_2.0").is_ok());
         assert!(RepoName::new(".git").is_err());
-        assert!(RepoName::new("a/b").is_err());
+        for bad in ["a/b", "-x", "--upload-pack=x", "a..b", "..", "", "a b", "a\\b"] {
+            assert!(RepoName::new(bad).is_err(), "{bad}");
+        }
         assert!(GitRef::new("main").is_ok());
         assert!(GitRef::new("feat/x-1").is_ok());
         for bad in ["", "a..b", "a b", "/a", "a/", "a.lock", "-a", "a:b"] {
