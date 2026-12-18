@@ -54,7 +54,12 @@ impl Fail {
         let typed: Option<ErrorBody> = serde_json::from_slice(body).ok();
         match (code, message) {
             (Some(code), Some(message)) => Fail { message, code: Some(code), exit: exit::ERROR, api: typed.map(|b| (status, Box::new(b))) },
-            _ => Fail::new(format!("the API answered {status} without an error Yard would give: is the address right?")),
+            // deckhand's own answers pass through the gateway as they are.
+            _ => match raw {
+                Some(v) if v["delivered"] == false => Fail::new(format!("the agent didn't take it: it isn't at an empty prompt ({})", v["reason"])),
+                Some(v) if v["error"].is_string() => Fail::new(format!("the sandbox answered {status}: {}", v["error"].as_str().unwrap_or_default())),
+                _ => Fail::new(format!("the API answered {status} without an error Yard would give: is the address right?")),
+            },
         }
     }
 

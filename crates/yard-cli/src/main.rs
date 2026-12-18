@@ -3,6 +3,7 @@
 mod api;
 mod conn;
 mod context;
+mod deckhand;
 mod events;
 mod fail;
 mod git;
@@ -196,6 +197,25 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "ARGS")]
         args: Vec<OsString>,
     },
+    /// An agent's screen in a sandbox: a task's, or the only agent's.
+    #[command(after_help = "Example:\n  yard screen sb1 --task fix-tests --lines 40")]
+    Screen {
+        name: SandboxName,
+        /// The task whose agent to show.
+        #[arg(long)]
+        task: Option<TaskId>,
+        #[arg(long, default_value_t = 30)]
+        lines: usize,
+    },
+    /// Type to an agent in a sandbox, as a person would. - reads standard input.
+    #[command(after_help = "Example:\n  yard say sb1 --task fix-tests 'Yes, go ahead'")]
+    Say {
+        name: SandboxName,
+        text: String,
+        /// The task whose agent to type to.
+        #[arg(long)]
+        task: Option<TaskId>,
+    },
     /// The Yards yard knows: their addresses, and tokens kept in files of their own.
     #[command(subcommand)]
     Context(context::ContextCmd),
@@ -357,6 +377,8 @@ async fn run(cli: Cli, out: &Out) -> R<i32> {
         Cmd::Egress { name, tail } => sandbox::egress(api, out, &name, tail).await,
         Cmd::Attach { name, port } => proxy::attach(api, out, &name, port).await,
         Cmd::Rex { name, args } => proxy::rex(api, out, &name, &args).await,
+        Cmd::Screen { name, task, lines } => deckhand::screen(api, out, &name, task.as_ref(), lines).await,
+        Cmd::Say { name, text, task } => deckhand::say(api, out, &name, task.as_ref(), &text).await,
         Cmd::Version | Cmd::Completions { .. } | Cmd::Context(_) => unreachable!("answered above"),
     }
 }

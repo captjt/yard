@@ -833,3 +833,31 @@ async fn logs_need_attach_and_a_pod_and_egress_keeps_to_hosts() {
     assert_eq!(j["decisions"].as_array().unwrap().len(), 1);
     assert_eq!(j["decisions"][0]["host"], "example.com");
 }
+
+// ---- deckhand through the gateway ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn screen_and_say_reach_the_tasks_agent() {
+    let h = setup().await;
+    h.yard(&["run", "p", "--template", "basic", "--sandbox", "sb1", "--id", "t1", "--detach"]).await.ok();
+    h.agent_when_ready("t1", AgentStep::Working).await;
+    // The fake's gateway answers with what it was asked: deckhand's own path and query.
+    let j = h.yard(&["screen", "sb1", "--task", "t1", "--lines", "5", "-o", "json"]).await.ok().json();
+    assert_eq!(j["passed_to"], "deckhand");
+    assert_eq!(j["path"], "/v1/screen?session_id=task-t1&block_id=agent&lines=5");
+    let j = h.yard_in(&["say", "sb1", "--task", "t1", "-", "-o", "json"], "Yes, go ahead").await.ok().json();
+    assert_eq!((j["method"].as_str(), j["path"].as_str()), (Some("POST"), Some("/v1/prompt")));
+
+    let r = h.yard(&["say", "sb2", "--task", "t1", "hi"]).await;
+    assert!(r.stderr.contains("task t1 is in sandbox sb1, not sb2"), "{r:?}");
+    // Without --task, deckhand's list of agents picks one; the fake's answer lists none.
+    let r = h.yard(&["screen", "sb1"]).await;
+    assert!(r.stderr.contains("no agent is running in sb1"), "{r:?}");
+    // deckhand's routes answer only while it's ready, and need attach.
+    let read = write_token(&h.dir, "read", &token("read0001"));
+    let r = h.yard(&["--token-file", &read.to_string_lossy(), "screen", "sb1", "--task", "t1"]).await;
+    assert!(r.stderr.contains("(forbidden)"), "{r:?}");
+    h.yard(&["pause", "sb1"]).await.ok();
+    let r = h.yard(&["screen", "sb1", "--task", "t1"]).await;
+    assert!(r.stderr.contains("(wrong_phase)"), "{r:?}");
+}
