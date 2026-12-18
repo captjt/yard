@@ -88,7 +88,16 @@ cosign verify ghcr.io/captjt/yard-system:0.1.0 \
 Each image also carries, for each CPU, its build's provenance (SLSA v1) and an SBOM (SPDX),
 attached as BuildKit attestations. The chart and the release's files aren't signed: the release's
 `SHA256SUMS` has a checksum for each, the chart's `.tgz` among them, and `install.sh` checks what
-it downloads against it.
+it downloads against it. The chart Helm pulls from the registry is that `.tgz`, byte for byte, so
+it's checked the same way:
+
+```sh
+helm pull oci://ghcr.io/captjt/charts/yard --version 0.1.0
+curl -fsSLO https://github.com/captjt/yard/releases/download/v0.1.0/SHA256SUMS
+grep ' yard-0.1.0.tgz$' SHA256SUMS | shasum -a 256 -c
+```
+
+It prints `yard-0.1.0.tgz: OK`.
 
 ## Installing the chart
 
