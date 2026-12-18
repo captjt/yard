@@ -191,9 +191,14 @@ async fn small_answer(r: Response) -> Result<(http::StatusCode, Vec<u8>)> {
 /// deckhand's own word for why, cut to a line: for a message, never more.
 fn said(bytes: &[u8]) -> String {
     let v: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
-    let s: String = v["error"].as_str().unwrap_or("no reason given").chars().take(300).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let s: String = v["error"].as_str().unwrap_or("no reason given").chars().take(SAID_LIMIT).map(|c| if c.is_control() { ' ' } else { c }).collect();
     s
 }
+
+/// How much of what deckhand said goes in an answer. Its words come from the sandbox's side (git's
+/// about a bundle), so they're cut short, and every control character is a space: nothing a
+/// sandbox has git say can carry escape sequences to a client's terminal.
+const SAID_LIMIT: usize = 300;
 
 impl Ctl {
     /// The cancel: deckhand is told first, outside the lock, when the sandbox has a pod; then the
@@ -553,5 +558,20 @@ impl Backend for Ctl {
                 Err(err(ErrorCode::Unavailable, format!("deckhand answered {s}: {}", said(&body))))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_deckhand_said_is_one_short_printable_line() {
+        let body = serde_json::json!({"error": format!("fatal: \u{1b}]52;c;ZXZpbA==\u{7}\u{1b}[2J\u{9b}31m\nnext line\r{}", "x".repeat(2000))}).to_string();
+        let s = said(body.as_bytes());
+        assert!(!s.chars().any(char::is_control), "{s:?}");
+        assert!(s.starts_with("fatal:  ]52;c;ZXZpbA==  [2J 31m next line "), "{s:?}");
+        assert_eq!(s.chars().count(), SAID_LIMIT);
+        assert_eq!(said(b"not json"), "no reason given");
     }
 }
