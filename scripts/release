@@ -287,10 +287,20 @@ sums() {
 	say "dist/SHA256SUMS: $(wc -l <"$DIST/SHA256SUMS" | tr -d ' ') files"
 }
 
+dockerfile_arg() { # NAME: the default images/Dockerfile gives the build argument NAME
+	local v
+	v=$(awk -F= -v k="ARG $1" '$1 == k { print $2; exit }' "$ROOT/images/Dockerfile")
+	[[ -n "$v" ]] || die "images/Dockerfile has no ARG $1"
+	echo "$v"
+}
+
 notes() {
-	local base_line
+	local base_item="" base_line rex claude
 	if publish_base; then
-		base_line="- \`$(image_ref base):$VERSION\`: a sandbox, with Rex and Claude Code (rex-claude's image)"
+		rex=$(dockerfile_arg REX_VERSION)
+		claude=$(dockerfile_arg CLAUDE_CODE_VERSION)
+		base_item=$'\n'"- \`$(image_ref base):$VERSION\`: a sandbox, with Rex and Claude Code (rex-claude's image)"
+		base_line="yard-base holds Debian, Rex and Claude Code, each under its own terms, and Yard's licence covers none of them: Debian trixie's packages, each with its terms in the image's \`/usr/share/doc\`; Rex $rex, from Superlogical (https://superlogical.com/rex); and Claude Code $claude, npm's \`@anthropic-ai/claude-code\` as Anthropic publishes it, under Anthropic's terms (https://code.claude.com/docs/en/legal-and-compliance). To build your own instead, from this release's source: \`docker build -t <registry>/yard-base:$VERSION -f images/Dockerfile .\`, push it where your cluster can pull it, and set the chart's \`images.base\`."
 	else
 		base_line="The sandbox image, yard-base, isn't published: it carries Rex and Claude Code, whose terms come first. Build it from \`images/Dockerfile\` (its default target), push it where your cluster can pull it, and set the chart's \`images.base\`."
 	fi
@@ -313,7 +323,7 @@ Upgrading: apply this release's CRDs first, \`kubectl apply --server-side -f crd
 Each signed with cosign (keyless, from this workflow), with build provenance and an SBOM attached, for linux/amd64 and linux/arm64:
 
 - \`$(image_ref system):$VERSION\`: yard-controller, yard-egress and deckhand
-- \`$(image_ref fake):$VERSION\`: the fake API, for clients' tests
+- \`$(image_ref fake):$VERSION\`: the fake API, for clients' tests$base_item
 
 $base_line
 

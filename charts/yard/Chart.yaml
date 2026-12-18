@@ -20,8 +20,8 @@ sources:
   - https://github.com/captjt/yard
 # Artifact Hub's. Helm has no licence field: Artifact Hub reads the annotation, the workspace's
 # license (scripts/check-license), and scripts/release packages the chart with LICENSE. The image
-# and the CRDs are what the chart holds, and scripts/check-chart checks they stay so: yard-system at
-# this version (yard-base is published only when a release says so), and crds/'s four.
+# and the CRDs are what the chart holds, and scripts/check-chart checks they stay so: yard-system and
+# yard-base at this version, and crds/'s four.
 annotations:
   artifacthub.io/license: Apache-2.0
   artifacthub.io/category: ai-machine-learning
@@ -33,6 +33,11 @@ annotations:
   artifacthub.io/images: |
     - name: yard-system
       image: ghcr.io/captjt/yard-system:0.1.0
+      platforms:
+        - linux/amd64
+        - linux/arm64
+    - name: yard-base
+      image: ghcr.io/captjt/yard-base:0.1.0
       platforms:
         - linux/amd64
         - linux/arm64
