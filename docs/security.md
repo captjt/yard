@@ -164,6 +164,18 @@ through a shell. A sandbox's name and a task's ID are narrower still.
 An agent wrote the commits in a task's bundle. Read them before you run or merge them, as you
 would anyone's.
 
+## What `yard` prints
+
+Much of what the command line prints was written inside a sandbox: a task's message, deckhand's
+refusals, git's words about a bundle, log lines, egress hosts, an agent's screen. Printed raw, an
+escape sequence could retitle the terminal, hide text or rewrite a line; a newline could forge a
+line of `yard`'s own (a `t1: done` under a failing run); a right-to-left override could make
+`enod` read as `done`. So `yard` shows control characters and bidi formatting characters as
+symbols, in every string it prints from an answer, and keeps a newline only in a task's prompt.
+What it doesn't clean: `-o json` (the API's bytes as they came), `yard logs --raw`, and
+`yard attach` and `yard rex`, which hand the terminal to `rex`. See
+[the command line](cli.md#output-and-exit-codes).
+
 ## What Yard keeps, and where
 
 | What | Where | Who can read it |

@@ -151,7 +151,7 @@ curl -sS $Y/v1/sandboxes/sb1 -H @.tmp/auth | jq -c '{phase, reason}'
 | `POST /control/tenants/{tenant}/sandboxes/{name}/kill-pod` | Its pod dies, and a new one starts |
 | `POST /control/tenants/{tenant}/sandboxes/{name}/delete` | It's deleted outside the API, as `kubectl delete` would |
 | `POST /control/tenants/{tenant}/sandboxes/{name}/touch` | A client uses it: its idle time starts again |
-| `POST /control/tenants/{tenant}/tasks/{id}/agent` `{"step": S}` | Its agent goes `working`, `waiting`, `idle` (back at an empty prompt) or `error` |
+| `POST /control/tenants/{tenant}/tasks/{id}/agent` `{"step": S}` | Its agent goes `working`, `waiting`, `idle` (back at an empty prompt) or `error`. With `error` only, an optional `"message"` becomes the task's `message`, as a real deckhand passes one on; with another step it's 400 |
 | `POST /control/tenants/{tenant}/tasks/{id}/survives-restart` `{"survives": B}` | Whether a waiting agent is still there after its pod is replaced |
 | `PUT /control/tenants/{tenant}/tasks/{id}/commits` (a git bundle) | What its bundle route answers |
 | `PUT /control/tenants/{tenant}/sandboxes/{name}/logs/{container}` `{"lines": […]}` | What its logs route answers for that container |

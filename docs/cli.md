@@ -179,6 +179,18 @@ and says so when there's none.
 Tables are for people; `-o json` prints the API's answer as it came, for scripts. `-v` shows each
 request's method, address and status on standard error, never a header.
 
+Much of what `yard` prints was shaped inside a sandbox, where an agent writes: a task's message,
+deckhand's refusals, git's words about a bundle, log lines, egress hosts, an agent's screen. So
+every string in an answer is cleaned once as it arrives, before `yard` adds colour of its own, on
+standard output and standard error alike. Control characters show as symbols instead of acting on
+your terminal (ESC as ␛, BEL as ␇, CR as ␍, the C1 range by code point, `<U+009B>`), and so do the
+bidi formatting characters that reorder how a line reads (`<U+202E>`); right-to-left text itself
+is left alone. Tab is kept. A newline is kept only in a task's prompt; anywhere else it shows as ␊,
+so a message can't print a line that looks like `yard`'s own. Not cleaned: `-o json`, which is
+the API's bytes as they came (JSON escapes C0, but DEL, C1 and bidi characters can be there raw);
+`yard logs --raw`; and `yard attach` and `yard rex`, which hand your terminal to `rex`, as ssh
+does.
+
 | Code | Means |
 | --- | --- |
 | 0 | It did what was asked (for `run` and `task --follow`: the task is `done`) |
@@ -812,6 +824,9 @@ Options:
       --container <CONTAINER>  rex, Rex's server; or deckhand, which delivers tasks and reads
                                screens [default: rex] [possible values: rex, deckhand]
       --tail <N>               The last N lines (at most 5000)
+      --raw                    Each line as its container wrote it, escape sequences and all.
+                               Without it, control and bidi characters show as symbols (ESC as ␛),
+                               since a sandbox's program writes these lines
   -h, --help                   Print help (see more with '--help')
 
 Connection and output:

@@ -40,7 +40,8 @@ Yard's first version.
 **For people, clients and tests**:
 
 - `yard`: the command line, on API v0 alone: sandboxes, tasks, code in and out, and a sandbox's
-  Rex, logs and egress.
+  Rex, logs and egress. What a sandbox wrote is printed with its control characters shown, not
+  acted on.
 - `yard-fake`: API v0 in memory, as a program and a Rust library, with a control surface for the
   clock, agents and faults.
 - `yard-conformance`: 181 cases, run against `yard-fake` or a real Yard.
