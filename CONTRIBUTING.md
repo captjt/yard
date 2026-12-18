@@ -13,10 +13,11 @@ section 5 of [`LICENSE`](LICENSE) provides.
 
 ## Building and testing
 
-Rust, as `rust-toolchain.toml` pins it (rustup picks it up). To raise it, raise
-`LINUX_BUILD_IMAGE` in `scripts/release` in the same change: a release builds the Linux binaries
-in that Rust image, and refuses to when the two differ. Every gate a change must pass is in one
-script, and CI on GitHub runs it on every push and every pull request:
+Rust, as `rust-toolchain.toml` pins it (rustup picks it up). To raise it, raise the Rust images
+in the same change: those in `images/`'s Dockerfiles, and `LINUX_BUILD_IMAGE` in
+`scripts/release`, which builds the Linux binaries. `scripts/check-pins` fails while they differ.
+Every gate a change must pass is in one script, and CI on GitHub runs it on every push and every
+pull request:
 
 ```sh
 scripts/ci
@@ -37,14 +38,17 @@ It runs, in order, stopping at the first failure:
    unaltered, that every crate, the chart and the `yard-system` and `yard-fake` images say
    Apache-2.0, that those two images hold `LICENSE` and `THIRD-PARTY-NOTICES`, and that `yard-base`
    has no licence label (it needs `jq`);
-8. the third-party notices, `scripts/third-party-notices --check`: that `THIRD-PARTY-NOTICES` is
+8. the images' pins, `scripts/check-pins`: that every `FROM` in `images/`'s Dockerfiles names its
+   image by digest, and that every Rust image is `rust-toolchain.toml`'s version (it needs no
+   network);
+9. the third-party notices, `scripts/third-party-notices --check`: that `THIRD-PARTY-NOTICES` is
    what `Cargo.lock` and the crates' sources give (it needs `jq`, and a network the first time,
    like the build; see [generated files](#generated-files));
-9. the conformance suite, every group, against `yard-fake`;
-10. the rest of the tests;
-11. the Rust API docs, `cargo doc` with warnings as errors (`yard-types` documents every public
+10. the conformance suite, every group, against `yard-fake`;
+11. the rest of the tests;
+12. the Rust API docs, `cargo doc` with warnings as errors (`yard-types` documents every public
     item);
-12. the documents, `scripts/check-docs` (below), which needs `python3`, `curl`, `jq` and `git`.
+13. the documents, `scripts/check-docs` (below), which needs `python3`, `curl`, `jq` and `git`.
 
 Each on its own:
 

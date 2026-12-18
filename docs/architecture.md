@@ -231,7 +231,7 @@ And beside them:
 | `charts/yard/` | The Helm chart: the controller, the egress proxy, `rex-claude`, and each tenant. Its `crds/` hold Yard's four custom resources, generated from the controller's types (`UPDATE_CRDS=1 cargo test -p yard-controller crds`) |
 | `deploy/kind/` | The local cluster: `up`, which installs the chart with `values.yaml`; the fixtures the conformance suite needs; and `check-tasks` and `check-cli` |
 | `images/` | The images, from one Dockerfile, for amd64 and arm64: `yard-system` (the controller, the proxy and deckhand), `yard-base` (a sandbox: Rex, Claude Code) and `yard-fake`; and, test only, `yard-fixture` (`yard-base` with `scripted`) |
-| `scripts/` | `ci` (every gate), `check-words`, `check-docs`, `check-chart`, `check-license`, `third-party-notices`, `release` (with `glibc-floor`, its check of the Linux binaries) and `install.sh`; and `yard`, the command line pointed at the local cluster |
+| `scripts/` | `ci` (every gate), `check-words`, `check-docs`, `check-chart`, `check-license`, `check-pins`, `third-party-notices`, `release` (with `glibc-floor`, its check of the Linux binaries) and `install.sh`; and `yard`, the command line pointed at the local cluster |
 | `bench/` | A build benchmark under runc and gVisor |
 
 ## Images
@@ -245,6 +245,10 @@ docker build -t yard-base:dev -f images/Dockerfile .
 docker build -t yard-fake:dev --target fake -f images/Dockerfile .
 docker build -t yard-fixture:dev -f images/fixture.Dockerfile .   # test only, after yard-base
 ```
+
+Every `FROM` names its image by digest, beside the tag it was taken from, so an image is built
+from the same parts each time. To move one, run `docker buildx imagetools inspect IMAGE:TAG` and
+put the Digest it prints after the tag.
 
 - `yard-system`: `yard-controller`, `yard-egress` and deckhand, on Debian slim, with the licence and
   the third-party notices in `/usr/share/doc/yard/`. The controller and the proxy run as uid 65532;
