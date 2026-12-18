@@ -7,6 +7,7 @@ set -eu
 : "${REX_SOCKET_DIR:=/run/rex}"
 : "${REX_HTTP_PORT:=7297}"
 : "${REX_MAX_SESSIONS:=8}"
+: "${REX_LOG_LEVEL:=warn}"
 : "${YARD_LLM_TOKEN_FILE:=/var/run/yard/llm/token}"
 
 mkdir -p "$HOME/.local/state/rex" "$HOME/work" "$HOME/.yard"
@@ -57,10 +58,15 @@ echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ${HOSTNAME:-?}" >>"$HOME/.yard/boots"
 
 # The Unix socket is for processes in the pod (deckhand among them). The plain HTTP listener
 # admits anyone who can reach it, so the pod's NetworkPolicy lets only the gateway in.
+# At info, Rex logs every request it answers. deckhand asks about 26 times a second while it
+# watches a task: some 680 KB a minute, so the kubelet's 10 MiB log file would hold a quarter of
+# an hour. At warn, Rex logs failed requests and warnings only. A template sets REX_LOG_LEVEL to
+# info (or debug) to see each request, and the server's own story: ready, sessions restored.
 exec rex server run \
 	--listen "unix://${REX_SOCKET_DIR}/server.sock" \
 	--extra-listen "http://0.0.0.0:${REX_HTTP_PORT}" --allow-anonymous \
 	--state-dir "$HOME/.local/state/rex" \
 	--log-format json \
+	--log-level "$REX_LOG_LEVEL" \
 	--max-sessions "$REX_MAX_SESSIONS" \
 	"$@"
