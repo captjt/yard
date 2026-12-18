@@ -3,6 +3,7 @@ name = "yard-cli"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license = "Apache-2.0"
 description = "yard: the command line for a Yard, through API v0 and nothing else"
 
 [[bin]]
