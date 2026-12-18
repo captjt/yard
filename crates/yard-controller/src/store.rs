@@ -1177,6 +1177,23 @@ pub mod tests {
         w.act(|tx| tx.delete_sandbox(&n("c"), VolumeChoice::Keep)).await.unwrap();
         let c = &w.st.records[&n("c")].status;
         assert_eq!((c.phase, c.volume), (Phase::Deleted, VolumeState::None));
+        // The other way in: failed after its volume was made, resumed while the template is full.
+        make(&mut w, "d", "t").await;
+        make(&mut w, "x", "t").await;
+        w.act(|tx| {
+            tx.note(&n("d"), |s| s.volume_bound = true);
+            tx.fail_start(&n("d"), reasons::START_TIMEOUT, "slow");
+            Ok(())
+        })
+        .await
+        .unwrap();
+        make(&mut w, "e", "t").await;
+        w.act(|tx| tx.resume(&n("d"))).await.unwrap();
+        let d = &w.st.records[&n("d")].status;
+        assert_eq!((d.phase, d.volume), (Phase::Queued, VolumeState::Kept));
+        w.act(|tx| tx.delete_sandbox(&n("d"), VolumeChoice::Keep)).await.unwrap();
+        let d = &w.st.records[&n("d")].status;
+        assert_eq!((d.phase, d.volume, d.queued_at), (Phase::Released, VolumeState::Kept, None), "released, its volume kept");
     }
 
     #[tokio::test]
