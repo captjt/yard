@@ -29,7 +29,7 @@ concept before it proved and taught.
 | `crates/yard-scripted` | Test only: `scripted`, a stand-in agent the suite moves from step to step on the kind cluster |
 | `images/` | The sandbox image (`yard-base`) and the system image (`yard-system`), from one Dockerfile; and, test only, `yard-fixture` (`yard-base` with `scripted`), which no shipped image carries |
 | `deploy/` | `crds.json` (generated from the controller's types), `templates/` (Yard's own templates), and `kind/`, the local cluster |
-| `scripts/yard` | A small command line for the API on the kind cluster, until the `yard` CLI replaces it |
+| `scripts/yard` | The `yard` CLI (`crates/yard-cli`), pointed at the kind cluster's API with the token `deploy/kind/up` minted |
 | `bench/` | A build benchmark under runc and gVisor |
 
 ## Build and test
@@ -185,9 +185,9 @@ Docker, `kubectl`, and Go (once, to install kind into `.bin/`). From the reposit
 ```sh
 deploy/kind/up                     # kind cluster `yard`, gVisor, agent-sandbox, the images, Yard
 export KUBECONFIG=$PWD/.kube/config
-scripts/yard templates             # with the token deploy/kind/up minted
-scripts/yard up sb1                # a sandbox from rex-claude, under gVisor
-scripts/yard rex sb1 ls            # rex in its pod
+scripts/yard templates                       # with the token deploy/kind/up minted
+scripts/yard up sb1 --template rex-claude    # a sandbox from rex-claude, under gVisor
+scripts/yard rex sb1 ls                      # this machine's rex, against the sandbox's Rex
 ```
 
 `deploy/kind/up` is safe to run again, and `--build` rebuilds the images. It sets up two tenants,
