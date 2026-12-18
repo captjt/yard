@@ -134,11 +134,11 @@ async fn ctl(h: &Hooks, tenant: &str, task: &str, step: &str) -> Result<DynamicO
 async fn agent(State(h): State<Arc<Hooks>>, Path((tenant, task)): Path<(String, String)>, Json(body): Json<Value>) -> Answer {
     let step = body["step"].as_str().unwrap_or_default();
     let want = match step {
-        "working" => "working",
+        "working" | "child" => "working",
         "waiting" => "waiting",
         "idle" => "done",
         "error" => "failed",
-        _ => return Err(fail(StatusCode::BAD_REQUEST, "agent takes {\"step\": \"working\" | \"waiting\" | \"idle\" | \"error\"}")),
+        _ => return Err(fail(StatusCode::BAD_REQUEST, "agent takes {\"step\": \"working\" | \"child\" | \"waiting\" | \"idle\" | \"error\"}")),
     };
     ctl(&h, &tenant, &task, step).await?;
     let tasks = records(&h, &tenant, "YardTask", "yardtasks");

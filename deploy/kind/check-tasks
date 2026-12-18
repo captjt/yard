@@ -34,7 +34,7 @@ CHECKS=(
 	cut-before-delivery cut-while-typing cut-while-working cut-while-waiting cut-as-it-finishes
 	deliver-controller-restart deliver-deckhand-restart deckhand-restart-working deckhand-restart-waiting
 	cancel-unreachable idle-ignored-client idle-probe-busy idle-probe-silent waiting-after-only-while-waiting
-	manage-without-attach settle-times agent-dies-mid-turn sessions
+	manage-without-attach settle-times agent-dies-mid-turn agent-runs-a-tool sessions
 )
 
 # ---------------------------------------------------------------- helpers
@@ -134,6 +134,17 @@ wait_journal() { # NAME UID STATE SECS
 		sleep 0.5
 	done
 	return 1
+}
+rex_in() { in_pod "$1" rex "rex --autostart=false -S unix:///run/rex/server.sock $2"; }
+rex_block() { # SANDBOX TASK METHOD: a terminal method on the task's pane, its JSON
+	local sp
+	api GET "/v1/tasks/$2"
+	sp=$(field '"{\"session_id\":\"\(.session)\",\"block_id\":\"\(.pane)\",\"args\":{}}"')
+	rex_in "$1" "api call com.superlogical.terminal.$3 '$sp'"
+}
+statuses() { rex_block "$1" "$2" program_status | jq -c '[.records[]? | .state]'; }
+in_front() { # SANDBOX TASK: Rex's foreground, and what's between it and the terminal's program
+	rex_block "$1" "$2" process | jq -r '"\(.foreground.name // "-") under [\([.ancestors[]?.name] | join(", "))]"'
 }
 delivered_task() { # SANDBOX TEMPLATE TASK: a sandbox, and a task delivered in it
 	sandbox "$1" "$2" && task "$3" "$1" && wait_task "$3" delivered 90
@@ -509,9 +520,13 @@ agent-dies-mid-turn() {
 		n=$(name "18${tpl: -1}")
 		t=$n-t
 		delivered_task "$n" "$tpl" "$t" && agent "$t" working && wait_task "$t" working 60 || { fail "$c" "setup $tpl"; return; }
+		say "  $c: $tpl before the kill: status $(statuses "$n" "$t"), in front $(in_front "$n" "$t")"
 		# shellcheck disable=SC2016 # expanded in the pod
 		in_pod "$n" rex 'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = scripted ] && kill -KILL "${p#/proc/}"; done; true' || { fail "$c" "kill $tpl"; return; }
 		s=$(date +%s)
+		# Does Rex drop the dead agent's status? (Records go about 2 s after their process exits.)
+		sleep 4
+		say "  $c: $tpl 4 s after: status $(statuses "$n" "$t"), in front $(in_front "$n" "$t")"
 		limit=60
 		[[ $tpl == basic-gvisor ]] && limit=$((11 * 60))
 		wait_task "$t" failed "$limit" || { fail "$c" "$tpl: $(phase_of "$t") after $(($(date +%s) - s)) s"; return; }
@@ -523,11 +538,30 @@ agent-dies-mid-turn() {
 	pass "$c" "$(printf '%s; ' "${out[@]}")"
 }
 
+# An agent at work with a program of its own in front (a child in its process group, as a tool, a
+# pager or an editor is): Rex names that program in front, and the agent above it. The task stays
+# working, under runc where Rex sees the foreground and under gVisor where it doesn't, then ends
+# done.
+agent-runs-a-tool() {
+	local c=${FUNCNAME[0]} tpl n t out=() front
+	for tpl in basic basic-gvisor; do
+		n=$(name "20${tpl: -1}")
+		t=$n-t
+		delivered_task "$n" "$tpl" "$t" && agent "$t" working && agent "$t" child || { fail "$c" "setup $tpl: $(phase_of "$t")"; return; }
+		front=$(in_front "$n" "$t")
+		sleep 20
+		[[ $(phase_of "$t") == "working -" ]] || { fail "$c" "$tpl: with $front, the task is $(phase_of "$t")"; return; }
+		agent "$t" idle || { fail "$c" "$tpl: then $(phase_of "$t")"; return; }
+		out+=("$tpl: in front $front, working after 20 s, then $(phase_of "$t")")
+		say "  $c: ${out[${#out[@]} - 1]}"
+	done
+	pass "$c" "$(printf '%s; ' "${out[@]}")"
+}
+
 # More tasks than sessions. The sandbox's Rex allows 3 (REX_MAX_SESSIONS in its env), and a person
 # holds one. Four tasks one after another all finish: each finished task's session is closed when
 # the next needs its room. Then two at once (the room there is) wait on a person, and a third
 # fails at once, saying the sandbox has 3 sessions and all are in use. The person's is never closed.
-rex_in() { in_pod "$1" rex "rex --autostart=false -S unix:///run/rex/server.sock $2"; }
 sessions() {
 	local c=${FUNCNAME[0]} n i t person live x
 	n=$(name 19)

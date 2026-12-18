@@ -13,6 +13,8 @@
 //! Steps:
 //!
 //!   working     at work: status `working`, "esc to interrupt" on screen
+//!   child       at work, with a program of its own in front (`sleep`, in its process group, as
+//!               an agent's tool or pager would be), until its next step
 //!   waiting     waiting on a person: status `blocked`, a dialog on screen
 //!   idle        the turn over, back at an empty prompt: status `done` after a turn, else `idle`
 //!   error       stopped with an error: status `error`
@@ -144,8 +146,8 @@ fn ctl(task: &str, step: &str) -> Result<(), String> {
         println!("{n}");
         return Ok(());
     }
-    if !matches!(step, "working" | "waiting" | "idle" | "error" | "commit" | "survives" | "forgotten") {
-        return Err(format!("no step {step}: working, waiting, idle, error, commit, survives, forgotten or prompts"));
+    if !matches!(step, "working" | "child" | "waiting" | "idle" | "error" | "commit" | "survives" | "forgotten") {
+        return Err(format!("no step {step}: working, child, waiting, idle, error, commit, survives, forgotten or prompts"));
     }
     let seq = seq_in(&d.join("ctl")).max(seq_in(&d.join("ack"))) + 1;
     put(&d.join("ctl"), &format!("{seq} {step}\n"))?;
@@ -367,6 +369,8 @@ struct Agent {
     acked: u64,
     /// Held at its start: no prompt yet.
     starting: bool,
+    /// The program of its own it runs in front (`child`), until its next step.
+    tool: Option<std::process::Child>,
     out: std::io::Stdout,
 }
 
@@ -389,6 +393,7 @@ impl Agent {
             survives: resumed && field("survives").as_deref() == Some("true"),
             acked: seq_in(&d.join("ack")),
             starting: false,
+            tool: None,
             dir: d,
             out: std::io::stdout(),
         };
@@ -465,6 +470,10 @@ impl Agent {
 
     /// To a step, reporting it. Back at the prompt after a turn is `done`; otherwise `idle`.
     fn set(&mut self, step: Step) {
+        if let Some(mut tool) = self.tool.take() {
+            let _ = tool.kill();
+            let _ = tool.wait();
+        }
         let report = match step {
             Step::Working => status("working", None, None),
             Step::Waiting => status("blocked", Some("permission"), Some("Run the tests?")),
@@ -545,6 +554,13 @@ impl Agent {
     fn take(&mut self, step: &str) -> Result<(), String> {
         match step {
             "working" => self.set(Step::Working),
+            "child" => {
+                self.set(Step::Working);
+                // In its process group (no job control), with the terminal's stdin left to it.
+                let tool = Command::new("sleep").arg("3600").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("sleep: {e}"))?;
+                self.tool = Some(tool);
+                self.note = "Running a tool.".into();
+            }
             "waiting" => self.set(Step::Waiting),
             "idle" => {
                 self.set(Step::Ready);
