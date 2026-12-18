@@ -31,7 +31,7 @@ use yard_conformance::{ControlHooks, Filter, Fixtures, Group, Target, Tokens, ca
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: yard-conformance --list [--markdown]\n       yard-conformance --fake API_URL CONTROL_URL [OPTIONS]\n       yard-conformance --target FILE [OPTIONS]\n\nOPTIONS: --group G  --only PREFIX  --skip PREFIX  --slow"
+        "usage: yard-conformance --list [--markdown] | --version\n       yard-conformance --fake API_URL CONTROL_URL [OPTIONS]\n       yard-conformance --target FILE [OPTIONS]\n\nOPTIONS: --group G  --only PREFIX  --skip PREFIX  --slow"
     );
     ExitCode::from(2)
 }
@@ -117,6 +117,10 @@ async fn main() -> ExitCode {
     while i < args.len() {
         let next = |n: usize| args.get(i + n).cloned();
         match args[i].as_str() {
+            "--version" => {
+                println!("yard-conformance {}", env!("CARGO_PKG_VERSION"));
+                return ExitCode::SUCCESS;
+            }
             "--list" => {
                 list(args.iter().any(|a| a == "--markdown"));
                 return ExitCode::SUCCESS;

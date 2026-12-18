@@ -163,7 +163,7 @@ async fn serve() -> anyhow::Result<()> {
 }
 
 fn usage() -> anyhow::Result<()> {
-    bail!("usage: yard-controller serve | token create --tenant T --scopes read,manage,attach --out FILE [--namespace NS] | crds")
+    bail!("usage: yard-controller serve | token create --tenant T --scopes read,manage,attach --out FILE [--namespace NS] | crds | --version")
 }
 
 #[tokio::main]
@@ -171,6 +171,10 @@ async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["serve"] => serve().await,
+        ["--version"] => {
+            println!("yard-controller {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         ["crds"] => {
             println!("{}", serde_json::to_string_pretty(&crd::crds())?);
             Ok(())

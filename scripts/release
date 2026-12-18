@@ -147,7 +147,13 @@ binaries() { # [TARGET]
 	name="yard-$VERSION-$os-$arch"
 	dir=$(mktemp -d)
 	mkdir "$dir/$name"
-	for b in "${bins[@]}"; do cp "${CARGO_TARGET_DIR:-$ROOT/target}/$target/release/$b" "$dir/$name/"; done
+	for b in "${bins[@]}"; do
+		cp "${CARGO_TARGET_DIR:-$ROOT/target}/$target/release/$b" "$dir/$name/"
+		# Built for this machine: each says the version it's released as.
+		if [[ $target == "$(rustc -vV | awk '/^host:/ { print $2 }')" ]]; then
+			[[ $("$dir/$name/$b" --version) == "$b $VERSION" ]] || die "$b --version says '$("$dir/$name/$b" --version)', not '$b $VERSION'"
+		fi
+	done
 	mkdir -p "$DIST"
 	tar -C "$dir" -czf "$DIST/$name.tar.gz" "$name"
 	rm -rf "$dir"
