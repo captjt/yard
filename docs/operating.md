@@ -180,8 +180,8 @@ in still, and able to start again under a later install.
    (`yard rm NAME --delete`, or `DELETE /v1/sandboxes/{name}?volume=delete`).
 2. Delete its tokens' Secrets, in Yard's own namespace, where the namespace's deletion doesn't
    reach. Until they're gone, a removed tenant's token still answers from what the controller
-   remembers of it, until the controller restarts. (This command is the one step here that hasn't
-   been run on a cluster.)
+   remembers of it, until the controller restarts. On the local cluster this deleted exactly the
+   one tenant's Secrets, and its tokens got 401 on the next request:
 
    ```sh
    kubectl -n yard-system get secrets -l yard.dev/token -o json \
@@ -201,7 +201,8 @@ in still, and able to start again under a later install.
 4. Only now, if the tenant is in the chart's values, take it out and upgrade. Done first, that
    takes away the Role that gives the controller its rights in the namespace, and leaves the
    namespace and `YardTenant` the chart keeps: the controller can no longer act on the tenant's
-   sandboxes, even through the API.
+   sandboxes, and the API answers a change to them with 503 ([installing](install.md#uninstalling)
+   says what such a tenant is).
 
 **Why the finalizer comes off by hand.** Each `YardSandbox` and `YardTask` carries
 `yard.dev/cleanup`, which the controller takes off when it lets a record go. Its only rights in a
@@ -461,13 +462,16 @@ The controller's that you'll want:
 | `holding the Lease`, `waiting for the Lease` | Whether this one serves, or another does |
 | `loaded`, `tenant` | What it found at start, and each tenant as it's seen or changed |
 | `template left out` | A template it can't build sandboxes from, and why |
-| `reconcile` | Something went wrong making or removing a sandbox's objects; it tries again in 5 s |
+| `reconcile` | Something went wrong making or removing a sandbox's objects; it tries again in 5 s, or after the tenant's wait if Kubernetes is refusing it |
 | `idle check` | deckhand didn't answer before a pause: the sandbox counts as busy |
 | `deckhand`, `delivering`, `following`, `interrupted`, `canceling` | A task, as deckhand reports it |
 | `deleted outside`, `record gone outside`, `volume deleted outside` | Someone deleted a sandbox's objects with `kubectl` |
 | `task deleted outside` | An operator deleted a task's record with `kubectl`; with the task's phase. An unfinished task is canceled first |
 | `task record gone outside` | A task's record went without the controller: its finalizer was taken off by hand |
-| `a change wasn't written` | A write to Kubernetes failed; the client got 503 and may retry |
+| `a change wasn't written` | A write to Kubernetes failed, other than a refusal, or the record changed outside Yard; the client got 503 and may retry |
+| `tenant refused`, `tenant still refused` | Kubernetes refused a change to the tenant's records, or a look at its sandboxes, with 403: its namespace's Role is gone (the namespace deleted, or the tenant taken out of the chart's values). The controller's own work for that tenant then waits between tries: 5 s, growing to a minute. A client's change is still tried at once and gets 503 `unavailable`; reads answer from memory. Other tenants aren't slowed. `still refused` comes at each longer wait, then at most once a minute |
+| `tenant accepted again` | A change for a refused tenant went through: how long the refusals lasted, and how many there were |
+| `tenant left out` | At start, or when a `YardTenant` appears, Kubernetes wouldn't show the tenant's records: 403 (its Role is gone) or 404 (no namespace). The others load; its tokens get 401 until it does. It's tried again each minute and logged each time, so giving its Role back loads it without a restart. Any other error at start stops the controller, for its restart to try again |
 | `couldn't renew the Lease; stopping` | It lost the Kubernetes API, and exits rather than risk two controllers |
 
 The egress proxy's: `tunnel` for each connection (sandbox, host, port, bytes, seconds),
@@ -499,9 +503,10 @@ Each of these happened while Yard was built.
 `unknown_template`, the controller left it out: look for `template left out` in its log, which
 says why.
 
-**A new token answers 401.** The token's tenant has no `YardTenant` ("this token's tenant isn't
-on this cluster"), or the token file was changed: the checksum refuses a token with a character
-wrong. A token works once the controller has seen both its Secret and its tenant's
+**A token answers 401** ("a request needs Authorization: Bearer with a token Yard knows"). Its
+Secret is gone; or its tenant has no `YardTenant`, or isn't loaded (`tenant left out` in the
+controller's log); or the token file was changed, and the checksum refuses a token with a
+character wrong. A new token works once the controller has seen both its Secret and its tenant's
 `YardTenant`, which takes a moment.
 
 **A sandbox is `failed` with `start_failed`.** Its `message` is Kubernetes' reason, as it came:

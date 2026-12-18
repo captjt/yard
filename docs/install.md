@@ -149,7 +149,17 @@ and how, so a new controller never runs against old ones.
 `helm uninstall yard -n yard-system` removes the controller and the egress proxy. It leaves the
 custom resources, every tenant's namespace, `YardTenant` and the two network policies, and with
 them every sandbox, its volume and its records: they're walled in still, and start again under a
-later install. Taking a tenant out of the values leaves it the same way.
+later install.
+
+Taking a tenant out of the values is different. Its namespace, `YardTenant`, records, volumes and
+the two network policies stay, so its sandboxes stay walled in, but its Roles go, and with them
+the controller's rights there. Its pods keep running and are never paused or released; the API
+still reads its sandboxes from memory, but answers a change with 503 (`tenant refused` in the
+controller's log); and from the controller's next start the tenant isn't loaded (`tenant left
+out`; its tokens get 401). Put back in the values, it's loaded within a minute, with no restart,
+and carries on from its records. So it's only ever the last step of
+[removing a tenant](operating.md#tenants), never a way to park one: to park a tenant, pause or
+release its sandboxes through the API, and leave it in the values.
 
 To remove a tenant for good, follow [operating](operating.md#tenants): its sandboxes through the
 API, its tokens, then its namespace, with Yard's finalizer taken off its records by hand (without
