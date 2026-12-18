@@ -147,7 +147,7 @@ binaries() { # [TARGET]
 	name="yard-$VERSION-$os-$arch"
 	dir=$(mktemp -d)
 	mkdir "$dir/$name"
-	for b in "${bins[@]}"; do cp "$ROOT/target/$target/release/$b" "$dir/$name/"; done
+	for b in "${bins[@]}"; do cp "${CARGO_TARGET_DIR:-$ROOT/target}/$target/release/$b" "$dir/$name/"; done
 	mkdir -p "$DIST"
 	tar -C "$dir" -czf "$DIST/$name.tar.gz" "$name"
 	rm -rf "$dir"
