@@ -17,7 +17,11 @@
 #    fake started here, on free ports, in a folder of their own where cargo finds the workspace.
 # 5. Quotes: a fenced block whose info string has `from=PATH` is a piece of that file, word for
 #    word; and a `json fake-config` block is a config yard-fake starts with.
-# 6. The yard command line: a `text yard-help` block starts `$ yard [COMMAND…] --help` and holds
+# 6. Addresses: an image or chart address (`HOST/OWNER/yard-…`, `HOST/OWNER/charts/yard`) must be
+#    under the registry `charts/yard/values.yaml` names, and a `github.com/OWNER/yard` link must be
+#    the repository `charts/yard/Chart.yaml` names, so moving the project is one line in the
+#    chart and this check shows every page that must follow. (Once the chart is here.)
+# 7. The yard command line: a `text yard-help` block starts `$ yard [COMMAND…] --help` and holds
 #    exactly what that prints; and in fenced shell blocks, every `yard COMMAND` names one of its
 #    commands. (Only once the yard-cli package is in the workspace.)
 #
@@ -206,6 +210,33 @@ def check_quotes(page):
             text = f.read()
         if "\n".join(lines).strip("\n") not in text:
             problem(f"{page.path}:{start}", f"this block isn't word for word in {src}")
+
+
+def check_addresses(pages):
+    values = os.path.join(ROOT, "charts", "yard", "values.yaml")
+    chart = os.path.join(ROOT, "charts", "yard", "Chart.yaml")
+    if not os.path.exists(values):
+        return
+    with open(values) as f:
+        m = re.search(r"^registry:\s*(\S+)", f.read(), re.M)
+    registry = m.group(1) if m else None
+    repo = None
+    if os.path.exists(chart):
+        with open(chart) as f:
+            m = re.search(r"https://github\.com/[\w.-]+/[\w.-]+", f.read())
+        repo = m.group(0).removeprefix("https://") if m else None
+    image = re.compile(r"\b((?:[\w-]+\.)+[a-z]{2,}/[\w.-]+)/(?:charts/yard\b|yard-[a-z]+\b)")
+    github = re.compile(r"\bgithub\.com/[\w.-]+/yard\b")
+    for page in pages:
+        for k, line in enumerate(page.lines, 1):
+            for m in image.finditer(line):
+                if "example." in m.group(1):
+                    continue
+                if registry and m.group(1) != registry:
+                    problem(f"{page.path}:{k}", f"{m.group(1)}: charts/yard/values.yaml says the registry is {registry}")
+            for m in github.finditer(line):
+                if repo and m.group(0) != repo:
+                    problem(f"{page.path}:{k}", f"{m.group(0)}: charts/yard/Chart.yaml says the repository is {repo}")
 
 
 def yard_lines(page):
@@ -460,6 +491,7 @@ def main():
             check_paths(page)
             check_commands(page, pkgs)
             check_quotes(page)
+        check_addresses(pages.values())
         ran = helps = 0
         if run:
             helps = check_cli(list(pages.values()), pkgs)

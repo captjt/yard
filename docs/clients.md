@@ -15,9 +15,10 @@ None of these crates is published to crates.io yet. Depend on them by git, pinne
 
 ```toml
 [dev-dependencies]
-yard-fake = { git = "https://github.com/OWNER/yard", rev = "COMMIT" }
-yard-types = { git = "https://github.com/OWNER/yard", rev = "COMMIT" }
+yard-fake = { git = "https://github.com/captjt/yard", rev = "COMMIT" }
 ```
+
+and `yard-types` or `yard-conformance` the same way.
 
 ## yard-fake
 
