@@ -200,7 +200,7 @@ pub struct Task {
     /// `agent_failed`, `sandbox_full`, `undeliverable`, `requested`, `external`. More may come.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// More about its phase, for people: why it isn't delivered yet, what deckhand saw when it
+    /// More about its phase, for people, in Yard's own words: why it isn't delivered yet, why it
     /// was interrupted, or that an interrupt is still to come.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
