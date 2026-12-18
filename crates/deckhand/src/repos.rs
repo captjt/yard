@@ -4,7 +4,12 @@
 //!      The bundle stays at ~/.yard/bundles/<name>.bundle, which is the clone's `origin`.
 //! Out: GET a bundle of the sandbox's own commits: the branches' commits that aren't on
 //!      origin/*, so it applies to any copy of the repository the bundle came from.
-//! Tasks: a task with `repo` gets its own worktree, ~/work/tasks/<id>, on branch yard/<id>.
+//! Tasks: a task with `repo` gets its own worktree, ~/work/.tasks/<id>, on branch yard/<id>. A
+//!      task ID used again (its old record gone after its retention) starts both afresh.
+//!
+//! Names and refs come from outside: each is checked against a set that can't climb out of a
+//! directory or read as an option, and git gets them after `--` where it takes one, never
+//! through a shell.
 
 use std::path::{Path, PathBuf};
 
@@ -15,6 +20,36 @@ use tokio::process::Command;
 /// an argument to git, so nothing that climbs out or reads as an option.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && !name.starts_with(['.', '-']) && !name.contains("..") && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// A branch name, as the API takes it (`yard_types::GitRef`): letters, digits, `.`, `_`, `-` and
+/// `/`, in parts none empty, none starting with `.` or `-` or ending with `.lock`, no `..`.
+pub fn valid_ref(r: &str) -> bool {
+    !r.is_empty()
+        && r.len() <= 255
+        && !r.contains("..")
+        && r.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+        && r.split('/').all(|p| !p.is_empty() && !p.starts_with(['.', '-']) && !p.ends_with(".lock"))
+}
+
+/// Why a task's worktree couldn't be made.
+#[derive(Debug)]
+pub enum WorktreeError {
+    /// Its ref isn't a branch of the repository.
+    UnknownRef(String),
+    Other(anyhow::Error),
+}
+
+impl From<anyhow::Error> for WorktreeError {
+    fn from(e: anyhow::Error) -> Self {
+        WorktreeError::Other(e)
+    }
+}
+
+impl From<std::io::Error> for WorktreeError {
+    fn from(e: std::io::Error) -> Self {
+        WorktreeError::Other(e.into())
+    }
 }
 
 pub struct Repos {
@@ -76,12 +111,12 @@ impl Repos {
         let dir = self.dir(name);
         let bundle = self.bundle(name);
         // Check it before it replaces the last good one. `list-heads` needs no repository.
-        let heads = git(None, &["bundle", "list-heads", &incoming.to_string_lossy()]).await?;
+        let heads = git(None, &["bundle", "list-heads", "--", &incoming.to_string_lossy()]).await?;
         anyhow::ensure!(!heads.is_empty(), "the bundle has no refs");
         tokio::fs::rename(incoming, &bundle).await?;
         let cloned = !dir.join(".git").exists();
         if cloned {
-            git(None, &["clone", "--quiet", &bundle.to_string_lossy(), &dir.to_string_lossy()]).await?;
+            git(None, &["clone", "--quiet", "--", &bundle.to_string_lossy(), &dir.to_string_lossy()]).await?;
         } else {
             git(Some(&dir), &["fetch", "--quiet", "--prune", "origin"]).await?;
         }
@@ -146,6 +181,7 @@ impl Repos {
         let mut refs = Vec::new();
         match branch {
             Some(b) => {
+                anyhow::ensure!(valid_ref(b), "bad branch name");
                 git(Some(&dir), &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{b}")]).await.map_err(|_| anyhow::anyhow!("no branch {b}"))?;
                 refs.push(format!("refs/heads/{b}"));
             }
@@ -173,35 +209,67 @@ impl Repos {
         }
     }
 
-    /// The task's worktree on branch yard/<id>, made from origin's `base` (default: origin's HEAD).
-    pub async fn worktree(&self, name: &str, id: &str, base: Option<&str>) -> anyhow::Result<(PathBuf, String)> {
+    /// The task's worktree on branch yard/<id>, made from origin's `base` (default: origin's
+    /// HEAD). The same task (`uid`) gets the one it had; a task ID used again gets both afresh.
+    pub async fn worktree(&self, name: &str, id: &str, uid: &str, base: Option<&str>) -> Result<PathBuf, WorktreeError> {
+        if !valid_name(name) || base.is_some_and(|b| !valid_ref(b)) {
+            return Err(anyhow::anyhow!("bad repository name or ref").into());
+        }
         let dir = self.dir(name);
-        anyhow::ensure!(dir.join(".git").exists(), "no repository {name}; PUT /v1/repos/{name} first");
-        let wt = self.work.join("tasks").join(id);
+        if !dir.join(".git").exists() {
+            return Err(anyhow::anyhow!("no repository {name}; PUT /v1/repos/{name} first").into());
+        }
+        let tasks = self.work.join(".tasks");
+        let wt = tasks.join(id);
+        let owner = tasks.join(format!("{id}.uid"));
         let branch = format!("yard/{id}");
         trust(&self.claude_json(), &[&dir, &wt])?;
-        if wt.join(".git").exists() {
-            return Ok((wt, branch));
+        let mine = tokio::fs::read_to_string(&owner).await.is_ok_and(|u| u.trim() == uid);
+        if mine && wt.join(".git").exists() {
+            return Ok(wt);
         }
-        tokio::fs::create_dir_all(self.work.join("tasks")).await?;
+        let start = match base {
+            Some(b) => {
+                if git(Some(&dir), &["rev-parse", "--verify", "--quiet", &format!("refs/remotes/origin/{b}")]).await.is_err() {
+                    return Err(WorktreeError::UnknownRef(format!("{b} isn't a branch of {name}")));
+                }
+                format!("origin/{b}")
+            }
+            None if git(Some(&dir), &["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"]).await.is_ok() => "origin/HEAD".into(),
+            None => "HEAD".into(),
+        };
+        tokio::fs::create_dir_all(&tasks).await?;
         let wt_s = wt.to_string_lossy().into_owned();
-        if git(Some(&dir), &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).await.is_ok() {
-            git(Some(&dir), &["worktree", "add", "--quiet", &wt_s, &branch]).await?;
-        } else {
-            let start = match base {
-                Some(b) => format!("origin/{b}"),
-                None if git(Some(&dir), &["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"]).await.is_ok() => "origin/HEAD".into(),
-                None => "HEAD".into(),
-            };
-            git(Some(&dir), &["worktree", "add", "--quiet", "--no-track", "-b", &branch, &wt_s, &start]).await?;
+        // An earlier task's, under the same ID: it goes, branch and all.
+        if wt.exists() {
+            let _ = git(Some(&dir), &["worktree", "remove", "--force", "--", &wt_s]).await;
+            if wt.exists() {
+                tokio::fs::remove_dir_all(&wt).await?;
+            }
         }
-        Ok((wt, branch))
+        let _ = git(Some(&dir), &["worktree", "prune"]).await;
+        if git(Some(&dir), &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).await.is_ok() {
+            git(Some(&dir), &["branch", "--quiet", "-D", &branch]).await?;
+        }
+        git(Some(&dir), &["worktree", "add", "--quiet", "--no-track", "-b", &branch, "--", &wt_s, &start]).await?;
+        tokio::fs::write(&owner, uid).await?;
+        Ok(wt)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refs() {
+        for good in ["main", "feat/x-1", "release/1.2_x"] {
+            assert!(valid_ref(good), "{good}");
+        }
+        for bad in ["", "-x", "--orphan", "a..b", "../main", "a//b", "/a", "a/", ".a", "a/.b", "a.lock", "a b", "a:b", "a~1", "@{u}", "ü"] {
+            assert!(!valid_ref(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn names() {
@@ -243,13 +311,17 @@ mod tests {
         assert_eq!(v["cloned"], json!(true));
         assert_eq!(r.export("demo", None, &tmp.join("none.bundle")).await.unwrap(), None);
 
-        let (wt, branch) = r.worktree("demo", "t1", None).await.unwrap();
-        assert_eq!(branch, "yard/t1");
+        assert!(matches!(r.worktree("demo", "t1", "u1", Some("no-such")).await, Err(WorktreeError::UnknownRef(_))));
+        assert!(matches!(r.worktree("demo", "t1", "u1", Some("--orphan")).await, Err(WorktreeError::Other(_))));
+        let wt = r.worktree("demo", "t1", "u1", Some("main")).await.unwrap();
+        assert_eq!(wt, home.join("work/.tasks/t1"));
+        assert_eq!(g(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]).await, "yard/t1");
         std::fs::write(wt.join("b.txt"), "two\n").unwrap();
         g(&wt, &["add", "."]).await;
         g(&wt, &["commit", "--quiet", "-m", "from the sandbox"]).await;
-        let again = r.worktree("demo", "t1", None).await.unwrap();
-        assert_eq!(again.0, wt);
+        // The same task again: the same worktree, its commit kept.
+        assert_eq!(r.worktree("demo", "t1", "u1", None).await.unwrap(), wt);
+        assert!(wt.join("b.txt").exists());
 
         let out = tmp.join("out.bundle");
         let refs = r.export("demo", None, &out).await.unwrap().unwrap();
@@ -264,6 +336,12 @@ mod tests {
         let listed = r.list().await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["branches"].as_array().unwrap().iter().find(|b| b["branch"] == "yard/t1").unwrap()["ahead"], json!(1));
+
+        // The ID used again, by another task: a fresh worktree and branch, the old commit gone.
+        let fresh = r.worktree("demo", "t1", "u2", None).await.unwrap();
+        assert_eq!(fresh, wt);
+        assert!(!fresh.join("b.txt").exists());
+        assert_eq!(r.export("demo", Some("yard/t1"), &tmp.join("none2.bundle")).await.unwrap(), None);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
