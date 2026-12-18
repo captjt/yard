@@ -1,6 +1,6 @@
 [package]
 name = "yard-conformance"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 publish.workspace = true
 description = "Yard API v0's conformance suite: the contract, tested through the API alone, against any Yard"
