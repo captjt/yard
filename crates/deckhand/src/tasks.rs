@@ -12,6 +12,13 @@
 //! interrupted, unless its agent came back to the same question (the settle, at a new pod's
 //! start).
 //!
+//! **Sessions.** Each task has a Rex session of its own, and Rex allows `REX_MAX_SESSIONS` at
+//! once (the image's 8, unless the template or the sandbox's env says otherwise). A finished task's
+//! session stays, with its agent, for a person to look at: until a new task needs its room (the
+//! one quiet longest goes first), or it's been quiet for an hour. deckhand never closes a session
+//! it didn't make (a person's), nor an unfinished task's. A task with no room left fails at once
+//! (`full`), saying how many sessions there are.
+//!
 //! What deckhand says is input to the controller, not truth: the agent runs as the same user, and
 //! can write this journal. The controller asks about one task at a time, by uid, and takes only
 //! what moves that task.
@@ -50,6 +57,13 @@ const RESTORE_WAIT: Duration = Duration::from_secs(30);
 /// When Rex can't tell what runs in front (under gVisor), how long an agent that looks busy may
 /// show the same screen and status before it's taken for gone: a live agent's spinner moves.
 const STALL: Duration = Duration::from_secs(10 * 60);
+/// How long a finished task's session stays once its agent is quiet; then it's closed.
+const KEEP: Duration = Duration::from_secs(60 * 60);
+/// How often finished tasks' sessions are looked at for one quiet longer than `KEEP`.
+const SWEEP_EVERY: Duration = Duration::from_secs(5 * 60);
+/// The most sessions one delivery closes to make room before it gives up for now (another
+/// delivery may be taking the room it makes).
+const ROOM_TRIES: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -95,6 +109,40 @@ pub struct Journal {
     pub typed_at: Option<jiff::Timestamp>,
     #[serde(default)]
     pub message: Option<String>,
+    /// What deckhand said of a delivered task once it was over (done, failed, interrupted), so
+    /// it says the same after a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Said>,
+    /// When its task was over, as deckhand saw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<jiff::Timestamp>,
+}
+
+impl Journal {
+    /// Its task is over, as deckhand saw it: interrupted, canceled (its agent interrupted), or an
+    /// outcome said.
+    fn over(&self) -> bool {
+        matches!(self.state, Journaled::Interrupted | Journaled::Canceled) || self.outcome.is_some()
+    }
+}
+
+/// When a journal's task was over, as far as deckhand can tell: `None` while it isn't, or may not
+/// be. One delivered under an earlier boot of Rex was over when this boot began: deliveries come
+/// after the settle, which carries a waiting one into this boot.
+fn finished(j: &Journal, rex: &str, booted: jiff::Timestamp) -> Option<jiff::Timestamp> {
+    if j.over() {
+        // Written before deckhand kept the time: the oldest there is.
+        return Some(j.finished_at.unwrap_or(jiff::Timestamp::UNIX_EPOCH));
+    }
+    (j.state == Journaled::Delivered && j.rex.as_deref() != Some(rex)).then_some(booted)
+}
+
+/// A finished task's session that's still open, and since when it's been quiet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Kept {
+    uid: String,
+    session_id: String,
+    quiet_since: jiff::Timestamp,
 }
 
 /// What deckhand says a task is doing (the controller's `deckhand::State`).
@@ -112,6 +160,10 @@ pub enum Said {
     Canceled,
     NotReady,
     UnknownRef,
+    /// Its sandbox's Rex has as many sessions as it allows, and none is a finished task's.
+    Full,
+    /// Rex refused its session for a reason that asking again won't change.
+    Undeliverable,
 }
 
 impl Said {
@@ -120,7 +172,7 @@ impl Said {
     }
 
     fn is_final(self) -> bool {
-        matches!(self, Said::Done | Said::Failed | Said::Interrupted | Said::Canceled | Said::UnknownRef)
+        matches!(self, Said::Done | Said::Failed | Said::Interrupted | Said::Canceled | Said::UnknownRef | Said::Full | Said::Undeliverable)
     }
 }
 
@@ -193,12 +245,17 @@ impl Tasks {
     }
 
     /// Written whole, synced, then renamed into place: a crash leaves the old one or the new.
+    /// The first that says its task is over says when.
     fn write(&self, j: &Journal) -> anyhow::Result<()> {
         use std::io::Write as _;
+        let mut j = j.clone();
+        if j.over() && j.finished_at.is_none() {
+            j.finished_at = Some(jiff::Timestamp::now());
+        }
         std::fs::create_dir_all(&self.dir)?;
         let tmp = self.dir.join(format!(".{}.json.tmp", j.uid));
         let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(&serde_json::to_vec_pretty(j)?)?;
+        f.write_all(&serde_json::to_vec_pretty(&j)?)?;
         f.sync_all()?;
         std::fs::rename(&tmp, self.path(&j.uid))?;
         std::fs::File::open(&self.dir)?.sync_all()?;
@@ -215,13 +272,67 @@ impl Tasks {
 
     /// The blocks of tasks that were canceled: an agent there waiting doesn't stretch idle.
     pub fn canceled_blocks(&self) -> HashSet<String> {
-        let Ok(rd) = std::fs::read_dir(&self.dir) else { return HashSet::new() };
+        self.journals().into_iter().filter(|j| j.state.canceled()).filter_map(|j| j.block_id).collect()
+    }
+
+    /// Every journal that can be read, each under its own uid.
+    fn journals(&self) -> Vec<Journal> {
+        let Ok(rd) = std::fs::read_dir(&self.dir) else { return vec![] };
         rd.filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".json") && !e.file_name().to_string_lossy().starts_with('.'))
-            .filter_map(|e| serde_json::from_slice::<Journal>(&std::fs::read(e.path()).ok()?).ok())
-            .filter(|j| j.state.canceled())
-            .filter_map(|j| j.block_id)
+            .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".json").filter(|u| valid_uid(u)).map(str::to_string))
+            .filter_map(|uid| self.journal(&uid).ok().flatten())
             .collect()
+    }
+
+    /// The sessions of tasks that are over and still open, quiet longest first. Quiet since its
+    /// task was over, or its agent's last word if that's later (a person may be using it).
+    async fn kept(&self, d: &Shared, c: &Client) -> anyhow::Result<Vec<Kept>> {
+        let live: HashSet<String> = c.call_raw("session.list", Value::Null).await?.payload["sessions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s["session_id"].as_str().map(str::to_string))
+            .collect();
+        let (rex, booted) = boot(c).await?;
+        let mut out = vec![];
+        for j in self.journals() {
+            let Some(sid) = j.session_id.clone().filter(|s| live.contains(s)) else { continue };
+            let Some(over) = finished(&j, &rex, booted) else { continue };
+            let mut said = None;
+            if let Some(b) = j.block_id.as_deref()
+                && d.attach(c, &sid).await.is_ok()
+            {
+                let status = c.call_block(&BlockRef::new(&sid, b), api::terminal::ProgramStatus {}).await.ok();
+                said = status.and_then(|s| s.records.first().and_then(|r| r.updated_at.parse::<jiff::Timestamp>().ok()));
+            }
+            out.push(Kept { uid: j.uid, session_id: sid, quiet_since: said.map_or(over, |t| t.max(over)) });
+        }
+        out.sort_by_key(|k| k.quiet_since);
+        Ok(out)
+    }
+
+    /// Closes the session of the task over that's been quiet longest, for another task's room:
+    /// whether there was one.
+    async fn make_room(&self, d: &Shared, c: &Client) -> anyhow::Result<bool> {
+        let Some(k) = self.kept(d, c).await?.into_iter().next() else { return Ok(false) };
+        close(c, &k, "room for another task").await;
+        Ok(true)
+    }
+
+    /// Keeps what deckhand said of a delivered task that's over, unless something else wrote its
+    /// journal meanwhile (a cancel, a settle that carried it).
+    async fn keep_outcome(&self, seen: &Journal, said: Said, message: Option<String>) {
+        let lock = self.lock(&seen.uid);
+        let _held = lock.lock().await;
+        let Ok(Some(mut j)) = self.journal(&seen.uid) else { return };
+        if j.state != Journaled::Delivered || j.outcome.is_some() || j.rex != seen.rex {
+            return;
+        }
+        j.outcome = Some(said);
+        j.message = message;
+        if let Err(e) = self.write(&j) {
+            log("task outcome not kept", json!({ "uid": j.uid, "error": format!("{e:#}") }));
+        }
     }
 }
 
@@ -432,7 +543,17 @@ impl Tasks {
             }
             Journaled::Interrupted => (Said::Interrupted, j.message.clone()),
             Journaled::Canceling | Journaled::Canceled => (Said::Canceled, None),
-            Journaled::Delivered => self.observe(d, &j, furthest).await?,
+            Journaled::Delivered => match j.outcome {
+                Some(said) => (said, j.message.clone()),
+                None => {
+                    let (said, message) = self.observe(d, &j, furthest).await?;
+                    // A cancel journals its own.
+                    if said.is_final() && said != Said::Canceled {
+                        self.keep_outcome(&j, said, message.clone()).await;
+                    }
+                    (said, message)
+                }
+            },
         };
         Ok(answer(uid, said, message, Some(&j)))
     }
@@ -480,14 +601,50 @@ impl Tasks {
                 }
                 let options = ShellOptions::command([t.agent.as_str()]).cwd(&cwd).env("YARD_TASK", &t.id).env("YARD_TASK_UID", &t.uid);
                 let layout = Layout::terminal(options).label(t.agent.as_str());
-                let created = c
-                    .call(api::session::Create {
+                let mut closed = 0;
+                let created = loop {
+                    let create = api::session::Create {
                         label: Some(format!("task {}", t.id)),
-                        initial_windows: vec![api::session::create::InitialWindow { window_label: Some(t.agent.clone()), layout }],
-                        idempotency_key: Some(key),
-                    })
-                    .await
-                    .map_err(|e| fail(e.into()))?;
+                        initial_windows: vec![api::session::create::InitialWindow { window_label: Some(t.agent.clone()), layout: layout.clone() }],
+                        // Rex keeps a key's answer only when the call succeeded: the same key
+                        // after a refusal makes a session.
+                        idempotency_key: Some(key.clone()),
+                    };
+                    match c.call(create).await {
+                        Ok(created) => break created,
+                        // As many sessions as Rex allows: a finished task's goes, or none can.
+                        Err(rex::Error::Api { error, .. }) if matches!(error.code, rex::ErrorCode::Conflict) && closed < ROOM_TRIES => {
+                            if self.make_room(d, &c).await.map_err(fail)? {
+                                closed += 1;
+                                continue;
+                            }
+                            let n = c.call_raw("server.status", Value::Null).await.ok().and_then(|s| s.payload["session_count"].as_u64());
+                            let why = match n {
+                                Some(n) => format!("its sandbox has {n} sessions and all are in use, by unfinished tasks or by people: Rex there allows no more"),
+                                None => "its sandbox's sessions are all in use, by unfinished tasks or by people: Rex there allows no more".into(),
+                            };
+                            log("task refused", json!({ "uid": t.uid, "why": why }));
+                            return Ok(answer(&t.uid, Said::Full, Some(why), None));
+                        }
+                        Err(rex::Error::Api { error, .. })
+                            if matches!(
+                                error.code,
+                                rex::ErrorCode::BadRequest
+                                    | rex::ErrorCode::NotFound
+                                    | rex::ErrorCode::MethodNotFound
+                                    | rex::ErrorCode::NotSupported
+                                    | rex::ErrorCode::Refused
+                                    | rex::ErrorCode::TooLarge
+                                    | rex::ErrorCode::RevisionTooLow
+                            ) =>
+                        {
+                            let why = format!("Rex refused its session ({}): {}", error.code, error.message);
+                            log("task refused", json!({ "uid": t.uid, "why": why }));
+                            return Ok(answer(&t.uid, Said::Undeliverable, Some(why), None));
+                        }
+                        Err(e) => return Err(fail(e.into())),
+                    }
+                };
                 let block_id = created.initial_windows.first().and_then(|w| w.block_ids.first()).cloned();
                 let j = Journal {
                     uid: t.uid.clone(),
@@ -500,6 +657,8 @@ impl Tasks {
                     rex: None,
                     typed_at: None,
                     message: None,
+                    outcome: None,
+                    finished_at: None,
                 };
                 // Canceled meanwhile: the cancel's journal stands.
                 let lock = self.lock(&t.uid);
@@ -602,6 +761,8 @@ impl Tasks {
                         rex: None,
                         typed_at: None,
                         message: None,
+                        outcome: None,
+                        finished_at: None,
                     });
                     j.state = Journaled::Canceled;
                     self.write(&j)?;
@@ -690,7 +851,7 @@ impl Tasks {
         let deadline = Instant::now() + cap;
         let c = d.rex().await?;
         let (rex, started) = boot(&c).await?;
-        let Some(mut j) = self.journal(uid).ok().flatten().filter(|j| j.state == Journaled::Delivered && j.rex.as_deref() != Some(&rex)) else {
+        let Some(mut j) = self.journal(uid).ok().flatten().filter(|j| j.state == Journaled::Delivered && j.outcome.is_none() && j.rex.as_deref() != Some(&rex)) else {
             return self.state(d, uid, None).await;
         };
         let interrupted = |this: &Tasks, mut j: Journal, why: String| -> anyhow::Result<Answer> {
@@ -737,6 +898,32 @@ impl Tasks {
                 return interrupted(self, j, format!("its agent didn't say anything within {}s", cap.as_secs()));
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+}
+
+/// Closes a finished task's session, and its agent with it.
+async fn close(c: &Client, k: &Kept, why: &str) {
+    match c.call_raw("session.destroy", json!({ "session_id": k.session_id })).await {
+        Ok(_) => log("task session closed", json!({ "uid": k.uid, "session_id": k.session_id, "why": why })),
+        Err(e) => log("task session not closed", json!({ "uid": k.uid, "session_id": k.session_id, "error": format!("{e:#}") })),
+    }
+}
+
+/// Those of `kept` quiet since before `cutoff`.
+fn stale(kept: Vec<Kept>, cutoff: jiff::Timestamp) -> Vec<Kept> {
+    kept.into_iter().filter(|k| k.quiet_since < cutoff).collect()
+}
+
+/// Closes the sessions of finished tasks quiet for longer than `KEEP`.
+pub async fn sweep(d: Shared) {
+    loop {
+        tokio::time::sleep(SWEEP_EVERY).await;
+        let Ok(c) = crate::bounded(d.rex()).await else { continue };
+        let Ok(kept) = crate::bounded(d.tasks.kept(&d, &c)).await else { continue };
+        let cutoff = jiff::Timestamp::now() - jiff::SignedDuration::try_from(KEEP).expect("an hour");
+        for k in stale(kept, cutoff) {
+            close(&c, &k, "its task was over, and it was quiet for an hour").await;
         }
     }
 }
@@ -896,6 +1083,8 @@ mod tests {
             rex: Some("r1".into()),
             typed_at: None,
             message: None,
+            outcome: None,
+            finished_at: None,
         };
         t.write(&j).unwrap();
         assert_eq!(t.journal(uid).unwrap().unwrap().state, Journaled::Typing);
@@ -957,6 +1146,8 @@ mod tests {
             rex: Some("r1".into()),
             typed_at: None,
             message: None,
+            outcome: None,
+            finished_at: None,
         };
         d.tasks.write(&j).unwrap();
         assert_eq!(d.tasks.state(&d, uid, None).await.unwrap().state, Said::Canceled);
@@ -1009,5 +1200,92 @@ mod tests {
     fn the_agent_is_known_by_its_process() {
         assert!(is_agent("claude", "claude") && is_agent("node", "claude") && is_agent("scripted", "scripted"));
         assert!(!is_agent("bash", "scripted") && !is_agent("node", "scripted") && !is_agent("", "claude"));
+    }
+
+    fn journal(uid: &str, state: Journaled) -> Journal {
+        Journal {
+            uid: uid.into(),
+            id: "a".into(),
+            agent: "scripted".into(),
+            state,
+            session_id: Some(format!("s-{uid}")),
+            block_id: Some("b1".into()),
+            cwd: None,
+            rex: Some("r1".into()),
+            typed_at: None,
+            message: None,
+            outcome: None,
+            finished_at: None,
+        }
+    }
+
+    #[test]
+    fn only_a_task_thats_over_has_a_session_that_may_be_closed() {
+        let booted: jiff::Timestamp = "2026-12-18T00:00:00Z".parse().unwrap();
+        let at: jiff::Timestamp = "2026-12-17T23:00:00Z".parse().unwrap();
+        let uid = "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b";
+        // Not over, or perhaps not: never closed.
+        for state in [Journaled::Created, Journaled::Typing, Journaled::Canceling, Journaled::Delivered] {
+            assert_eq!(finished(&journal(uid, state), "r1", booted), None, "{state:?}");
+        }
+        // Over, and when.
+        for state in [Journaled::Interrupted, Journaled::Canceled] {
+            let j = Journal { finished_at: Some(at), ..journal(uid, state) };
+            assert_eq!(finished(&j, "r1", booted), Some(at), "{state:?}");
+        }
+        let done = Journal { outcome: Some(Said::Done), finished_at: Some(at), ..journal(uid, Journaled::Delivered) };
+        assert_eq!(finished(&done, "r1", booted), Some(at));
+        // From before deckhand kept the time: the oldest there is.
+        assert_eq!(finished(&journal(uid, Journaled::Canceled), "r1", booted), Some(jiff::Timestamp::UNIX_EPOCH));
+        // Delivered under an earlier boot, and not carried by the settle: over when this one began.
+        assert_eq!(finished(&journal(uid, Journaled::Delivered), "r2", booted), Some(booted));
+        // A canceled one's interrupt is still owed, whatever the boot.
+        assert_eq!(finished(&journal(uid, Journaled::Canceling), "r2", booted), None);
+    }
+
+    #[test]
+    fn a_session_quiet_for_less_than_an_hour_stays() {
+        let t = |s: &str| s.parse::<jiff::Timestamp>().unwrap();
+        let k = |uid: &str, at: &str| Kept { uid: uid.into(), session_id: format!("s-{uid}"), quiet_since: t(at) };
+        let kept = vec![k("a", "2026-12-17T22:00:00Z"), k("b", "2026-12-17T23:30:00Z")];
+        assert_eq!(stale(kept, t("2026-12-17T23:00:00Z")), vec![k("a", "2026-12-17T22:00:00Z")]);
+    }
+
+    #[tokio::test]
+    async fn an_outcome_is_kept_with_its_time_and_said_again_without_rex() {
+        let (d, home) = without_rex("outcome");
+        let uid = "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b";
+        let delivered = journal(uid, Journaled::Delivered);
+        d.tasks.write(&delivered).unwrap();
+        assert_eq!(d.tasks.journal(uid).unwrap().unwrap().finished_at, None, "not over yet");
+        d.tasks.keep_outcome(&delivered, Said::Done, None).await;
+        let j = d.tasks.journal(uid).unwrap().unwrap();
+        assert_eq!((j.state, j.outcome), (Journaled::Delivered, Some(Said::Done)));
+        let at = j.finished_at.expect("when it was over");
+        // Said again with no look at a terminal (this deckhand has no Rex), and the time kept.
+        assert_eq!(d.tasks.state(&d, uid, None).await.unwrap().state, Said::Done);
+        d.tasks.keep_outcome(&delivered, Said::Failed, None).await;
+        let j = d.tasks.journal(uid).unwrap().unwrap();
+        assert_eq!((j.outcome, j.finished_at), (Some(Said::Done), Some(at)), "the first outcome stands");
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_outcome_never_writes_over_a_cancel_or_a_carried_task() {
+        let (d, home) = without_rex("outcome-cancel");
+        let uid = "0f8e2a4c-1b3d-4e5f-8a9b-0c1d2e3f4a5b";
+        let seen = journal(uid, Journaled::Delivered);
+        d.tasks.write(&journal(uid, Journaled::Canceling)).unwrap();
+        d.tasks.keep_outcome(&seen, Said::Done, None).await;
+        let j = d.tasks.journal(uid).unwrap().unwrap();
+        assert_eq!((j.state, j.outcome, j.finished_at), (Journaled::Canceling, None, None), "its interrupt is owed: not over");
+        // Carried into another boot of Rex meanwhile: what was seen before isn't its outcome.
+        d.tasks.write(&Journal { rex: Some("r2".into()), ..journal(uid, Journaled::Delivered) }).unwrap();
+        d.tasks.keep_outcome(&seen, Said::Interrupted, None).await;
+        assert_eq!(d.tasks.journal(uid).unwrap().unwrap().outcome, None);
+        // A cancel that finishes says when.
+        d.tasks.write(&journal(uid, Journaled::Canceled)).unwrap();
+        assert!(d.tasks.journal(uid).unwrap().unwrap().finished_at.is_some());
+        std::fs::remove_dir_all(home).unwrap();
     }
 }

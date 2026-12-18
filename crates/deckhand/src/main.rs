@@ -638,7 +638,8 @@ async fn main() -> anyhow::Result<()> {
             async move { if ok { next.run(req).await } else { (StatusCode::MISDIRECTED_REQUEST, Json(json!({ "error": "this call is for another sandbox" }))).into_response() } }
         }));
     let app = Router::new().route("/livez", get(livez)).route("/healthz", get(healthz)).merge(calls).with_state(d.clone());
-    tokio::spawn(tasks::watch(d));
+    tokio::spawn(tasks::watch(d.clone()));
+    tokio::spawn(tasks::sweep(d));
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     log("listening", json!({ "addr": listen }));
     axum::serve(listener, app)
