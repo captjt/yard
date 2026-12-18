@@ -55,8 +55,8 @@ version, for amd64 and arm64. Rex and Claude Code in it come under their own ter
 licence doesn't cover. The chart runs that image, at the chart's own version, unless your values
 name another.
 
-To change what's in it, or to keep it in a registry of your own, build it for your nodes' CPU and
-push it where your cluster can pull it:
+To change what's in it, to keep it in a registry of your own, or for a fork of Yard whose releases
+don't publish it, build it for your nodes' CPU and push it where your cluster can pull it:
 
 ```sh
 docker build --platform linux/amd64 -t registry.example.com/yard-base:0.1.0 -f images/Dockerfile .
