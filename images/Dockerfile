@@ -75,7 +75,7 @@ ARG REX_VERSION=1.0.1
 ARG REX_COMMIT=fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0
 ARG REX_SHA256_ARM64=8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea
 ARG REX_SHA256_AMD64=5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac
-ARG CLAUDE_CODE_VERSION=2.1.341
+ARG CLAUDE_CODE_VERSION=2.1.352
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -97,8 +97,15 @@ RUN case "$TARGETARCH" in \
  && rex version \
  && rex terminfo setup --system
 
-# Claude Code, pinned. It doesn't update itself inside a sandbox; the image does.
-RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && npm cache clean --force
+# Claude Code, pinned, by its number (never "latest", which the entrypoint would take for one). It
+# doesn't update itself inside a sandbox; the image does. Debian's npm ignores the package's libc
+# field and lays down the musl build beside the glibc one this image runs, some 320 MB: it goes,
+# and the build fails unless claude still answers with this version.
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+ && npm cache clean --force \
+ && rm -rf "$(npm root -g)"/@anthropic-ai/claude-code/node_modules/@anthropic-ai/claude-code-linux-*-musl \
+ && v=$(claude --version) \
+ && case "$v" in "$CLAUDE_CODE_VERSION "*) ;; *) echo "claude --version says '$v', not $CLAUDE_CODE_VERSION" >&2; exit 1 ;; esac
 
 # The agent account. Its home is the sandbox's volume at run time, so nothing is baked into it.
 RUN useradd --create-home --uid 1000 --shell /bin/bash agent \
