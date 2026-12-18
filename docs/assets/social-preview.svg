@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <title>Yard: sandboxes for coding agents on Kubernetes</title>
+  <defs>
+    <marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#2dd4bf"/>
+    </marker>
+  </defs>
+  <rect width="1280" height="640" fill="#0f172a"/>
+  <g font-family="Helvetica Neue, Helvetica, Arial, sans-serif">
+    <text x="80" y="148" font-size="96" font-weight="700" fill="#f8fafc">Yard</text>
+    <text x="80" y="208" font-size="34" fill="#e2e8f0">Sandboxes for coding agents on Kubernetes:</text>
+    <text x="80" y="252" font-size="34" fill="#94a3b8">a prompt and a repository go in, a branch comes out.</text>
+
+    <rect x="80" y="320" width="320" height="170" rx="14" fill="#1e293b" stroke="#334155" stroke-width="2"/>
+    <text x="240" y="384" font-size="30" font-weight="700" fill="#f8fafc" text-anchor="middle">A prompt</text>
+    <text x="240" y="420" font-size="30" font-weight="700" fill="#f8fafc" text-anchor="middle">and a repository</text>
+    <text x="240" y="460" font-size="21" fill="#94a3b8" text-anchor="middle">from a program or a person</text>
+
+    <rect x="480" y="320" width="320" height="170" rx="14" fill="#1e293b" stroke="#2dd4bf" stroke-width="3"/>
+    <text x="640" y="390" font-size="44" font-weight="700" fill="#2dd4bf" text-anchor="middle">Yard</text>
+    <text x="640" y="430" font-size="21" fill="#cbd5e1" text-anchor="middle">one API, tenants, tasks,</text>
+    <text x="640" y="460" font-size="21" fill="#cbd5e1" text-anchor="middle">idle and egress</text>
+
+    <rect x="880" y="320" width="320" height="170" rx="14" fill="#1e293b" stroke="#334155" stroke-width="2"/>
+    <text x="1040" y="384" font-size="30" font-weight="700" fill="#f8fafc" text-anchor="middle">A sandbox</text>
+    <text x="1040" y="424" font-size="21" fill="#94a3b8" text-anchor="middle">its own pod and volume,</text>
+    <text x="1040" y="454" font-size="21" fill="#94a3b8" text-anchor="middle">Rex, and the agent in it</text>
+
+    <line x1="404" y1="405" x2="474" y2="405" stroke="#2dd4bf" stroke-width="3" marker-end="url(#head)"/>
+    <line x1="804" y1="405" x2="874" y2="405" stroke="#2dd4bf" stroke-width="3" marker-end="url(#head)"/>
+    <path d="M1040 494 V548 H240 V496" fill="none" stroke="#2dd4bf" stroke-width="3" marker-end="url(#head)"/>
+    <text x="640" y="590" font-size="24" fill="#e2e8f0" text-anchor="middle">its commits come back as a branch</text>
+  </g>
+</svg>
