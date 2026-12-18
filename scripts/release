@@ -4,7 +4,8 @@
 #
 #   scripts/release --dry-run [--platforms linux/arm64,linux/amd64]
 #       everything that can run on this machine, into dist/: the images (this machine's CPU,
-#       or each named), this machine's binaries, the chart, the assets, SHA256SUMS, the notes
+#       or each named), this machine's binaries and Linux's for docker's CPU, the chart, the
+#       assets, SHA256SUMS, the notes
 #
 #   scripts/release check-tag TAG          the tag is v<version>, Yard's version from Cargo.toml
 #   scripts/release login USER              docker and helm log in to the registry's host, with
@@ -19,7 +20,9 @@
 #   scripts/release binaries [TARGET]
 #       dist/yard-<version>-<os>-<arch>.tar.gz: yard (once its crate is here), yard-controller,
 #       yard-fake, yard-conformance, built for TARGET (a Rust target; default this machine's),
-#       LICENSE and THIRD-PARTY-NOTICES
+#       LICENSE and THIRD-PARTY-NOTICES. A Linux target is built with docker, in the pinned
+#       Debian 12 image (LINUX_BUILD_IMAGE) for its CPU, whatever machine runs this, and fails
+#       if a binary needs a newer glibc than GLIBC_FLOOR or doesn't run there
 #   scripts/release chart [--push]          dist/yard-<version>.tgz, with LICENSE; --push:
 #                                           oci://<registry>/charts
 #   scripts/release assets                  dist/: install.yaml, crds.yaml, openapi.json, install.sh,
@@ -54,6 +57,13 @@ REGISTRY=$(registry)
 [[ -n "$REGISTRY" ]] || die "no registry: in $CHART/values.yaml"
 REVISION=$(git rev-parse HEAD)
 publish_base() { [[ "${YARD_PUBLISH_BASE:-false}" == true ]]; }
+
+# The Linux binaries are built in Debian 12's image, whatever machine runs the step: the glibc
+# they're linked against is the oldest they run on, and the runners' own is newer (Ubuntu 24.04's
+# 2.39 takes pidfd_spawnp from Rust's std, which Debian 12 doesn't have). Pinned by digest (the
+# index, for both CPUs); its Rust is rust-toolchain.toml's, and in_linux checks the two agree.
+LINUX_BUILD_IMAGE=rust:1.100.1-bookworm@sha256:348bbd81d9ca743b08e1093f830fb4c0460cedbf34e99689bb8f68872a33efd8
+GLIBC_FLOOR=2.34
 
 image_ref() { echo "$REGISTRY/yard-$1"; }
 target_of() { # NAME: the Dockerfile's stage
@@ -131,8 +141,55 @@ manifest() { # NAME [--push]
 	say "$ref:$VERSION is $digest, signed"
 }
 
+plain_tar() { # tar ARGS..., making plain entries: bsdtar (macOS's) would keep each file's extended
+	# attributes, which GNU tar warns of at every one, and store a file with holes as sparse; GNU
+	# tar does neither unless asked, and has no --no-read-sparse
+	if [[ $(tar --version) == *bsdtar* ]]; then
+		COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --no-read-sparse "$@"
+	else
+		tar "$@"
+	fi
+}
+
+linux_build_dir() { # the Linux build's own folder: its target directory and cargo's downloads
+	local t=${CARGO_TARGET_DIR:-$ROOT/target}
+	[[ $t == /* ]] || t="$ROOT/$t"
+	echo "$t/linux-bookworm"
+}
+
+in_linux() { # TARGET COMMAND...: COMMAND in LINUX_BUILD_IMAGE for TARGET's CPU, as this user, with
+	# the repository read-only at /src and linux_build_dir at /build
+	local target=$1 channel build platform
+	shift
+	case $target in
+	x86_64-unknown-linux-gnu) platform=linux/amd64 ;;
+	aarch64-unknown-linux-gnu) platform=linux/arm64 ;;
+	*) die "no Linux build image for $target" ;;
+	esac
+	channel=$(awk -F'"' '/^channel *=/ { print $2; exit }' "$ROOT/rust-toolchain.toml")
+	[[ $LINUX_BUILD_IMAGE == "rust:$channel-bookworm@"* ]] ||
+		die "rust-toolchain.toml says Rust $channel, but LINUX_BUILD_IMAGE is ${LINUX_BUILD_IMAGE%@*}: change them together"
+	build=$(linux_build_dir)
+	mkdir -p "$build"
+	# RUSTUP_TOOLCHAIN: the image's own Rust, which rust-toolchain.toml names, without fetching the
+	# file's components (rustfmt and clippy, which a build doesn't use).
+	docker run --rm --platform "$platform" --user "$(id -u):$(id -g)" \
+		-v "$ROOT:/src:ro" -v "$build:/build" -w /src \
+		-e HOME=/build -e CARGO_HOME=/build/cargo -e CARGO_TARGET_DIR=/build/target -e RUSTUP_TOOLCHAIN="$channel" \
+		"$LINUX_BUILD_IMAGE" "$@"
+}
+
+linux_check() { # TARGET BINARY...: scripts/glibc-floor in the build image, Debian 12: no binary
+	# needs a newer glibc than GLIBC_FLOOR, and each runs there and says its version
+	local target=$1 b paths=()
+	shift
+	for b in "$@"; do paths+=("/build/target/$target/release/$b"); done
+	in_linux "$target" scripts/glibc-floor "$GLIBC_FLOOR" "$VERSION" "${paths[@]}" >&2 ||
+		die "the Linux binaries for $target don't all run on glibc $GLIBC_FLOOR"
+}
+
 binaries() { # [TARGET]
-	local target=${1:-} os arch name dir bins=(yard-controller yard-fake yard-conformance) pkgs=() b
+	local target=${1:-} os arch name dir bins=(yard-controller yard-fake yard-conformance) pkgs=() b build=() out
 	[[ -n "$target" ]] || target=$(rustc -vV | awk '/^host:/ { print $2 }')
 	case $target in
 	x86_64-unknown-linux-gnu) os=linux arch=amd64 ;;
@@ -146,26 +203,33 @@ binaries() { # [TARGET]
 	for b in "${bins[@]}"; do
 		[[ $b == yard ]] || pkgs+=(-p "$b")
 	done
-	cargo build --release --locked --target "$target" "${pkgs[@]}"
+	if [[ $os == linux ]]; then
+		build=(in_linux "$target" cargo build) out="$(linux_build_dir)/target/$target/release"
+	else
+		build=(cargo build) out="${CARGO_TARGET_DIR:-$ROOT/target}/$target/release"
+	fi
+	"${build[@]}" --release --locked --target "$target" "${pkgs[@]}"
 	# The CLI in a build of its own: cargo unifies the features of the packages one build names, and
 	# the CLI's TLS choice mustn't reach the controller (rustls with no process-wide provider panics
 	# in kube's client at start).
-	if [[ " ${bins[*]} " == *" yard "* ]]; then cargo build --release --locked --target "$target" -p yard-cli; fi
+	if [[ " ${bins[*]} " == *" yard "* ]]; then "${build[@]}" --release --locked --target "$target" -p yard-cli; fi
+	if [[ $os == linux ]]; then
+		linux_check "$target" "${bins[@]}"
+	elif [[ $target == "$(rustc -vV | awk '/^host:/ { print $2 }')" ]]; then
+		# Built for this machine: each says the version it's released as.
+		for b in "${bins[@]}"; do
+			[[ $("$out/$b" --version) == "$b $VERSION" ]] || die "$b --version says '$("$out/$b" --version)', not '$b $VERSION'"
+		done
+	fi
 	name="yard-$VERSION-$os-$arch"
 	dir=$(mktemp -d)
 	mkdir "$dir/$name"
-	for b in "${bins[@]}"; do
-		cp "${CARGO_TARGET_DIR:-$ROOT/target}/$target/release/$b" "$dir/$name/"
-		# Built for this machine: each says the version it's released as.
-		if [[ $target == "$(rustc -vV | awk '/^host:/ { print $2 }')" ]]; then
-			[[ $("$dir/$name/$b" --version) == "$b $VERSION" ]] || die "$b --version says '$("$dir/$name/$b" --version)', not '$b $VERSION'"
-		fi
-	done
+	for b in "${bins[@]}"; do cp "$out/$b" "$dir/$name/"; done
 	# The licence goes with every copy (its section 4), and so do the notices of the crates the
 	# binaries are built from: install.sh installs only the binaries.
 	cp "$ROOT/LICENSE" "$ROOT/THIRD-PARTY-NOTICES" "$dir/$name/"
 	mkdir -p "$DIST"
-	tar -C "$dir" -czf "$DIST/$name.tar.gz" "$name"
+	plain_tar -C "$dir" -czf "$DIST/$name.tar.gz" "$name"
 	rm -rf "$dir"
 	say "dist/$name.tar.gz: ${bins[*]} LICENSE THIRD-PARTY-NOTICES"
 }
@@ -256,7 +320,7 @@ $base_line
 
 Yard is licensed under the Apache License 2.0: \`LICENSE\`, which each tarball and the chart also carry. \`THIRD-PARTY-NOTICES\` holds the licences of the crates Yard is built from; each tarball, yard-system and yard-fake carry it too. yard-base, if you build it, holds Debian, Rex and Claude Code under their own terms.
 
-The tarballs hold \`yard\`, \`yard-controller\`, \`yard-fake\` and \`yard-conformance\` for Linux and macOS; \`SHA256SUMS\` checks them and the rest. \`install.sh\` installs the one for your machine into \`~/.local/bin\`, checked against \`SHA256SUMS\`: \`curl -fsSL https://github.com/captjt/yard/releases/download/v$VERSION/install.sh | sh\`. \`openapi.json\` is API v0.
+The tarballs hold \`yard\`, \`yard-controller\`, \`yard-fake\` and \`yard-conformance\` for Linux and macOS; \`SHA256SUMS\` checks them and the rest. The Linux ones need glibc $GLIBC_FLOOR or newer: Debian 12, Ubuntu 22.04, RHEL 9 and later. \`install.sh\` installs the one for your machine into \`~/.local/bin\`, checked against \`SHA256SUMS\`: \`curl -fsSL https://github.com/captjt/yard/releases/download/v$VERSION/install.sh | sh\`. \`openapi.json\` is API v0.
 EOF
 	say "dist/notes.md"
 }
@@ -270,7 +334,7 @@ draft() { # TAG
 }
 
 dry_run() {
-	local platforms=${1:-} p n
+	local platforms=${1:-} p n linux
 	[[ -n "$platforms" ]] || platforms="linux/$(docker version --format '{{.Server.Arch}}')"
 	rm -rf "$DIST"
 	say "dry run of Yard $VERSION ($REVISION), images under $REGISTRY; nothing is pushed"
@@ -279,6 +343,13 @@ dry_run() {
 		for p in "${plats[@]}"; do image "$n" "$p"; done
 	done
 	binaries
+	# And Linux's for docker's CPU, unless they're this machine's.
+	case $(docker version --format '{{.Server.Arch}}') in
+	amd64) linux=x86_64-unknown-linux-gnu ;;
+	arm64) linux=aarch64-unknown-linux-gnu ;;
+	*) linux="" ;;
+	esac
+	[[ -z $linux || $linux == "$(rustc -vV | awk '/^host:/ { print $2 }')" ]] || binaries "$linux"
 	chart
 	assets
 	sums

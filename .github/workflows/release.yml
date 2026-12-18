@@ -92,6 +92,9 @@ jobs:
         run: printf '%s' "$TOKEN" | scripts/release login "$GITHUB_ACTOR"
       - run: scripts/release manifest "${{ matrix.image }}" --push
 
+  # The Linux binaries are built by scripts/release with docker, in its pinned Debian 12 image, on a
+  # runner of their own CPU: the same command as on a laptop, and they need glibc 2.34 at most, not
+  # the runner's. The macOS binaries are built on the runner.
   binaries:
     name: Binaries (${{ matrix.target }})
     needs: gates
@@ -110,6 +113,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Toolchain (rust-toolchain.toml), for ${{ matrix.target }}
+        if: runner.os == 'macOS'
         run: |
           rustup toolchain install
           rustup target add "${{ matrix.target }}"

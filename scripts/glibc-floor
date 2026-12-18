@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# The newest glibc each Linux binary needs, read from its dynamic symbols' versions (objdump -T).
+# Fails if any needs a version above FLOOR, naming each symbol that does, or if a binary doesn't
+# run here and say "NAME VERSION". scripts/release runs it in its Linux build image, Debian 12, so
+# a binary that passes runs on Debian 12 and anything with glibc FLOOR or newer.
+#
+#   scripts/glibc-floor FLOOR VERSION BINARY...
+set -euo pipefail
+floor=$1 version=$2
+shift 2
+bad=0
+for f in "$@"; do
+	b=$(basename "$f")
+	# A symbol's version is (GLIBC_2.34), or GLIBC_2.39 without the brackets for a weak one: Rust's
+	# std looks for pidfd_spawnp and pidfd_getpid that way, and uses them when they're there.
+	report=$(objdump -T "$f" | awk -v floor="$floor" '
+		function newer(a, b,   x, y, i) {
+			split(a, x, "."); split(b, y, ".")
+			for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) return x[i] + 0 > y[i] + 0
+			return 0
+		}
+		{
+			for (i = 1; i <= NF; i++) if ($i ~ /^\(?GLIBC_[0-9.]+\)?$/) {
+				v = $i; gsub(/[()]|GLIBC_/, "", v)
+				if (most == "" || newer(v, most)) most = v
+				if (newer(v, floor)) over = over " GLIBC_" v " (" $NF ")"
+			}
+		}
+		END { print most; print over }')
+	most=$(sed -n 1p <<<"$report")
+	over=$(sed -n 2p <<<"$report")
+	if [[ -n $over ]]; then
+		echo "glibc-floor: $b needs a newer glibc than $floor:$over" >&2
+		bad=1
+		continue
+	fi
+	got=$("$f" --version 2>&1) || true
+	if [[ $got != "$b $version" ]]; then
+		echo "glibc-floor: $b says '$got' here, not '$b $version'" >&2
+		bad=1
+		continue
+	fi
+	echo "glibc-floor: $b needs glibc ${most:-(none)} at most, and runs here ($(ldd --version | awk 'NR == 1 { print "glibc " $NF }'))"
+done
+exit $bad
