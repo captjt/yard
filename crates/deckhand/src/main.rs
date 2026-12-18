@@ -87,6 +87,11 @@ impl Deckhand {
         Ok(c)
     }
 
+    /// Drops the connection to Rex, whatever went wrong, so the next call opens a new one.
+    async fn forget_rex(&self) {
+        *self.client.lock().await = None;
+    }
+
     /// Drop a connection Rex closed, so the next call opens a new one.
     async fn check<T>(&self, r: anyhow::Result<T>) -> anyhow::Result<T> {
         if let Err(e) = &r

@@ -821,7 +821,13 @@ pub async fn get(State(d): State<Shared>, UrlPath(uid): UrlPath<String>, Query(q
     }
     let fail = |e: anyhow::Error| refuse(StatusCode::BAD_GATEWAY, &format!("{e:#}"));
     if q.settle.is_some() {
-        return reply(d.tasks.settle(&d, &uid, secs(q.settle.as_deref(), 60)).await.map_err(fail));
+        let r = d.tasks.settle(&d, &uid, secs(q.settle.as_deref(), 60)).await;
+        // A new pod's Rex may not have been ready for the connection deckhand opened first: the
+        // controller asks again, on a new one.
+        if r.is_err() {
+            d.forget_rex().await;
+        }
+        return reply(r.map_err(fail));
     }
     let furthest = q.seen.as_deref().and_then(Said::parse);
     let after = q.after.as_deref().and_then(Said::parse);

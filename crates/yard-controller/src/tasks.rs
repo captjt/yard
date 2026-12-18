@@ -623,8 +623,11 @@ pub struct Settled {
 }
 
 pub async fn settle(ctl: &Ctl, at: &deckhand::At, tasks: &[(TaskId, String)]) -> Settled {
+    let deadline = tokio::time::Instant::now() + SETTLE;
+    // A pod just started: its deckhand (or its Rex) may not answer at once. One that doesn't is
+    // asked again, each task on its own, until SETTLE is up.
     let asks = tasks.iter().map(|(id, uid)| async move {
-        let seen = deckhand::look(ctl, at, uid, None, StdDuration::ZERO, Some(SETTLE), None).await;
+        let seen = retried(deadline, StdDuration::from_secs(1), |left| deckhand::look(ctl, at, uid, None, StdDuration::ZERO, Some(left), None)).await;
         (id.clone(), seen)
     });
     let mut out = Settled::default();
@@ -644,6 +647,17 @@ pub async fn settle(ctl: &Ctl, at: &deckhand::At, tasks: &[(TaskId, String)]) ->
         }
     }
     out
+}
+
+/// Asks until it answers, `every` apart, while there's time before `deadline`; `ask` gets the time
+/// left.
+async fn retried<T, F: Future<Output = Result<T, String>>>(deadline: tokio::time::Instant, every: StdDuration, mut ask: impl FnMut(StdDuration) -> F) -> Result<T, String> {
+    loop {
+        match ask(deadline.saturating_duration_since(tokio::time::Instant::now())).await {
+            Err(_) if tokio::time::Instant::now() + every < deadline => tokio::time::sleep(every).await,
+            r => return r,
+        }
+    }
 }
 
 /// The finished tasks whose retention is over, and when the next one's is.
@@ -972,6 +986,30 @@ mod tests {
         assert_eq!(repair(&mut w).await, ["its sandbox was paused for idleness before it was delivered"]);
         let r = &w.st.records[&n("a")].status;
         assert_eq!((r.phase, r.reason.as_deref()), (Phase::Starting, Some(reasons::RESUMED)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_settle_asks_again_until_its_time_is_up() {
+        let start = tokio::time::Instant::now();
+        let deadline = start + SETTLE;
+        let mut asked = vec![];
+        let r = retried(deadline, StdDuration::from_secs(1), |left| {
+            asked.push(left);
+            let n = asked.len();
+            async move { if n < 3 { Err("not yet".to_string()) } else { Ok(n) } }
+        })
+        .await;
+        assert_eq!(r, Ok(3), "answered the third time");
+        assert_eq!(asked[0], SETTLE);
+        assert!(asked[2] < asked[0], "each with the time left");
+        let mut n = 0;
+        let r: Result<(), String> = retried(deadline, StdDuration::from_secs(1), |_| {
+            n += 1;
+            async { Err("never".to_string()) }
+        })
+        .await;
+        assert_eq!(r, Err("never".to_string()));
+        assert!(n >= 28 && tokio::time::Instant::now() <= deadline, "asked till the time was up ({n}), not past it");
     }
 
     #[tokio::test]
