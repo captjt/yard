@@ -135,7 +135,15 @@ there, and the network policies that wall in its sandboxes. Its notes say how to
 and mint a first token.
 
 Without Helm, each release also has `install.yaml`: the chart rendered with its defaults into
-`yard-system`, for `kubectl apply --server-side -f install.yaml`. It has no tenants.
+`yard-system`. It has no tenants. Apply the release's `crds.yaml` first, and wait for it: on a new
+cluster, `install.yaml` alone stops at Yard's template, since kubectl can't place a `YardTemplate`
+until its CRD is established.
+
+```sh
+kubectl apply --server-side -f crds.yaml
+kubectl wait --for=condition=Established -f crds.yaml
+kubectl apply --server-side -f install.yaml
+```
 
 ## Reaching the API
 
