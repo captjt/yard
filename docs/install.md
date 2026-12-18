@@ -97,7 +97,8 @@ curl -fsSLO https://github.com/captjt/yard/releases/download/v0.1.0/SHA256SUMS
 grep ' yard-0.1.0.tgz$' SHA256SUMS | shasum -a 256 -c
 ```
 
-It prints `yard-0.1.0.tgz: OK`.
+It prints `yard-0.1.0.tgz: OK`. Where there's no `shasum`, as on a minimal Debian, `sha256sum -c`
+in its place does the same.
 
 ## Installing the chart
 
