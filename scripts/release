@@ -353,6 +353,9 @@ notes() {
 	else
 		base_line="The sandbox image, yard-base, isn't published: it carries Rex and Claude Code, whose terms come first. Build it from \`images/Dockerfile\` (its default target), push it where your cluster can pull it, and set the chart's \`images.base\`."
 	fi
+	# Whose signature the images carry: this workflow's, at this release's tag. In the workflow, GitHub's
+	# own name for it, which is what cosign's certificate holds; elsewhere (a dry run), what it will be.
+	local identity="https://github.com/${GITHUB_WORKFLOW_REF:-captjt/yard/.github/workflows/release.yml@refs/tags/v$VERSION}"
 	local first="Yard $VERSION."
 	if prerelease "$VERSION"; then
 		first="Yard $VERSION, a pre-release of ${VERSION%%-*}: for trying before ${VERSION%%-*} itself. Nothing installs it unless it's named, as below."
@@ -377,6 +380,12 @@ Each signed with cosign (keyless, from this workflow), with build provenance and
 
 - \`$(image_ref system):$VERSION\`: yard-controller, yard-egress and deckhand
 - \`$(image_ref fake):$VERSION\`: the fake API, for clients' tests$base_item
+
+To check an image's signature, that this workflow made it at this tag (the same for each image):
+
+    cosign verify $(image_ref system):$VERSION \\
+      --certificate-identity $identity \\
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com
 
 $base_line
 
