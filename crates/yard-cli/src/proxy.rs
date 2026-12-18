@@ -120,9 +120,10 @@ async fn check(api: &Api, name: &SandboxName) -> R<()> {
 pub async fn attach(api: &Api, out: &Out, name: &SandboxName, port: Option<u16>) -> R<i32> {
     check(api, name).await?;
     let (addr, serving) = start(api, name, port).await?;
-    out.line(format!("ws://{addr}"));
-    out.progress(format!("{name}'s Rex is at ws://{addr} on this machine until Ctrl-C (a paused sandbox wakes when a client connects)"));
-    out.progress(format!("  REX_SERVER=ws://{addr} rex ls"));
+    // An address as rex takes one: host and port, no scheme (rex 1.0 refuses ws://).
+    out.line(addr.to_string());
+    out.progress(format!("{name}'s Rex is at {addr} on this machine until Ctrl-C (a paused sandbox wakes when a client connects)"));
+    out.progress(format!("  rex -S {addr} ls"));
     let _ = tokio::signal::ctrl_c().await;
     serving.abort();
     Ok(exit::OK)
@@ -131,7 +132,7 @@ pub async fn attach(api: &Api, out: &Out, name: &SandboxName, port: Option<u16>)
 pub async fn rex(api: &Api, out: &Out, name: &SandboxName, args: &[OsString]) -> R<i32> {
     check(api, name).await?;
     let (addr, serving) = start(api, name, None).await?;
-    let server = format!("ws://{addr}");
+    let server = addr.to_string();
     // The proxy's address, and nothing of this machine's own Rex: its session and pane names
     // mean nothing in the sandbox.
     let status = tokio::process::Command::new("rex")
