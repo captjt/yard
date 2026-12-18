@@ -1,0 +1,150 @@
+# The conformance suite's templates, for the kind cluster only, named as the suite's
+# Fixtures::example names them. Each runs Rex (the yard-base image) under runc, with short idle
+# times so the timing cases take minutes rather than hours:
+#
+#   basic, small (max 1), no-tasks, files (a required file seed): ready in seconds
+#   stuck: Rex never starts, so it's starting until its start_timeout (5m)
+#   broken: its container exits at once: a crash loop, failed with its volume
+#   broken-no-volume: its volume's storage class doesn't exist, so it never binds: failed at its
+#     start_timeout (20s), without a volume
+#   elsewhere: only the other tenant may use it
+#   services: may reach the echo service below directly, and example.com through yard-egress
+#
+# The templates are one List, so they can share one spec (YAML anchors stay within a document).
+# Also here, for checking egress: the namespace yard-fixtures, with an echo server.
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: yard.dev/v1alpha1
+    kind: YardTemplate
+    metadata: { name: basic }
+    spec: &fixture
+      description: A conformance fixture.
+      capabilities: { os: linux, arch: arm64, agents: [claude], tools: [git] }
+      isolation: runc
+      max: 50
+      start_timeout: 2m
+      stop_grace: 10s
+      idle: { after: 2m, waiting_after: 2m, release_after: 1m }
+      files:
+        - { key: token, containers: [rex] }
+      containers:
+        - name: rex
+          image: yard-base:dev
+          image_pull_policy: Never
+          resources:
+            requests: { cpu: 10m, memory: 64Mi }
+            limits: { memory: 512Mi }
+      volume: { size: 64Mi }
+      egress:
+        hosts: [example.com]
+  - apiVersion: yard.dev/v1alpha1
+    kind: YardTemplate
+    metadata: { name: small }
+    spec:
+      <<: *fixture
+      max: 1
+  - apiVersion: yard.dev/v1alpha1
+    kind: YardTemplate
+    metadata: { name: no-tasks }
+    spec:
+      <<: *fixture
+      tasks: false
+  - apiVersion: yard.dev/v1alpha1
+    kind: YardTemplate
+    metadata: { name: files }
+    spec:
+      <<: *fixture
+      files:
+        - { key: token, containers: [rex] }
+        - { key: seed, required: true, containers: [rex] }
+  - apiVersion: yard.dev/v1alpha1
+    kind: YardTemplate
+    metadata: { name: stuck }
+    spec:
+      <<: *fixture
+      start_timeout: 5m
+      containers:
+        - name: rex
+          image: yard-base:dev
+          image_pull_policy: Never
+          command: [sleep, infinity]
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+  - apiVersion: yard.dev/v1alpha1
+    kind: YardTemplate
+    metadata: { name: broken }
+    spec:
+      <<: *fixture
+      containers:
+        - name: rex
+          image: yard-base:dev
+          image_pull_policy: Never
+          command: [sh, -c, "echo 'this fixture always fails' >&2; exit 1"]
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+  - apiVersion: yard.dev/v1alpha1
+    kind: YardTemplate
+    metadata: { name: broken-no-volume }
+    spec:
+      <<: *fixture
+      start_timeout: 20s
+      volume: { size: 64Mi, storage_class: yard-none }
+  - apiVersion: yard.dev/v1alpha1
+    kind: YardTemplate
+    metadata: { name: elsewhere }
+    spec: *fixture
+  - apiVersion: yard.dev/v1alpha1
+    kind: YardTemplate
+    metadata: { name: services }
+    spec:
+      <<: *fixture
+      containers:
+        - name: rex
+          image: yard-base:dev
+          image_pull_policy: Never
+          env:
+            # Straight to the service, not through yard-egress.
+            - { name: NO_PROXY, value: "localhost,127.0.0.1,::1,.svc,.cluster.local" }
+            - { name: no_proxy, value: "localhost,127.0.0.1,::1,.svc,.cluster.local" }
+          resources:
+            requests: { cpu: 10m, memory: 64Mi }
+            limits: { memory: 512Mi }
+      egress:
+        hosts: [example.com]
+        services:
+          - { namespace: yard-fixtures, selector: { app: echo }, port: 8080 }
+---
+apiVersion: v1
+kind: Namespace
+metadata: { name: yard-fixtures }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: echo, namespace: yard-fixtures }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: echo }
+  template:
+    metadata:
+      labels: { app: echo }
+    spec:
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1000 }
+      containers:
+        - name: echo
+          image: yard-base:dev
+          imagePullPolicy: Never
+          command: [node, -e, "require('http').createServer((q, s) => s.end('echo\\n')).listen(8080)"]
+          ports: [{ containerPort: 8080 }]
+          resources:
+            requests: { cpu: 5m, memory: 32Mi }
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: echo, namespace: yard-fixtures }
+spec:
+  selector: { app: echo }
+  ports: [{ port: 8080, targetPort: 8080 }]

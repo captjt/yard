@@ -1,6 +1,6 @@
 # Yard's images (linux/arm64), from one Dockerfile. Build from the repository root:
 #   docker build -t yard-base:dev -f images/Dockerfile .                    a sandbox: Rex, deckhand, Claude Code
-#   docker build -t yard-system:dev --target system -f images/Dockerfile .  gateway, idle controller, egress proxy
+#   docker build -t yard-system:dev --target system -f images/Dockerfile .  yard-controller, yard-egress
 
 FROM rust:1-slim-trixie AS build
 WORKDIR /src
@@ -8,10 +8,10 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked --workspace --bins \
+    cargo build --release --locked -p deckhand -p yard-controller -p yard-egress \
  && mkdir /out && cp target/release/deckhand target/release/yard-controller target/release/yard-egress /out/
 
-# The cluster side: yard-controller (gateway, idle) and yard-egress. No shell tools needed.
+# The cluster side: yard-controller (API v0, the gateway, the sandboxes) and yard-egress. No shell tools needed.
 FROM debian:trixie-slim AS system
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tini && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/yard-controller /out/yard-egress /usr/local/bin/

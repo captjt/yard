@@ -1,0 +1,58 @@
+# rex-claude: Yard's own template. One Rex server with Claude Code, under gVisor, on a 2 GiB home
+# volume, reaching the model API, sign-in, GitHub and the package registries through yard-egress.
+#
+# A model token, if a sandbox is given one, is the file `token`: Claude Code reads it through
+# apiKeyHelper; without it, sign-in is by hand. Apply it with kubectl; a tenant uses it once its
+# YardTenant lists it.
+apiVersion: yard.dev/v1alpha1
+kind: YardTemplate
+metadata:
+  name: rex-claude
+spec:
+  description: Rex with Claude Code, under gVisor.
+  capabilities:
+    os: linux
+    arch: arm64
+    agents: [claude]
+    tools: [git, node, npm, rg, jq]
+  isolation: gvisor
+  max: 4
+  start_timeout: 5m
+  idle:
+    after: 15m
+    release_after: 1d
+  files:
+    - key: token
+      containers: [rex]
+  containers:
+    - name: rex
+      image: yard-base:dev
+      image_pull_policy: IfNotPresent
+      env:
+        - { name: YARD_LLM_TOKEN_FILE, value: /run/yard/files/token }
+        # Claude Code: no telemetry or error reports (the proxy would refuse them anyway).
+        - { name: CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, value: "1" }
+        # claude.ai connectors go through mcp-proxy.anthropic.com, which egress leaves out.
+        - { name: ENABLE_CLAUDEAI_MCP_SERVERS, value: "false" }
+      resources:
+        requests: { cpu: 250m, memory: 512Mi }
+        limits: { memory: 3Gi }
+  volume:
+    size: 2Gi
+  egress:
+    hosts:
+      # Claude Code: the model API, and signing in with a Claude account
+      - api.anthropic.com
+      - claude.ai
+      - console.anthropic.com
+      - platform.claude.com
+      # GitHub
+      - github.com
+      - .github.com
+      - .githubusercontent.com
+      # Package registries
+      - registry.npmjs.org
+      - crates.io
+      - .crates.io
+      - pypi.org
+      - files.pythonhosted.org

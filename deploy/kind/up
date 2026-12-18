@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Bring up Yard's local kind cluster, from nothing or from wherever an earlier run stopped. Each
-# step skips what's already done, and nothing is ever deleted, so it's safe to run again.
+# step skips what's already done, and nothing in the cluster is ever deleted, so it's safe to run
+# again.
 #
 #   deploy/kind/up [--build]
 #
@@ -8,12 +9,14 @@
 #   2. gVisor in the node: runsc, its containerd shim and gvisor-bin/, from a pinned release
 #   3. agent-sandbox, from the manifest kept here
 #   4. the images yard-system:dev and yard-base:dev, built if missing (--build: always), loaded
-#   5. Yard's manifests: the gvisor RuntimeClass, the namespace and its policies, the gateway,
-#      idle controller and egress proxy, and the rex-claude template with its warm pool
-#   6. waits until the system answers and the warm pool has a spare
+#   5. Yard: its CRDs, yard-system (the controller and the egress proxy), the templates
+#      (rex-claude, and the conformance suite's fixtures), and two tenants, yard and yard-other
+#   6. waits until the API answers on 127.0.0.1:7300
+#   7. tokens for the conformance suite, minted once per cluster into .tmp/kind/tokens/ (0600),
+#      and .tmp/kind/target.json, which `yard-conformance --target` reads
 #
 # Only .bin/kind, .kube/config and Docker: never ~/.kube/config. kind is installed into .bin/ with
-# `go install` when it's missing.
+# `go install` when it's missing. The API has no TLS: it listens on 127.0.0.1 only.
 # Removing it all: .bin/kind delete cluster --name yard --kubeconfig .kube/config
 set -euo pipefail
 
@@ -23,7 +26,14 @@ KIND="$ROOT/.bin/kind"
 KIND_VERSION=v0.33.0
 CLUSTER=yard
 NODE=$CLUSTER-control-plane
-NS=yard
+NS=yard-system
+API=http://127.0.0.1:7300
+OUT="$ROOT/.tmp/kind"
+# Tenants: a namespace each, and the templates it may use.
+TENANTS=(
+	"yard basic,small,no-tasks,files,stuck,broken,broken-no-volume,services,rex-claude"
+	"yard-other basic,small,elsewhere"
+)
 export KUBECONFIG="$ROOT/.kube/config"
 
 # gVisor, pinned. The checksums are of gvisor.tar.bz2, as published beside it, per architecture.
@@ -61,6 +71,7 @@ sha512() { if command -v sha512sum >/dev/null; then sha512sum "$1"; else shasum 
 # ---------------------------------------------------------------- 0. tools
 docker info >/dev/null 2>&1 || die "Docker isn't running"
 command -v kubectl >/dev/null || die "kubectl isn't installed"
+command -v cargo >/dev/null || die "cargo isn't installed (tokens are minted with yard-controller, built here)"
 if [[ ! -x "$KIND" ]]; then
 	command -v go >/dev/null || die "no .bin/kind: install kind $KIND_VERSION there (GOBIN=\"\$PWD/.bin\" go install sigs.k8s.io/kind@$KIND_VERSION)"
 	say "installing kind $KIND_VERSION into .bin/"
@@ -129,30 +140,72 @@ out=$("$KIND" load docker-image yard-system:dev yard-base:dev --name "$CLUSTER" 
 
 # ---------------------------------------------------------------- 5. Yard
 say "applying Yard's manifests"
-kubectl apply -f "$HERE/gvisor.yaml" -f "$HERE/base.yaml" -f "$HERE/system.yaml" -f "$HERE/warmpool.yaml" >/dev/null
+kubectl apply -f "$HERE/gvisor.yaml" >/dev/null
+kubectl apply --server-side --force-conflicts -f "$ROOT/deploy/crds.json" >/dev/null
+kubectl wait --for=condition=Established --timeout=60s \
+	crd/yardtemplates.yard.dev crd/yardtenants.yard.dev crd/yardsandboxes.yard.dev >/dev/null
+kubectl apply -f "$HERE/system.yaml" >/dev/null
+kubectl apply -f "$ROOT/deploy/templates/rex-claude.yaml" -f "$HERE/fixtures.yaml" >/dev/null
+for t in "${TENANTS[@]}"; do
+	read -r ns templates <<<"$t"
+	list="[${templates//,/, }]"
+	sed -e "s/__NS__/$ns/g" -e "s/__TEMPLATES__/$list/" "$HERE/tenant.yaml.tpl" | kubectl apply -f - >/dev/null
+done
 if $build; then
 	# Same tags, new images: the system's pods take them only when they start again.
-	kubectl -n "$NS" rollout restart deploy/yard-gw deploy/yard-controller deploy/yard-egress >/dev/null
+	kubectl -n "$NS" rollout restart deploy/yard-controller deploy/yard-egress >/dev/null
 fi
 
 # ---------------------------------------------------------------- 6. ready
-say "waiting for the gateway, the idle controller and the egress proxy"
-kubectl -n "$NS" rollout status deploy/yard-gw deploy/yard-controller deploy/yard-egress --timeout=180s >/dev/null
-kubectl -n "$NS" wait --for=condition=Available --timeout=180s deploy/yard-gw deploy/yard-controller deploy/yard-egress >/dev/null
-# The gateway's NodePort, published by kind; it can take a few seconds to route after the pod is ready.
+say "waiting for the controller and the egress proxy"
+kubectl -n "$NS" rollout status deploy/yard-controller deploy/yard-egress --timeout=180s >/dev/null
+kubectl -n yard-fixtures rollout status deploy/echo --timeout=120s >/dev/null
+# The NodePort, published by kind; it can take a few seconds to route after the pod is ready.
 for _ in $(seq 1 30); do
-	curl -fsS -m 2 http://127.0.0.1:7300/healthz >/dev/null 2>&1 && break
+	curl -fsS -m 2 "$API/healthz" >/dev/null 2>&1 && break
 	sleep 1
 done
-curl -fsS -m 5 http://127.0.0.1:7300/healthz >/dev/null || die "the gateway doesn't answer on 127.0.0.1:7300"
+curl -fsS -m 5 "$API/healthz" >/dev/null || die "the API doesn't answer on $API"
 
-say "waiting for the warm pool's spare"
-ready=0
-for _ in $(seq 1 120); do
-	ready=$(kubectl -n "$NS" get sandboxwarmpool rex-claude -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)
-	[[ "${ready:-0}" -ge 1 ]] && break
-	sleep 2
-done
-[[ "${ready:-0}" -ge 1 ]] || die "the warm pool has no ready spare after 4 minutes: kubectl -n $NS get sandboxwarmpools,sandboxes,pods"
+# ---------------------------------------------------------------- 7. tokens
+# One set per cluster: a new cluster's tokens replace files left from an old one. Each token is
+# written once, to its file; it's never printed, and never passed as an argument.
+mkdir -p "$OUT/tokens"
+chmod 0700 "$OUT" "$OUT/tokens"
+cluster=$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')
+if [[ "$(cat "$OUT/tokens/cluster" 2>/dev/null)" != "$cluster" ]]; then
+	rm -f "$OUT/tokens/"{full,read,manage,attach,other}
+	echo "$cluster" >"$OUT/tokens/cluster"
+fi
+minted=()
+mint() { # FILE TENANT SCOPES
+	[[ -s "$OUT/tokens/$1" ]] && return
+	"$CTL" token create --namespace "$NS" --tenant "$2" --scopes "$3" --out "$OUT/tokens/$1" >/dev/null
+	minted+=("$1")
+}
+cargo build -q -p yard-controller --manifest-path "$ROOT/Cargo.toml"
+CTL="$ROOT/target/debug/yard-controller"
+mint full yard read,manage,attach
+mint read yard read
+mint manage yard manage
+mint attach yard attach
+mint other yard-other read,manage,attach
+[[ ${#minted[@]} -eq 0 ]] || say "minted tokens: ${minted[*]}"
 
-say "up. Next: scripts/yard up NAME [--gvisor]"
+umask 077
+cat >"$OUT/target.json" <<JSON
+{
+  "base_url": "$API",
+  "tenant": "yard",
+  "other_tenant": "yard-other",
+  "token_files": {"full": "tokens/full", "read": "tokens/read", "manage": "tokens/manage", "attach": "tokens/attach", "other": "tokens/other"},
+  "control_url": "http://127.0.0.1:7399",
+  "ready_timeout_secs": 180,
+  "wake_timeout_secs": 120,
+  "event_retention_secs": 600,
+  "margin_secs": 15
+}
+JSON
+
+say "up. The API and the gateway: $API, with a token from .tmp/kind/tokens/"
+say "conformance: cargo run -p yard-kind-hooks &  then  cargo run -p yard-conformance -- --target .tmp/kind/target.json"

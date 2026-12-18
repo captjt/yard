@@ -1,178 +1,129 @@
-# The cluster side of the Yard POC, all from image yard-system:dev:
-#   yard-gw          the gateway: /s/<sandbox>/… to that sandbox, waking paused ones (NodePort → 127.0.0.1:7300)
-#   yard-controller  pauses sandboxes idle longer than yard.dev/idle-after (default 15m)
-#   yard-egress      the sandboxes' only way out: HTTPS to an allowlist
-# ---------------------------------------------------------------- gateway
+# Yard's own namespace, yard-system, all from image yard-system:dev:
+#   yard-controller  API v0, the gateway, and the sandboxes behind them (NodePort → 127.0.0.1:7300)
+#   yard-egress      the sandboxes' only way out: HTTPS to each template's hosts
+#
+# Neither has any cluster-wide access but reading YardTemplates and YardTenants. Each tenant's
+# namespace gives them a Role of their own (tenant.yaml.tpl), and yard-system gives the controller
+# its tokens' Secrets and its Lease.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: yard-system
+# ---------------------------------------------------------------- controller
+---
 apiVersion: v1
 kind: ServiceAccount
-metadata: { name: yard-gw, namespace: yard }
+metadata: { name: yard-controller, namespace: yard-system }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: yard-controller }
+rules:
+  - apiGroups: [yard.dev]
+    resources: [yardtemplates, yardtenants]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: yard-controller }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: yard-controller }
+subjects: [{ kind: ServiceAccount, name: yard-controller, namespace: yard-system }]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
-metadata: { name: yard-gw, namespace: yard }
+metadata: { name: yard-controller, namespace: yard-system }
 rules:
-  - apiGroups: [agents.x-k8s.io]
-    resources: [sandboxes]
-    verbs: [get, patch]          # read a sandbox's mode; wake it
   - apiGroups: [""]
-    resources: [pods]
-    verbs: [get]                 # wait for the woken pod
+    resources: [secrets]
+    verbs: [get, list, watch]          # tokens: yard-controller token create makes them
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, create, update]       # one controller at a time
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
-metadata: { name: yard-gw, namespace: yard }
-roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: yard-gw }
-subjects: [{ kind: ServiceAccount, name: yard-gw, namespace: yard }]
----
-apiVersion: apps/v1
-kind: Deployment
-metadata: { name: yard-gw, namespace: yard }
-spec:
-  replicas: 1
-  selector:
-    matchLabels: { app: yard-gw }
-  template:
-    metadata:
-      labels: { app: yard-gw, yard.dev/role: gateway }
-    spec:
-      serviceAccountName: yard-gw
-      securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532 }
-      containers:
-        - name: gateway
-          image: yard-system:dev
-          imagePullPolicy: Never
-          args: [yard-controller, gateway]
-          env:
-            - { name: YARD_NAMESPACE, value: yard }
-            - { name: YARD_WAKE_TIMEOUT, value: 120s }
-          ports: [{ containerPort: 8080 }]
-          readinessProbe: { httpGet: { path: /healthz, port: 8080 }, periodSeconds: 5 }
-          resources:
-            requests: { cpu: 20m, memory: 16Mi }
-            limits: { memory: 128Mi }
-          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] }, readOnlyRootFilesystem: true }
----
-apiVersion: v1
-kind: Service
-metadata: { name: yard-gw, namespace: yard }
-spec:
-  type: NodePort
-  selector: { app: yard-gw }
-  ports:
-    - port: 80
-      targetPort: 8080
-      nodePort: 30797   # published by kind on 127.0.0.1:7300 only
-# ---------------------------------------------------------------- idle controller
----
-apiVersion: v1
-kind: ServiceAccount
-metadata: { name: yard-controller, namespace: yard }
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata: { name: yard-controller, namespace: yard }
-rules:
-  - apiGroups: [agents.x-k8s.io]
-    resources: [sandboxes]
-    verbs: [list, get, patch]    # find running sandboxes; pause idle ones
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata: { name: yard-controller, namespace: yard }
+metadata: { name: yard-controller, namespace: yard-system }
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: yard-controller }
-subjects: [{ kind: ServiceAccount, name: yard-controller, namespace: yard }]
+subjects: [{ kind: ServiceAccount, name: yard-controller, namespace: yard-system }]
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: yard-controller, namespace: yard }
+metadata: { name: yard-controller, namespace: yard-system }
 spec:
   replicas: 1
-  strategy: { type: Recreate }   # one at a time decides what to pause
+  strategy: { type: Recreate }       # and a Lease: never two at once
   selector:
     matchLabels: { app: yard-controller }
   template:
     metadata:
-      labels: { app: yard-controller, yard.dev/role: controller }
+      labels: { app: yard-controller }
     spec:
       serviceAccountName: yard-controller
+      terminationGracePeriodSeconds: 10
       securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532 }
       containers:
-        - name: idle
+        - name: controller
           image: yard-system:dev
           imagePullPolicy: Never
-          args: [yard-controller, idle]
+          args: [yard-controller, serve]
           env:
-            - { name: YARD_NAMESPACE, value: yard }
-            - { name: YARD_IDLE_AFTER, value: 15m }
-            - { name: YARD_IDLE_INTERVAL, value: 20s }
-          ports: [{ containerPort: 8081 }]
-          readinessProbe: { httpGet: { path: /healthz, port: 8081 }, periodSeconds: 10 }
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - { name: YARD_NAMESPACE, value: yard-system }
+            - { name: YARD_LISTEN, value: "0.0.0.0:8080" }
+            - { name: YARD_EVENT_RETENTION, value: 10m }
+            - { name: YARD_WAKE_TIMEOUT, value: 120s }
+            - { name: YARD_DECKHAND_IMAGE, value: "yard-base:dev" }
+            - { name: YARD_DECKHAND_PULL_POLICY, value: Never }
+          ports: [{ containerPort: 8080 }]
+          readinessProbe: { httpGet: { path: /healthz, port: 8080 }, periodSeconds: 2 }
           resources:
-            requests: { cpu: 10m, memory: 16Mi }
-            limits: { memory: 128Mi }
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 512Mi }
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] }, readOnlyRootFilesystem: true }
 ---
-# Not published; read it through the API server: yard idle
+# The API and the gateway. kind publishes this NodePort on 127.0.0.1:7300 only: there's no TLS
+# yet, so nothing may listen anywhere else.
 apiVersion: v1
 kind: Service
-metadata: { name: yard-controller, namespace: yard }
+metadata: { name: yard, namespace: yard-system }
 spec:
+  type: NodePort
   selector: { app: yard-controller }
-  ports: [{ name: status, port: 8081, targetPort: 8081 }]
+  ports:
+    - port: 80
+      targetPort: 8080
+      nodePort: 30797
 # ---------------------------------------------------------------- egress proxy
 ---
 apiVersion: v1
-kind: ConfigMap
-metadata: { name: yard-egress, namespace: yard }
-data:
-  # Re-read within a minute of an edit (the kubelet's ConfigMap sync, then a 5 s check).
-  allowlist: |
-    # Claude Code: the model API, and signing in with a Claude account
-    api.anthropic.com
-    claude.ai
-    console.anthropic.com
-    platform.claude.com
-    # GitHub (for the GitHub App phase; repositories come in as bundles today)
-    github.com
-    .github.com
-    .githubusercontent.com
-    # Package registries
-    registry.npmjs.org
-    crates.io
-    .crates.io
-    pypi.org
-    files.pythonhosted.org
-    # Tailscale: a --tailnet sandbox's control plane and DERP relays
-    .tailscale.com
----
-apiVersion: v1
 kind: ServiceAccount
-metadata: { name: yard-egress, namespace: yard }
+metadata: { name: yard-egress, namespace: yard-system }
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata: { name: yard-egress, namespace: yard }
+kind: ClusterRole
+metadata: { name: yard-egress }
 rules:
-  - apiGroups: [""]
-    resources: [pods]
-    verbs: [list]                # name the sandbox behind each request in the log
+  - apiGroups: [yard.dev]
+    resources: [yardtenants]
+    verbs: [get, list, watch]          # which namespaces have sandboxes
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata: { name: yard-egress, namespace: yard }
-roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: yard-egress }
-subjects: [{ kind: ServiceAccount, name: yard-egress, namespace: yard }]
+kind: ClusterRoleBinding
+metadata: { name: yard-egress }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: yard-egress }
+subjects: [{ kind: ServiceAccount, name: yard-egress, namespace: yard-system }]
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: { name: yard-egress, namespace: yard }
+metadata: { name: yard-egress, namespace: yard-system }
 spec:
   replicas: 1
   selector:
     matchLabels: { app: yard-egress }
   template:
     metadata:
-      labels: { app: yard-egress, yard.dev/role: egress }
+      labels: { app: yard-egress }
     spec:
       serviceAccountName: yard-egress
       securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532 }
@@ -181,23 +132,16 @@ spec:
           image: yard-system:dev
           imagePullPolicy: Never
           args: [yard-egress]
-          env:
-            - { name: YARD_NAMESPACE, value: yard }
-            - { name: YARD_EGRESS_ALLOWLIST, value: /etc/yard-egress/allowlist }
           ports: [{ containerPort: 3128 }]
           readinessProbe: { httpGet: { path: /healthz, port: 3128 }, periodSeconds: 5 }
           resources:
             requests: { cpu: 20m, memory: 16Mi }
             limits: { memory: 256Mi }
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] }, readOnlyRootFilesystem: true }
-          volumeMounts:
-            - { name: allowlist, mountPath: /etc/yard-egress, readOnly: true }
-      volumes:
-        - { name: allowlist, configMap: { name: yard-egress } }
 ---
 apiVersion: v1
 kind: Service
-metadata: { name: yard-egress, namespace: yard }
+metadata: { name: yard-egress, namespace: yard-system }
 spec:
   selector: { app: yard-egress }
   ports: [{ port: 3128, targetPort: 3128 }]
