@@ -5,7 +5,8 @@
 # hooks alone: a pod cut at each point of a task's life, a delivery cut short by a controller or
 # a deckhand restart, deckhand restarted under a task, a cancel that can't reach its agent, idle's
 # rules for clients and probes, a token without attach, how long a new pod's `ready` waits on
-# the tasks that were waiting in the one before, and a sandbox with more tasks than sessions.
+# the tasks that were waiting in the one before, a sandbox with more tasks than sessions, and a
+# token revoked by deleting its Secret.
 #
 #   deploy/kind/check-tasks [CHECK...]     every check, or the ones named
 #   deploy/kind/check-tasks --list
@@ -22,11 +23,13 @@ API=http://127.0.0.1:7300
 HOOKS=http://127.0.0.1:7399/control
 TOKENS="$ROOT/.tmp/kind/tokens"
 NS=yard
+SYSTEM=yard-system
 NODE=yard-control-plane
 RUN=$(printf 'chk%04x' $((RANDOM)))
 BODY=$(mktemp)
 SCRATCH=$(mktemp -d)
 MADE=()
+REVOKE=()
 FAILED=0
 trap 'cleanup' EXIT
 
@@ -34,7 +37,7 @@ CHECKS=(
 	cut-before-delivery cut-while-typing cut-while-working cut-while-waiting cut-as-it-finishes
 	deliver-controller-restart deliver-deckhand-restart deckhand-restart-working deckhand-restart-waiting
 	cancel-unreachable idle-ignored-client idle-probe-busy idle-probe-silent waiting-after-only-while-waiting
-	manage-without-attach settle-times agent-dies-mid-turn agent-runs-a-tool sessions
+	manage-without-attach settle-times agent-dies-mid-turn agent-runs-a-tool sessions token-revoked
 )
 
 # ---------------------------------------------------------------- helpers
@@ -47,7 +50,7 @@ fail() {
 }
 
 # api METHOD PATH [JSON|@FILE]: the body goes to $BODY, the status to $code. TOKEN picks the token
-# file (full by default).
+# file (full by default), or TOKEN_FILE names one.
 api() {
 	local method=$1 path=$2 data=${3:-} args
 	args=(-sS --config - -X "$method" -o "$BODY" -w '%{http_code}')
@@ -56,9 +59,15 @@ api() {
 	@*) args+=(-H 'Content-Type: application/octet-stream' --data-binary "$data") ;;
 	*) args+=(-H 'Content-Type: application/json' --data-binary "$data") ;;
 	esac
-	code=$(printf 'header = "Authorization: Bearer %s"\n' "$(<"$TOKENS/${TOKEN:-full}")" | curl "${args[@]}" "$API$path") || code=000
+	code=$(printf 'header = "Authorization: Bearer %s"\n' "$(<"${TOKEN_FILE:-$TOKENS/${TOKEN:-full}}")" | curl "${args[@]}" "$API$path") || code=000
 }
 field() { jq -r "$1" "$BODY"; }
+now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
+# yard-controller, built here as deploy/kind/up builds it.
+ctl() {
+	cargo build -q -p yard-controller --manifest-path "$ROOT/Cargo.toml" &&
+		"${CARGO_TARGET_DIR:-$ROOT/target}/debug/yard-controller" "$@"
+}
 
 hook() { # PATH JSON: a hook, as the suite calls it
 	local out
@@ -179,7 +188,7 @@ activity() { # NAME [QUERY]: deckhand's activity, asked in the pod (the gateway 
 	in_pod "$1" deckhand "curl -sS -H \"x-yard-sandbox: \$YARD_SANDBOX_UID\" 'http://127.0.0.1:7298/v1/activity${2:-}'"
 }
 settle_ms() { # NAME: the controller's last "tasks settled" time for the sandbox
-	kubectl -n yard-system logs deploy/yard-controller --since=10m | jq -r --arg s "$1" 'select(.msg == "tasks settled" and .sandbox == $s) | "\(.ms) ms, still waiting \(.still_waiting)/\(.waiting)"' | tail -1
+	kubectl -n "$SYSTEM" logs deploy/yard-controller --since=10m | jq -r --arg s "$1" 'select(.msg == "tasks settled" and .sandbox == $s) | "\(.ms) ms, still waiting \(.still_waiting)/\(.waiting)"' | tail -1
 }
 name() { echo "$RUN-$1"; }
 
@@ -187,6 +196,9 @@ cleanup() {
 	local n
 	for n in "${MADE[@]}"; do
 		TOKEN="full" api DELETE "/v1/sandboxes/$n?volume=delete"
+	done
+	for n in "${REVOKE[@]}"; do
+		kubectl -n "$SYSTEM" delete secret "$n" --ignore-not-found >/dev/null
 	done
 	rm -rf "$BODY" "$SCRATCH"
 }
@@ -591,6 +603,29 @@ sessions() {
 	[[ " $live " == *" $person "* ]] || { fail "$c" "the person's session was closed: $live"; return; }
 	for i in 1 2; do [[ $(phase_of "$n-w$i") == "waiting -" ]] || { fail "$c" "w$i: $(phase_of "$n-w$i")"; return; }; done
 	pass "$c" "4 tasks through 2 free sessions all done; 2 at once waiting, the third failed sandbox_full: $(field .message); the person's session kept"
+}
+
+# A token is revoked by deleting its Secret: a read token minted for the check answers 200, then
+# 401 within a few seconds of its Secret going, while the other tokens still answer.
+token-revoked() {
+	local c=${FUNCNAME[0]} f="$SCRATCH/revoked" id i since ms
+	ctl token create --namespace "$SYSTEM" --tenant "$NS" --scopes read --out "$f" >"$SCRATCH/mint.log" 2>&1 || { fail "$c" "minting a token: $(tail -1 "$SCRATCH/mint.log")"; return; }
+	id=$(cut -d_ -f2 <"$f")
+	REVOKE+=("yard-token-$id")
+	TOKEN_FILE=$f api GET /v1/sandboxes
+	[[ $code == 200 ]] || { fail "$c" "the new token: $code"; return; }
+	kubectl -n "$SYSTEM" delete secret "yard-token-$id" >/dev/null || { fail "$c" "deleting its Secret"; return; }
+	since=$(now_ms)
+	for ((i = 1; i <= 50; i++)); do
+		TOKEN_FILE=$f api GET /v1/sandboxes
+		[[ $code == 200 ]] || break
+		sleep 0.1
+	done
+	ms=$(($(now_ms) - since))
+	[[ $code == 401 ]] || { fail "$c" "after its Secret was deleted: $code, $ms ms on"; return; }
+	api GET /v1/sandboxes
+	[[ $code == 200 ]] || { fail "$c" "the full token after: $code"; return; }
+	pass "$c" "a new read token: 200; its Secret deleted: 401 $ms ms on (request $i); the full token still 200"
 }
 
 # ---------------------------------------------------------------- main
