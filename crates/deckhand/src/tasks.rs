@@ -13,7 +13,7 @@
 //! start).
 //!
 //! **Sessions.** Each task has a Rex session of its own, and Rex allows `REX_MAX_SESSIONS` at
-//! once (the image's 8, unless the template or the sandbox's env says otherwise). A finished task's
+//! once (the image's 8, unless the template says otherwise). A finished task's
 //! session stays, with its agent, for a person to look at: until a new task needs its room (the
 //! one quiet longest goes first), or it's been quiet for an hour. deckhand never closes a session
 //! it didn't make (a person's), nor an unfinished task's. A task with no room left fails at once

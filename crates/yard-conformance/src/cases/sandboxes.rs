@@ -36,7 +36,7 @@ pub(crate) fn cases() -> Vec<Case> {
         c("put.label-value", LIMITS, "a label's value is at most 63 letters, digits, -, _ and .", put_label_value),
         c("put.annotation-too-large", LIMITS, "an annotation's value is at most 4 KiB: 413", put_annotation_too_large),
         c("put.durations", "Durations", "90s, 15m, 2h, 7d or never; anything else is 400", put_durations),
-        c("put.reserved-env", PUT, "env can't set Yard's own variables (YARD_*, the proxy's)", put_reserved_env),
+        c("put.reserved-env", PUT, "env can't set Yard's own variables (YARD_*, the proxy's) or Rex's (REX_*, the template's)", put_reserved_env),
         c("put.file-slots", FILES, "files fill the template's slots: a required one missing, or an unknown one, is 400", put_file_slots),
         c("put.files-too-large", FILES, "a sandbox's files are 512 KiB in all: 413", put_files_too_large),
         c("status.fields", STATUS, "uid, revision, phase, generation, volume, labels, annotations, files' keys and revisions (never contents), times", status_fields),
@@ -219,7 +219,7 @@ async fn put_durations(cx: Ctx) -> R {
 
 async fn put_reserved_env(cx: Ctx) -> R {
     let basic = cx.fx().basic.clone();
-    for name in ["YARD_SANDBOX", "HTTPS_PROXY", "no_proxy"] {
+    for name in ["YARD_SANDBOX", "HTTPS_PROXY", "no_proxy", "REX_MAX_SESSIONS", "rex_config"] {
         cx.put(&cx.name(), spec_with(&cx, &basic, json!({"env": {name: "x"}}))).await?.expect_error(400, ErrorCode::InvalidRequest)?;
     }
     Ok(())
