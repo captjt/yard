@@ -166,19 +166,23 @@ fn usage() -> anyhow::Result<()> {
     bail!("usage: yard-controller serve | token create --tenant T --scopes read,manage,attach --out FILE [--namespace NS] | crds | --version")
 }
 
+/// A line to stdout. A reader that has gone (`crds | head`) is fine, where `println!` would panic.
+fn out(text: &str) -> anyhow::Result<()> {
+    use std::io::Write as _;
+    let mut o = std::io::stdout().lock();
+    match o.write_all(text.as_bytes()).and_then(|()| o.write_all(b"\n")) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e).context("writing the output"),
+        _ => Ok(()),
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["serve"] => serve().await,
-        ["--version"] => {
-            println!("yard-controller {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
-        }
-        ["crds"] => {
-            println!("{}", serde_json::to_string_pretty(&crd::crds())?);
-            Ok(())
-        }
+        ["--version"] => out(&format!("yard-controller {}", env!("CARGO_PKG_VERSION"))),
+        ["crds"] => out(&serde_json::to_string_pretty(&crd::crds())?),
         ["token", "create", rest @ ..] => {
             let mut opts = std::collections::BTreeMap::new();
             for pair in rest.chunks(2) {

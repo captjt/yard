@@ -24,7 +24,13 @@
 //! Slow cases (they wait out event retention or the wake timeout) run with `--slow`; `--fake`
 //! always runs them, since the fake's clock jumps.
 
-use std::{path::Path, process::ExitCode, sync::Arc, time::Duration};
+use std::{
+    io::{ErrorKind, Write as _},
+    path::Path,
+    process::ExitCode,
+    sync::Arc,
+    time::Duration,
+};
 
 use serde_json::Value;
 use yard_conformance::{ControlHooks, Filter, Fixtures, Group, Target, Tokens, cases, run};
@@ -36,20 +42,41 @@ fn usage() -> ExitCode {
     ExitCode::from(2)
 }
 
-fn list(markdown: bool) {
+/// A line to stdout. A reader that has gone (`--list | head`) is an error the caller stops at,
+/// where `println!` would panic.
+fn out(line: std::fmt::Arguments) -> std::io::Result<()> {
+    let mut o = std::io::stdout().lock();
+    o.write_fmt(line)?;
+    o.write_all(b"\n")
+}
+
+/// What became of writing the output: a reader that went is fine; anything else is said.
+fn written(r: std::io::Result<()>) -> bool {
+    match r {
+        Ok(()) => true,
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => true,
+        Err(e) => {
+            eprintln!("yard-conformance: writing the output: {e}");
+            false
+        }
+    }
+}
+
+fn list(markdown: bool) -> std::io::Result<()> {
     if markdown {
-        println!("| Case | Groups | Hooks | Runs | Checks |\n| --- | --- | --- | --- | --- |");
+        out(format_args!("| Case | Groups | Hooks | Runs | Checks |\n| --- | --- | --- | --- | --- |"))?;
     }
     for c in cases() {
         let groups: Vec<&str> = c.groups().into_iter().map(Group::as_str).collect();
         let hooks: Vec<&str> = c.needs().into_iter().map(|h| h.as_str()).collect();
         let runs = [c.alone.then_some("alone"), c.slow.then_some("slow")].into_iter().flatten().collect::<Vec<_>>().join(", ");
         if markdown {
-            println!("| `{}` | {} | {} | {} | {} |", c.id, groups.join(", "), hooks.join(", "), runs, c.doc.replace('|', "\\|"));
+            out(format_args!("| `{}` | {} | {} | {} | {} |", c.id, groups.join(", "), hooks.join(", "), runs, c.doc.replace('|', "\\|")))?;
         } else {
-            println!("{:<46} {:<14} {:<18} {:<11} {}", c.id, groups.join(","), hooks.join(","), runs, c.doc);
+            out(format_args!("{:<46} {:<14} {:<18} {:<11} {}", c.id, groups.join(","), hooks.join(","), runs, c.doc))?;
         }
     }
+    Ok(())
 }
 
 async fn target_from_file(path: &str) -> Result<Target, String> {
@@ -118,12 +145,12 @@ async fn main() -> ExitCode {
         let next = |n: usize| args.get(i + n).cloned();
         match args[i].as_str() {
             "--version" => {
-                println!("yard-conformance {}", env!("CARGO_PKG_VERSION"));
-                return ExitCode::SUCCESS;
+                let ok = written(out(format_args!("yard-conformance {}", env!("CARGO_PKG_VERSION"))));
+                return if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE };
             }
             "--list" => {
-                list(args.iter().any(|a| a == "--markdown"));
-                return ExitCode::SUCCESS;
+                let ok = written(list(args.iter().any(|a| a == "--markdown")));
+                return if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE };
             }
             "--fake" => {
                 let (Some(api), Some(control)) = (next(1), next(2)) else { return usage() };
@@ -163,6 +190,7 @@ async fn main() -> ExitCode {
     }
     let Some(target) = target else { return usage() };
     let report = run(target, &filter).await;
-    println!("{report}");
+    // The run's outcome stands whether or not anyone read it all.
+    written(out(format_args!("{report}")));
     if report.failed().is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
