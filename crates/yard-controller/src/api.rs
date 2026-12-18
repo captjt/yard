@@ -20,8 +20,8 @@ use kube::{Api, api::PostParams};
 use serde_json::json;
 use yard_server::{ApiError, Backend, BundleIn, BundleOut, CursorPos, Principal, Upstream, cursor_expired, err};
 use yard_types::{
-    ErrorCode, EventPage, FileKey, FileStatus, LabelSelector, Phase, RepoName, RepoReceipt, Revision, Sandbox, SandboxList, SandboxName, SandboxPatch, SandboxSpec, Task, TaskId,
-    TaskList, TaskSpec, Template, TemplateName, VolumeChoice, api::GIT_BUNDLE, validate_files_size,
+    EgressList, ErrorCode, EventPage, FileKey, FileStatus, LabelSelector, LogContainer, LogLines, Phase, RepoName, RepoReceipt, Revision, Sandbox, SandboxList, SandboxName,
+    SandboxPatch, SandboxSpec, Task, TaskId, TaskList, TaskSpec, Template, TemplateName, VolumeChoice, api::GIT_BUNDLE, validate_files_size,
 };
 
 use crate::{
@@ -414,6 +414,14 @@ impl Backend for Ctl {
 
     async fn gateway(&self, who: &Principal, name: SandboxName, to: Upstream, req: Request) -> Response {
         self.pass(who, name, to, req).await.unwrap_or_else(|e| e.into_response())
+    }
+
+    async fn logs(&self, who: &Principal, name: &SandboxName, container: LogContainer, tail: u32) -> Result<LogLines> {
+        self.container_log(&*self.tenant_of(who)?, name, container, tail).await
+    }
+
+    async fn egress(&self, who: &Principal, name: &SandboxName, tail: u32) -> Result<EgressList> {
+        self.egress_decisions(&*self.tenant_of(who)?, name, tail).await
     }
 
     async fn put_repo(&self, who: &Principal, name: &SandboxName, repo: &RepoName, bundle: BundleIn) -> Result<RepoReceipt> {

@@ -30,6 +30,7 @@ mod ctl;
 mod deckhand;
 mod gateway;
 mod lease;
+mod logs;
 mod objects;
 mod reconcile;
 mod store;
