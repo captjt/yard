@@ -34,8 +34,9 @@ use axum::{
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
 use yard_types::{
-    BundleHead, Cursor, ErrorBody, ErrorCode, EventPage, FileKey, LabelSelector, RepoName, RepoReceipt, Revision, Sandbox, SandboxList, SandboxName, SandboxPatch, SandboxSpec,
-    Scope, Task, TaskId, TaskList, TaskSpec, Template, TemplateList, TemplateName, ValidationError, VolumeChoice, api::GIT_BUNDLE, parse_if_match, parse_wait,
+    BundleHead, Cursor, DEFAULT_TAIL, EgressList, ErrorBody, ErrorCode, EventPage, FileKey, LabelSelector, LogContainer, LogLines, RepoName, RepoReceipt, Revision, Sandbox,
+    SandboxList, SandboxName, SandboxPatch, SandboxSpec, Scope, Task, TaskId, TaskList, TaskSpec, Template, TemplateList, TemplateName, ValidationError, VolumeChoice,
+    api::GIT_BUNDLE, parse_if_match, parse_tail, parse_wait,
 };
 
 /// The most a JSON body may be: a sandbox's spec with 512 KiB of files, in base64, and room.
@@ -209,6 +210,17 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (who, id);
         async { Err(no_such("bundle route")) }
     }
+    /// The last `tail` lines (already capped at [`yard_types::MAX_TAIL`]) of one of the
+    /// sandbox's containers. 409 `wrong_phase`, carrying the sandbox, when it has no pod.
+    fn logs(&self, who: &Principal, name: &SandboxName, container: LogContainer, tail: u32) -> impl Future<Output = Result<LogLines>> + Send {
+        let _ = (who, name, container, tail);
+        async { Err(no_such("logs route")) }
+    }
+    /// The last `tail` of yard-egress's decisions about the sandbox.
+    fn egress(&self, who: &Principal, name: &SandboxName, tail: u32) -> impl Future<Output = Result<EgressList>> + Send {
+        let _ = (who, name, tail);
+        async { Err(no_such("egress route")) }
+    }
 }
 
 fn no_such(what: &str) -> ApiError {
@@ -230,6 +242,8 @@ pub fn router<T: Backend>(backend: Arc<T>) -> Router {
         .route("/v1/sandboxes/{name}/resume", post(resume::<T>))
         .route("/v1/sandboxes/{name}/files/{key}", put(put_file::<T>))
         .route("/v1/sandboxes/{name}/repos/{repo}", put(put_repo::<T>))
+        .route("/v1/sandboxes/{name}/logs", get(get_logs::<T>))
+        .route("/v1/sandboxes/{name}/egress", get(get_egress::<T>))
         .route("/v1/events", get(events::<T>))
         .route("/v1/tasks", get(list_tasks::<T>))
         .route("/v1/tasks/{id}", put(put_task::<T>).get(get_task::<T>).delete(cancel_task::<T>))
@@ -447,7 +461,14 @@ async fn put_repo<T: Backend>(State(b): B<T>, Extension(who): Who, Path((name, r
     let name: SandboxName = parse(&name)?;
     let repo: RepoName = parse(&repo)?;
     let bundle = BundleIn::read(&headers, body).await?;
-    ok(200, b.put_repo(&who, &name, &repo, bundle).await?)
+    let left = bundle.left.clone();
+    let answer = b.put_repo(&who, &name, &repo, bundle).await;
+    // Cut off for its size: the rest is read before the 413 goes.
+    let rest = left.lock().expect("left").take();
+    if let Some(rest) = rest {
+        drain(rest).await;
+    }
+    ok(200, answer?)
 }
 
 /// A git bundle on its way in. Its refs come from the header, read before anything else; `body`
@@ -460,7 +481,12 @@ pub struct BundleIn {
     /// Its length, when the client said.
     pub length: Option<u64>,
     over: Arc<AtomicBool>,
+    left: Left,
 }
+
+/// What's left of a body that broke off for its size: read and thrown away (up to a cap) before
+/// the 413, so the client hears it rather than a closed connection.
+type Left = Arc<std::sync::Mutex<Option<Body>>>;
 
 impl BundleIn {
     /// Reads the header and checks it's a bundle (400 when it isn't, 413 when the client says
@@ -496,8 +522,8 @@ impl BundleIn {
             }
         };
         let capped = Capped::new(Bytes::from(head), body, BUNDLE_LIMIT);
-        let over = capped.over.clone();
-        Ok(BundleIn { heads, body: Body::new(capped), length, over })
+        let (over, left) = (capped.over.clone(), capped.left.clone());
+        Ok(BundleIn { heads, body: Body::new(capped), length, over, left })
     }
 
     /// Whether the body ran past [`BUNDLE_LIMIT`], and broke off for it. A backend that streamed
@@ -522,12 +548,25 @@ fn header_read(b: &[u8]) -> bool {
     b.windows(2).position(|w| w == b"\n\n").is_some_and(|end| b.len() >= end + 2 + 4)
 }
 
-/// A bundle on its way out: its body, which [`BundleOut::capped`] cuts off past [`BUNDLE_LIMIT`].
-pub struct BundleOut(pub Body);
+/// A bundle on its way out: its body, cut off past [`BUNDLE_LIMIT`], and its length when known.
+pub struct BundleOut {
+    pub body: Body,
+    pub length: Option<u64>,
+}
 
 impl BundleOut {
+    /// One whose length isn't known: past the cap it breaks off.
     pub fn capped(body: Body) -> BundleOut {
-        BundleOut(Body::new(Capped::new(Bytes::new(), body, BUNDLE_LIMIT)))
+        BundleOut { body: Body::new(Capped::new(Bytes::new(), body, BUNDLE_LIMIT)), length: None }
+    }
+
+    /// One whose length is known: over the cap it's refused (413) before its first byte, and
+    /// otherwise sent with its length.
+    pub fn sized(body: Body, length: u64) -> Result<BundleOut> {
+        if length > BUNDLE_LIMIT as u64 {
+            return Err(BundleIn::too_large());
+        }
+        Ok(BundleOut { length: Some(length), ..BundleOut::capped(body) })
     }
 }
 
@@ -535,17 +574,19 @@ impl BundleOut {
 /// `limit`.
 struct Capped {
     head: Option<Bytes>,
-    rest: Body,
+    /// The rest, until it broke off; then in `left`.
+    rest: Option<Body>,
     seen: usize,
     limit: usize,
     /// Set when it broke off for passing `limit`.
     over: Arc<AtomicBool>,
+    left: Left,
 }
 
 impl Capped {
     fn new(head: Bytes, rest: Body, limit: usize) -> Capped {
         let seen = head.len();
-        Capped { head: (!head.is_empty()).then_some(head), rest, seen, limit, over: Arc::default() }
+        Capped { head: (!head.is_empty()).then_some(head), rest: Some(rest), seen, limit, over: Arc::default(), left: Arc::default() }
     }
 }
 
@@ -558,11 +599,13 @@ impl axum::body::HttpBody for Capped {
         if let Some(head) = self.head.take() {
             return Poll::Ready(Some(Ok(http_body::Frame::data(head))));
         }
-        match std::pin::Pin::new(&mut self.rest).poll_frame(cx) {
+        let Some(rest) = self.rest.as_mut() else { return Poll::Ready(None) };
+        match std::pin::Pin::new(rest).poll_frame(cx) {
             Poll::Ready(Some(Ok(frame))) => {
                 self.seen += frame.data_ref().map_or(0, |d| d.len());
                 if self.seen > self.limit {
                     self.over.store(true, Ordering::Relaxed);
+                    *self.left.lock().expect("left") = self.rest.take();
                     return Poll::Ready(Some(Err(axum::Error::new(format!("a bundle is at most {} bytes", self.limit)))));
                 }
                 Poll::Ready(Some(Ok(frame)))
@@ -630,6 +673,31 @@ async fn list_tasks<T: Backend>(State(b): B<T>, Extension(who): Who, Query(q): Q
     ok(200, b.tasks(&who, &selectors, sandbox.as_ref()).await?)
 }
 
+// ---- Logs and egress ----
+
+async fn get_logs<T: Backend>(State(b): B<T>, Extension(who): Who, Path(name): Path<String>, Query(q): Query<Vec<(String, String)>>) -> Answer {
+    need(&who, Scope::Attach)?;
+    let name: SandboxName = parse(&name)?;
+    let (mut container, mut tail) = (LogContainer::Rex, DEFAULT_TAIL);
+    for (k, v) in query(&q, &["container", "tail"])? {
+        match k {
+            "container" => container = parse(v)?,
+            _ => tail = parse_tail(v)?,
+        }
+    }
+    ok(200, b.logs(&who, &name, container, tail).await?)
+}
+
+async fn get_egress<T: Backend>(State(b): B<T>, Extension(who): Who, Path(name): Path<String>, Query(q): Query<Vec<(String, String)>>) -> Answer {
+    need(&who, Scope::Read)?;
+    let name: SandboxName = parse(&name)?;
+    let mut tail = DEFAULT_TAIL;
+    for (_, v) in query(&q, &["tail"])? {
+        tail = parse_tail(v)?;
+    }
+    ok(200, b.egress(&who, &name, tail).await?)
+}
+
 async fn cancel_task<T: Backend>(State(b): B<T>, Extension(who): Who, Path(id): Path<String>) -> Answer {
     need(&who, Scope::Manage)?;
     let id: TaskId = parse(&id)?;
@@ -641,7 +709,13 @@ async fn get_bundle<T: Backend>(State(b): B<T>, Extension(who): Who, Path(id): P
     let id: TaskId = parse(&id)?;
     match b.bundle(&who, &id).await? {
         None => Ok(StatusCode::NO_CONTENT.into_response()),
-        Some(BundleOut(body)) => Ok(([(header::CONTENT_TYPE, GIT_BUNDLE)], body).into_response()),
+        Some(BundleOut { body, length }) => {
+            let mut r = ([(header::CONTENT_TYPE, GIT_BUNDLE)], body).into_response();
+            if let Some(n) = length {
+                r.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(n));
+            }
+            Ok(r)
+        }
     }
 }
 
@@ -777,10 +851,21 @@ mod tests {
         assert_eq!(all(capped(b"abcd", b"efghij")).await.unwrap(), b"abcdefghij");
         assert!(all(capped(b"abcd", b"efghijk")).await.is_err());
         assert!(all(capped(b"", b"abcdefghijk")).await.is_err());
-        // And it says so, for the 413.
-        let c = Capped::new(Bytes::from_static(b"abcd"), Body::from(b"efghijk".to_vec()), 10);
-        let over = c.over.clone();
+        // And it says so, for the 413, and keeps what the client hasn't sent yet to be read.
+        let rest: Vec<std::result::Result<Bytes, std::io::Error>> = vec![Ok(Bytes::from_static(b"efghijk")), Ok(Bytes::from_static(b"lmnop"))];
+        let c = Capped::new(Bytes::from_static(b"abcd"), Body::from_stream(tokio_stream_iter(rest)), 10);
+        let (over, left) = (c.over.clone(), c.left.clone());
         assert!(all(Body::new(c)).await.is_err() && over.load(Ordering::Relaxed));
+        let left = left.lock().unwrap().take().expect("what's left");
+        assert_eq!(all(left).await.unwrap(), b"lmnop");
+    }
+
+    #[tokio::test]
+    async fn a_bundle_out_of_known_length_over_the_cap_is_refused_before_its_first_byte() {
+        let e = BundleOut::sized(Body::empty(), BUNDLE_LIMIT as u64 + 1).err().unwrap();
+        assert_eq!(e.code(), ErrorCode::TooLarge);
+        let b = BundleOut::sized(Body::from(&b"abc"[..]), 3).unwrap();
+        assert_eq!((b.length, all(b.body).await.unwrap()), (Some(3), b"abc".to_vec()));
     }
 
     fn tokio_stream_iter<T: Send + Unpin + 'static>(items: Vec<T>) -> impl futures_core::Stream<Item = T> + Send + 'static {

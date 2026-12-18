@@ -23,22 +23,24 @@ Secrets. Nothing in the API changes templates, tenants or tokens.
 
 A template is a `YardTemplate`: what its sandboxes run, how they're isolated, where they may
 reach, and how many a tenant may have. It's cluster-wide; a tenant can use it once its
-`YardTenant` lists it. This is Yard's own, `rex-claude`:
+`YardTenant` lists it. Yard's own, `rex-claude`, comes with the chart, which fills in what's in
+`{{ … }}` from its values (`rexClaude.arch`, `.max`, `.resources`, `.volume`, and `images.base`):
 
-```yaml from=deploy/templates/rex-claude.yaml
+```yaml from=charts/yard/templates/rex-claude.yaml
 apiVersion: yard.dev/v1alpha1
 kind: YardTemplate
 metadata:
   name: rex-claude
+  labels: {{- include "yard.labels" $ | nindent 4 }}
 spec:
   description: Rex with Claude Code, under gVisor.
   capabilities:
     os: linux
-    arch: arm64
+    arch: {{ .arch }}
     agents: [claude]
     tools: [git, node, npm, rg, jq]
   isolation: gvisor
-  max: 4
+  max: {{ .max }}
   start_timeout: 5m
   idle:
     after: 15m
@@ -48,25 +50,27 @@ spec:
       containers: [rex]
   containers:
     - name: rex
-      image: yard-base:dev
-      image_pull_policy: IfNotPresent
+      image: {{ include "yard.baseImage" $ | quote }}
+      image_pull_policy: {{ $.Values.images.base.pullPolicy }}
       env:
         - { name: YARD_LLM_TOKEN_FILE, value: /run/yard/files/token }
         # Claude Code: no telemetry or error reports (the proxy would refuse them anyway).
         - { name: CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, value: "1" }
         # claude.ai connectors go through mcp-proxy.anthropic.com, which egress leaves out.
         - { name: ENABLE_CLAUDEAI_MCP_SERVERS, value: "false" }
-      resources:
-        requests: { cpu: 250m, memory: 512Mi }
-        limits: { memory: 3Gi }
+      resources: {{- toYaml .resources | nindent 8 }}
   volume:
-    size: 2Gi
+    size: {{ .volume.size }}
+    {{- with .volume.storageClass }}
+    storage_class: {{ . }}
+    {{- end }}
 ```
 
-and its `egress`, below. Apply it like any other object:
+and its `egress`, below. A template of your own is the same, written out in plain YAML and
+applied like any other object:
 
 ```sh
-kubectl apply -f deploy/templates/rex-claude.yaml
+kubectl apply -f my-template.yaml
 ```
 
 What each field does:
@@ -95,23 +99,35 @@ capabilities, the home volume at `/home/agent`, Rex's socket folder at `/run/rex
 environment variables `YARD_SANDBOX` (the sandbox's name), `HTTPS_PROXY` and `HTTP_PROXY` (the
 egress proxy), and `NO_PROXY` (`localhost,127.0.0.1,::1`), the last three in lower case too. A template's `env`
 comes after Yard's and wins, so a template can add to `NO_PROXY`; a client's comes after that,
-except that clients can't set `YARD_*` or the proxy variables. The pod's security settings are in
-[security](security.md#what-a-sandbox-can-reach).
+except that clients can't set `YARD_*`, the proxy variables or `REX_*`. The pod's security
+settings are in [security](security.md#what-a-sandbox-can-reach).
 
 **An image for `rex`** runs a Rex server listening on `unix:///run/rex/server.sock` and, for the
 gateway, on `http://0.0.0.0:7297` with anonymous access; has `rex` on its `PATH` (the readiness
 probe runs `rex server status`); runs as uid 1000 with its home at `/home/agent`; and has the
-agents its template's `capabilities.agents` name, and git for them. deckhand runs from its own
-image (`YARD_DECKHAND_IMAGE`), so the template's needn't carry it. Yard's `yard-base` is one such
-image: see `images/Dockerfile` and `images/base/yard-entrypoint`, which also settles Claude
+agents its template's `capabilities.agents` name, and git for them. deckhand runs from Yard's
+own image (`YARD_DECKHAND_IMAGE`), so the template's needn't carry it. Yard's `yard-base` is one
+such image: see `images/Dockerfile` and `images/base/yard-entrypoint`, which also settles Claude
 Code's first-run screens before Rex starts.
+
+**How many tasks at once** a sandbox runs is Rex's session limit, less the sessions people hold:
+each task has a session of its own. `yard-base` allows 8; a template changes that in the `rex`
+container's `env`:
+
+```yaml
+env:
+  - { name: REX_MAX_SESSIONS, value: "16" }
+```
+
+A finished task's session is closed after an hour quiet, or sooner when a new task needs the room.
+See [tasks](tasks.md#a-tasks-life).
 
 **When a template is wrong**, the controller leaves it out: clients don't see it, a `PUT` naming
 it answers 400 `unknown_template`, and the controller logs `template left out` with why. It
 checks that there's a `rex` container and no `deckhand` one, that `isolation` isn't `microvm`,
 that the idle rules are within their limits, that each file slot names containers the template
 has, and that no shared folder takes one of Yard's names. Kubernetes checks the rest against
-`deploy/crds.json` when you apply it.
+the custom resources' schemas (`charts/yard/crds/`) when you apply it.
 
 **When a template changes**, sandboxes already running carry on as they were. Each one picks up
 the change at its next start: a resume, a pod's death, or a start from the queue. To move a
@@ -124,20 +140,21 @@ taking it from a tenant, stops nothing either: each sandbox of it is `failed` (`
 
 A tenant is a namespace with a `YardTenant` of the same name, listing the templates it may use.
 Yard needs a few things in that namespace besides: a Role for the controller and one for the
-egress proxy, and two network policies that wall in its sandboxes.
-`deploy/kind/tenant.yaml.tpl` holds all of them, with `__NS__` for the namespace and
-`__TEMPLATES__` for the list:
+egress proxy, and two network policies that wall in its sandboxes. The chart makes all of them
+for each tenant in its values:
 
-```sh
-sed -e 's/__NS__/team-a/g' -e 's/__TEMPLATES__/[rex-claude]/' deploy/kind/tenant.yaml.tpl | kubectl apply -f -
+```yaml
+tenants:
+  - name: team-a
+    templates: [rex-claude]
+  - name: team-b
+    templates: [rex-claude]
+    createNamespace: false  # the namespace exists already
 ```
 
+and `helm upgrade` adds one.
 The controller and the egress proxy see a new `YardTenant` at once, and so does a token for it.
-To change what a tenant may use, edit its `templates`:
-
-```sh
-kubectl patch yardtenant team-a --type merge -p '{"spec": {"templates": ["rex-claude", "small"]}}'
-```
+To change what a tenant may use, change its `templates` in the values and upgrade.
 
 Taking a template away works as deleting it does: its running sandboxes carry on, and fail at
 their next start.
@@ -152,18 +169,27 @@ pod can type into a sandbox's Rex and every sandbox can reach anything. Both sel
 Give each tenant a namespace of its own, holding nothing else: the controller may read and
 change every Secret and delete every volume claim there.
 
+The namespace, the `YardTenant` and the two policies outlive the chart: taking a tenant out of
+the values, or `helm uninstall`, leaves them, with every sandbox, volume and record there, walled
+in still, and able to start again under a later install.
+
 Deleting a `YardTenant` takes every template from it: its running sandboxes carry on, its tokens
 still read, pause and delete them, and none of them starts again. To remove a tenant for good,
-delete its sandboxes through the API (`?volume=delete`), then its tokens' Secrets, its
-`YardTenant`, and last its namespace.
+delete its sandboxes through the API (`?volume=delete`), its tokens' Secrets, and then:
+
+```sh
+kubectl delete yardtenant team-a
+kubectl delete namespace team-a
+```
 
 ## Tokens
 
-A token is minted with `yard-controller token create`, as you, with your `kubectl` access: the
-controller can't make tokens itself.
+A token is minted with `yard-controller token create`, run on your machine as you, with your
+`kubectl` access: the controller can't make tokens itself. `yard-controller` comes in each
+release beside `yard` (see [installing the command line](cli.md#installing)):
 
 ```sh
-cargo run -q -p yard-controller -- token create --tenant team-a --scopes read,manage --out team-a.token
+yard-controller token create --tenant team-a --scopes read,manage --out team-a.token
 ```
 
 ```text
@@ -213,7 +239,7 @@ Only HTTPS, through `CONNECT`: plain HTTP is refused. A name that resolves only 
 the cluster or the node's networks is refused even when listed. `rex-claude`'s are what Claude
 Code needs, and the package registries:
 
-```yaml from=deploy/templates/rex-claude.yaml
+```yaml from=charts/yard/templates/rex-claude.yaml
   egress:
     hosts:
       # Claude Code: the model API, and signing in with a Claude account
@@ -247,7 +273,7 @@ Service's name, which must be in `NO_PROXY` so they don't go to the proxy:
 ```yaml
   containers:
     - name: rex
-      image: yard-base:dev
+      image: registry.example.com/my-image:1.0
       env:
         - { name: NO_PROXY, value: "localhost,127.0.0.1,::1,.svc,.cluster.local" }
         - { name: no_proxy, value: "localhost,127.0.0.1,::1,.svc,.cluster.local" }
@@ -264,7 +290,7 @@ A template's `files` are the slots for what a client gives each sandbox: a model
 key, a config. Each slot has a `key` (its file name), whether it's `required` (a `PUT` without it
 answers 400), and the `containers` that see it:
 
-```yaml from=deploy/templates/rex-claude.yaml
+```yaml from=charts/yard/templates/rex-claude.yaml
   files:
     - key: token
       containers: [rex]
@@ -348,7 +374,8 @@ The API's own limits (body sizes, names, labels, environment) are in the
 
 ## The controller's settings
 
-`yard-controller serve` reads its settings from the environment:
+The chart sets these from its values (see [installing](install.md#the-charts-values)).
+`yard-controller serve` reads them from the environment:
 
 | Variable | Default | Means |
 | --- | --- | --- |
@@ -357,9 +384,13 @@ The API's own limits (body sizes, names, labels, environment) are in the
 | `YARD_EVENT_RETENTION` | `10m` | How long events, and deleted sandboxes' records, are kept. At least `10m` |
 | `YARD_TASK_RETENTION` | `7d` | How long a finished task's record is kept. Shorter only for tests, and no shorter than events |
 | `YARD_WAKE_TIMEOUT` | `120s` | How long the gateway holds a request for a sandbox to wake, before 504 |
-| `YARD_DECKHAND_IMAGE` | `yard-base:dev` | deckhand's image, added to every sandbox |
+| `YARD_DECKHAND_IMAGE` | `yard-system:dev` | deckhand's image, added to every sandbox: the controller's own |
 | `YARD_DECKHAND_PULL_POLICY` | Kubernetes' | Its pull policy |
 | `YARD_EGRESS_PROXY` | `http://yard-egress.<namespace>.svc.cluster.local:3128` | Every container's `HTTPS_PROXY`; empty for none |
+| `YARD_GVISOR_RUNTIME_CLASS` | `gvisor` | The RuntimeClass for gVisor; empty when there's none, and templates that need it are left out |
+| `YARD_SANDBOX_NODE_SELECTOR` | `{}` | Node labels every sandbox's pod must match, as a JSON object, beside the CPU its template names |
+| `YARD_SANDBOX_TOLERATIONS` | `[]` | Taints every sandbox tolerates, as a JSON list of Kubernetes tolerations |
+| `YARD_SANDBOX_IMAGE_PULL_SECRETS` | none | Pull secrets, by name and comma separated, that each tenant's namespace holds |
 | `POD_NAME` | | Its name in the Lease, from the Downward API |
 
 `yard-egress` reads only `YARD_EGRESS_LISTEN` (default `0.0.0.0:3128`).
@@ -391,11 +422,13 @@ The controller's that you'll want:
 | `a change wasn't written` | A write to Kubernetes failed; the client got 503 and may retry |
 | `couldn't renew the Lease; stopping` | It lost the Kubernetes API, and exits rather than risk two controllers |
 
-The egress proxy's: `tunnel` for each connection (sandbox, host, port, bytes, seconds), and
-`denied` for each refusal, with its reason.
+The egress proxy's: `tunnel` for each connection (sandbox, host, port, bytes, seconds),
+`denied` for each refusal, and `upstream failed` when an allowed host couldn't be reached, each
+with its reason. A client reads them for one sandbox through the API
+(`GET /v1/sandboxes/{name}/egress`, or `yard egress`), for as long as the proxy's log holds them.
 
-Neither logs a token, a file's contents, or a prompt of Yard's. The proxy does log the whole URL
-of a plain-HTTP request it refuses, and an agent could put anything in one.
+Neither logs a token, a file's contents, or a prompt of Yard's. A refused plain-HTTP request is
+logged by its method and host alone.
 
 ## Troubleshooting
 
@@ -458,6 +491,15 @@ agents.
 stopped hard just after it pressed Enter: the prompt arrived, but deckhand couldn't record that
 it had. Yard never types a prompt twice, so it calls the task interrupted. Read the sandbox
 before retrying under a new ID, or the agent gets the prompt a second time.
+
+**A task fails at once with `sandbox_full`.** Every Rex session in its sandbox is an unfinished
+task's or a person's; `message` says how many there are. Finish or cancel a task, close a
+session, or raise the template's `REX_MAX_SESSIONS` (it takes effect at the sandbox's next start).
+
+**Every request, `/healthz` too, answers 503 after an upgrade, saying the CRDs installed aren't
+the controller's.** The new release's custom resources weren't applied first. Apply them
+(`kubectl apply --server-side -f crds.yaml`, from that release), and the controller starts
+serving.
 
 **Clients get 410 on their event cursors.** The controller restarted, and events are kept only
 in its memory. Each client lists again and follows from the new cursor; nothing else is lost.

@@ -1,6 +1,6 @@
 [package]
 name = "yard-controller"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 publish.workspace = true
 description = "Yard's controller: API v0, the gateway, and the sandboxes behind them, on Kubernetes"
@@ -27,3 +27,6 @@ tokio = { version = "1.54.1", features = ["full"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 yard-server = { path = "../yard-server" }
 yard-types = { path = "../yard-types" }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["full", "test-util"] }

@@ -52,6 +52,13 @@ or `failed`, waits while it's `queued` and while it starts, and has deckhand typ
 the sandbox is `ready`. Each task gets a Rex session of its own, with its agent started in it, so
 tasks in one sandbox run side by side.
 
+How many at once is Rex's session limit: 8 in Yard's image, or what the template sets in
+`REX_MAX_SESSIONS` on its `rex` container (clients can't set `REX_*`). People's sessions count
+against it too. A finished task's session stays, with its agent, for a person to look at: until
+it's been quiet for an hour, or sooner when a new task needs its room (the one quiet longest goes
+first). So a finished task's `session` and `pane` may name ones that are gone. A task that finds
+no room, every session being an unfinished task's or a person's, fails at once (`sandbox_full`).
+
 ```text
  queued ─▶ starting ─▶ delivered ─▶ working ⇄ waiting
                                        │
@@ -77,6 +84,11 @@ tasks in one sandbox run side by side.
 | `sandbox_deleted` | Its sandbox was deleted under it |
 | `unknown_ref` | Its `ref` isn't a branch of its repository |
 | `agent_failed` | The agent stopped with an error |
+| `sandbox_full` | Its sandbox had no Rex session free: each was an unfinished task's or a person's. Its `message` says how many there are |
+| `undeliverable` | Its sandbox's Rex refused it a session, for a reason asking again won't change |
+
+While a delivery is being retried (deckhand or Rex didn't answer), the task stays `starting`, and
+its `message` says why.
 
 A task also shows its sandbox's `uid` (`sandbox_uid`; a name can be made again after a delete),
 its sandbox's phase now (`sandbox_phase`), the Rex session and pane its agent runs in, and its
@@ -153,6 +165,11 @@ at an empty prompt, in one start of Rex, in one pod (one [generation](concepts.m
 of its sandbox). An agent that reports `done` through Rex's program status after the prompt was
 typed says the same. A task is never `done` because its agent sits at an empty prompt after a
 restart: after a resume, a cut-off agent sits at an empty prompt too.
+
+**An agent that dies mid-turn fails its task `interrupted`.** Under `runc`, Rex sees at once that
+the agent is no longer in front. Under gVisor it can't tell what runs in front, so deckhand
+watches the screen instead: an agent that looks busy, but whose screen and status don't move for
+10 minutes, is taken for gone (a live agent's spinner moves), and the `message` says so.
 
 **A finished task stays finished.** `done`, `failed` and `canceled` are final: nothing moves a task
 after.
@@ -307,7 +324,7 @@ git -C .tmp/demo fetch -q ../t5.bundle yard/t5:yard/t5
 git -C .tmp/demo log --oneline yard/t5
 ```
 
-[The quickstart](quickstart.md) does this on a local cluster, with output.
+[The quickstart](quickstart.md) does this on a local cluster.
 
 The rules:
 
@@ -320,7 +337,9 @@ The rules:
 - **The bundle route** answers 409 `no_branch` for a task with no repository, and 409
   `wrong_phase` for one not delivered yet, or whose sandbox is queued, released, failed or
   deleted. It wakes a paused sandbox, and waits for a starting one.
-- **Size.** Bundles are capped at 256 MiB each way. One over the cap is refused with 413.
+- **Size.** Bundles are capped at 256 MiB each way, and one over it is refused with 413
+  `too_large`. Going in, a `Content-Length` over the cap is refused before the body is read; a
+  bundle sent without one is cut off at the cap. Coming out, it's refused before its first byte.
 - **Activity.** Putting a repository in is activity: it keeps a sandbox up. Reading a bundle isn't.
   A pause waits for a bundle on its way in or out, for 15 minutes at most.
 - **An ID used again** (once the earlier task's record is gone) gets a fresh `yard/<id>` and

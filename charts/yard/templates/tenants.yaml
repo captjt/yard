@@ -1,0 +1,150 @@
+{{- /*
+Each tenant: its namespace, the templates it may use, what Yard may do there, and how its
+sandboxes are walled in. The namespace, its YardTenant and the two policies are kept by Helm
+(resource-policy keep): an uninstall, or a tenant taken out of the values, leaves the sandboxes,
+their volumes and records, able to start again under a later install, and walled in meanwhile.
+Removing a tenant for good is `kubectl delete yardtenant NAME` and `kubectl delete namespace NAME`.
+*/ -}}
+{{- $root := . -}}
+{{- $ns := .Release.Namespace -}}
+{{- if not .Values.sandboxes.dns.to }}{{ fail "sandboxes.dns.to is empty: a sandbox could then reach DNS's ports anywhere. Name where the cluster answers DNS" }}{{ end }}
+{{- if not .Values.sandboxes.dns.ports }}{{ fail "sandboxes.dns.ports is empty: a sandbox could then reach every port where DNS is. Name DNS's ports" }}{{ end }}
+{{- range $t := .Values.tenants }}
+{{- if not $t.name }}{{ fail "each tenant needs a name" }}{{ end }}
+{{- if eq $t.name $ns }}{{ fail (printf "tenant %s: Yard's own namespace can't be a tenant's" $t.name) }}{{ end }}
+{{- if ne (toString $t.createNamespace) "false" }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $t.name }}
+  labels: {{- include "yard.labels" $root | nindent 4 }}
+  annotations:
+    # Kept by an uninstall, or a tenant taken out of the values: what's in it (each sandbox's
+    # volume, its records) goes only with an explicit delete.
+    helm.sh/resource-policy: keep
+{{- end }}
+---
+apiVersion: yard.dev/v1alpha1
+kind: YardTenant
+metadata:
+  name: {{ $t.name }}
+  labels: {{- include "yard.labels" $root | nindent 4 }}
+  annotations:
+    # Kept as its namespace is: without it, the sandboxes there could never start again.
+    helm.sh/resource-policy: keep
+spec:
+  templates: {{ $t.templates | default list | toJson }}
+---
+# The controller, in this namespace only: its records, each sandbox's pod, volume and files, and
+# the network policies of its templates' services.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: yard-controller
+  namespace: {{ $t.name }}
+  labels: {{- include "yard.labels" $root | nindent 4 }}
+rules:
+  - apiGroups: [yard.dev]
+    resources: [yardsandboxes, yardtasks]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [agents.x-k8s.io]
+    resources: [sandboxes]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]                       # GET /v1/sandboxes/{name}/logs
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, watch, create, delete]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch, create, update, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: yard-controller
+  namespace: {{ $t.name }}
+  labels: {{- include "yard.labels" $root | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: yard-controller }
+subjects: [{ kind: ServiceAccount, name: yard-controller, namespace: {{ $ns }} }]
+---
+# yard-egress: which pod an address is, and which hosts its template allows.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: yard-egress
+  namespace: {{ $t.name }}
+  labels: {{- include "yard.labels" $root | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: yard-egress
+  namespace: {{ $t.name }}
+  labels: {{- include "yard.labels" $root | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: yard-egress }
+subjects: [{ kind: ServiceAccount, name: yard-egress, namespace: {{ $ns }} }]
+---
+# In: only the controller (the gateway, and the idle check's deckhand calls) reaches a sandbox.
+# Rex's listener admits anyone who reaches it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: yard-sandbox-ingress
+  namespace: {{ $t.name }}
+  labels: {{- include "yard.labels" $root | nindent 4 }}
+  annotations:
+    # A sandbox's pod outlives an uninstall: it stays walled in.
+    helm.sh/resource-policy: keep
+spec:
+  podSelector:
+    matchLabels: { yard.dev/role: sandbox }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ $ns }} }
+          podSelector:
+            matchLabels: { app: yard-controller }
+      ports:
+        - { port: 7297, protocol: TCP }   # Rex
+        - { port: 7298, protocol: TCP }   # deckhand
+---
+# Out: DNS and the egress proxy, nothing else: no other sandbox, not Yard, not the node or the
+# API server. A template's egress.services add rules of their own (yard-services-<template>).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: yard-sandbox-egress
+  namespace: {{ $t.name }}
+  labels: {{- include "yard.labels" $root | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  podSelector:
+    matchLabels: { yard.dev/role: sandbox }
+  policyTypes: [Egress]
+  egress:
+    # DNS, where the cluster answers it (sandboxes.dns).
+    - to: {{- toYaml $root.Values.sandboxes.dns.to | nindent 8 }}
+      ports: {{- toYaml $root.Values.sandboxes.dns.ports | nindent 8 }}
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ $ns }} }
+          podSelector:
+            matchLabels: { app: yard-egress }
+      ports:
+        - { port: 3128, protocol: TCP }
+{{- end }}

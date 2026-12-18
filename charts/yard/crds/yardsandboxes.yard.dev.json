@@ -1,0 +1,270 @@
+{
+  "apiVersion": "apiextensions.k8s.io/v1",
+  "kind": "CustomResourceDefinition",
+  "metadata": {
+    "annotations": {
+      "yard.dev/schema": "120761dfb3a9bd3af366e18508a92d0262b657b46140825abbf49856227e456c"
+    },
+    "name": "yardsandboxes.yard.dev"
+  },
+  "spec": {
+    "group": "yard.dev",
+    "names": {
+      "kind": "YardSandbox",
+      "plural": "yardsandboxes",
+      "shortNames": [
+        "ysandbox"
+      ],
+      "singular": "yardsandbox"
+    },
+    "scope": "Namespaced",
+    "versions": [
+      {
+        "additionalPrinterColumns": [
+          {
+            "jsonPath": ".spec.template",
+            "name": "Template",
+            "type": "string"
+          },
+          {
+            "jsonPath": ".status.phase",
+            "name": "Phase",
+            "type": "string"
+          },
+          {
+            "jsonPath": ".status.reason",
+            "name": "Reason",
+            "type": "string"
+          },
+          {
+            "jsonPath": ".status.generation",
+            "name": "Generation",
+            "type": "integer"
+          }
+        ],
+        "name": "v1alpha1",
+        "schema": {
+          "openAPIV3Schema": {
+            "description": "A Yard sandbox's record. Only the controller writes it.",
+            "properties": {
+              "spec": {
+                "description": "As the client sent it, without its files (their contents are in the sandbox's Secret).",
+                "properties": {
+                  "annotations": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "env": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "idle": {
+                    "description": "Idle overrides in a sandbox's spec. Each one left out comes from the template.",
+                    "properties": {
+                      "after": {
+                        "description": "How long it may sit idle while `ready` before it's paused: a duration (90s, 15m, 2h, 7d),\nor `never`.",
+                        "nullable": true,
+                        "pattern": "^([0-9]{1,9}[smhd]|never)$",
+                        "type": "string"
+                      },
+                      "release_after": {
+                        "description": "How long it may stay `paused` before it's released: a duration, or `never`.",
+                        "nullable": true,
+                        "pattern": "^([0-9]{1,9}[smhd]|never)$",
+                        "type": "string"
+                      },
+                      "waiting_after": {
+                        "description": "The same, while an agent in it is waiting on a person: a duration, or `never`.",
+                        "nullable": true,
+                        "pattern": "^([0-9]{1,9}[smhd]|never)$",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "labels": {
+                    "additionalProperties": {
+                      "maxLength": 63,
+                      "pattern": "^(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?$",
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "template": {
+                    "maxLength": 63,
+                    "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$",
+                    "type": "string"
+                  },
+                  "ttl": {
+                    "description": "A duration (90s, 15m, 2h, 7d), or never.",
+                    "nullable": true,
+                    "pattern": "^([0-9]{1,9}[smhd]|never)$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "template"
+                ],
+                "title": "YardSandboxSpec",
+                "type": "object"
+              },
+              "status": {
+                "description": "Where it is. Every deadline is worked out from the times here, so a restart keeps them.",
+                "properties": {
+                  "active_at": {
+                    "description": "The last activity seen through the gateway or from deckhand, written at most once a\nminute.",
+                    "format": "date-time",
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "created_at": {
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "files": {
+                    "items": {
+                      "description": "One of a sandbox's files, as its status shows it: never its contents or its hash.",
+                      "properties": {
+                        "key": {
+                          "description": "The slot it fills.",
+                          "maxLength": 63,
+                          "pattern": "^[a-z0-9]([-a-z0-9_.]{0,61}[a-z0-9])?$",
+                          "type": "string"
+                        },
+                        "revision": {
+                          "description": "Moves when the file's contents change, and only then.",
+                          "maxLength": 256,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "revision"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "generation": {
+                    "minimum": 0.0,
+                    "type": "integer"
+                  },
+                  "message": {
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "phase": {
+                    "description": "Where a sandbox is in its life.\n\n```text\n            ┌──────────── resume ────────────┐\n            ▼                                │\n queued ─▶ starting ─▶ ready ─── pause ─▶ paused ─── DELETE keep ─▶ released\n   │          │          │                   │                          │\n   └──────────┴──────────┴─── DELETE ────────┴──────────────────────────┴─▶ deleted\n              └─▶ failed (with a reason)\n```",
+                    "enum": [
+                      "queued",
+                      "starting",
+                      "ready",
+                      "paused",
+                      "released",
+                      "failed",
+                      "deleted"
+                    ],
+                    "type": "string"
+                  },
+                  "phase_at": {
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "pod_uid": {
+                    "description": "The pod it was ready on: another pod is a restart.",
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "queued_at": {
+                    "description": "When it joined its queue: a queue is in this order, then by name.",
+                    "format": "date-time",
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "ready_at": {
+                    "format": "date-time",
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "reason": {
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "repos": {
+                    "additionalProperties": {
+                      "items": {
+                        "description": "One ref a git bundle carries.",
+                        "properties": {
+                          "commit": {
+                            "description": "The commit it points at, in hex: 40 digits, or 64 in a SHA-256 repository.",
+                            "type": "string"
+                          },
+                          "name": {
+                            "description": "`refs/heads/main`, or `HEAD`.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "commit",
+                          "name"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "description": "The repositories put in it, with the refs their last bundle carried.",
+                    "type": "object"
+                  },
+                  "revision": {
+                    "maxLength": 256,
+                    "type": "string"
+                  },
+                  "uid": {
+                    "description": "Yard's own, new each time the name is made.",
+                    "type": "string"
+                  },
+                  "volume": {
+                    "description": "What has become of a sandbox's home volume.",
+                    "enum": [
+                      "none",
+                      "kept",
+                      "deleted"
+                    ],
+                    "type": "string"
+                  },
+                  "volume_bound": {
+                    "default": false,
+                    "description": "Its volume was bound at least once: a failed start keeps it only then.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "created_at",
+                  "generation",
+                  "phase",
+                  "phase_at",
+                  "revision",
+                  "uid",
+                  "volume"
+                ],
+                "title": "YardSandboxStatus",
+                "type": "object"
+              }
+            },
+            "required": [
+              "spec",
+              "status"
+            ],
+            "type": "object"
+          }
+        },
+        "served": true,
+        "storage": true
+      }
+    ]
+  }
+}

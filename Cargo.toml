@@ -5,6 +5,9 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
+# Yard's version, the one place it's kept: every crate's, the images', and the chart's
+# version and appVersion (scripts/ci checks the chart against it). A release's tag is v<version>.
+version = "0.1.0"
 edition = "2024"
 publish = false
 

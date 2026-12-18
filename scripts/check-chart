@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# The chart's gates, run by scripts/ci:
+#
+# 1. its version and appVersion are Yard's ([workspace.package] version in Cargo.toml)
+# 2. helm lint passes, with the defaults and with the kind cluster's values
+# 3. it renders with both, with an ingress, and with DNS on the node; installed into a namespace
+#    not called yard-system nothing it renders says yard-system; what an uninstall must leave
+#    (each tenant's namespace, YardTenant and sandbox policies) is kept; bad values are refused
+# 4. the CRDs it renders are the ones yard-controller's types generate
+set -euo pipefail
+cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+
+HELM=$(scripts/tools helm)
+CHART=charts/yard
+KIND_VALUES=deploy/kind/values.yaml
+fail() {
+	echo "check-chart: $*" >&2
+	exit 1
+}
+
+# 1. one version
+version=$(awk '/^\[workspace.package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^version *=/ { gsub(/[" ]/, "", $0); sub(/^version=/, "", $0); print; exit }' Cargo.toml)
+[[ -n "$version" ]] || fail "no version in Cargo.toml's [workspace.package]"
+chart_version=$(awk '/^version:/ { print $2 }' "$CHART/Chart.yaml")
+app_version=$(awk '/^appVersion:/ { gsub(/"/, "", $2); print $2 }' "$CHART/Chart.yaml")
+[[ "$chart_version" == "$version" ]] || fail "$CHART/Chart.yaml version is $chart_version; Yard's is $version"
+[[ "$app_version" == "$version" ]] || fail "$CHART/Chart.yaml appVersion is $app_version; Yard's is $version"
+
+# 2. lint
+"$HELM" lint --quiet --strict "$CHART" >/dev/null
+"$HELM" lint --quiet --strict "$CHART" --values "$KIND_VALUES" >/dev/null
+
+# 3. renders
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+render() { "$HELM" template yard "$CHART" --include-crds "$@"; }
+render --namespace yard-system >"$out/default.yaml"
+render --namespace yard-system --values "$KIND_VALUES" >"$out/kind.yaml"
+render --namespace yard-system --set api.ingress.enabled=true,api.ingress.host=yard.example.com,api.ingress.tlsSecretName=yard-tls >"$out/ingress.yaml"
+grep -q '^kind: Ingress$' "$out/ingress.yaml" || fail "api.ingress.enabled renders no Ingress"
+render --namespace elsewhere --values "$KIND_VALUES" >"$out/elsewhere.yaml"
+# (The image yard-system:TAG is a name, not the namespace.)
+if grep -nE 'yard-system([^:]|$)' "$out/elsewhere.yaml" | grep -v '^[0-9]*:#'; then
+	fail "installed into another namespace, the chart still names yard-system (above)"
+fi
+render --namespace yard-system --values "$KIND_VALUES" --set-json 'sandboxes.dns.to=[{"ipBlock":{"cidr":"169.254.20.10/32"}}]' >"$out/nodelocal.yaml"
+grep -q 'cidr: 169.254.20.10/32' "$out/nodelocal.yaml" || fail "sandboxes.dns.to doesn't reach the sandbox egress policy"
+# Kept by Helm: every tenant's Namespace and YardTenant, and the policies that wall its sandboxes.
+unkept=$(awk -v RS='\n---\n' '
+	(/\nkind: (Namespace|YardTenant)\n/ || /\nkind: NetworkPolicy\n/ && /name: yard-sandbox-(in|e)gress\n/) && !/helm.sh\/resource-policy: keep/ {
+		match($0, /\n  name: [^\n]*/); print substr($0, RSTART + 9, RLENGTH - 9)
+	}' "$out/kind.yaml")
+[[ -z "$unkept" ]] || fail "not kept through an uninstall: $unkept"
+[[ $(grep -c 'helm.sh/resource-policy: keep' "$out/kind.yaml") -eq 8 ]] || fail "the kind values' two tenants should have 8 kept objects"
+for bad in 'rexClaude.arch=x86_64' 'api.ingress.enabled=true'; do
+	if render --set "$bad" >/dev/null 2>&1; then fail "--set $bad renders; it should be refused"; fi
+done
+for bad in 'sandboxes.dns.to=[]' 'sandboxes.dns.ports=[]'; do
+	if render --values "$KIND_VALUES" --set-json "$bad" >/dev/null 2>&1; then fail "--set-json $bad renders; it should be refused"; fi
+done
+
+# 4. the CRDs: each document the chart's crds/ gives, against yard-controller crds
+awk '/^# Source: yard\/crds\// { p = 1; next } /^---/ { p = 0 } p' "$out/default.yaml" | jq -S -s 'sort_by(.metadata.name)' >"$out/rendered-crds.json"
+cargo run -q --locked -p yard-controller -- crds | jq -S '.items | sort_by(.metadata.name)' >"$out/types-crds.json"
+[[ "$(jq length "$out/rendered-crds.json")" -eq 4 ]] || fail "the chart renders $(jq length "$out/rendered-crds.json") CRDs, not 4"
+diff -u "$out/types-crds.json" "$out/rendered-crds.json" >&2 || fail "the chart's CRDs aren't what the types generate: UPDATE_CRDS=1 cargo test -p yard-controller crds"
+
+echo "check-chart: version $version; lint, renders (default, kind, ingress, DNS on the node, another namespace), what's kept, refusals and CRDs pass"

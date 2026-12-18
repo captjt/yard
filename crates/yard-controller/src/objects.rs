@@ -7,13 +7,13 @@
 //! network policies select on, and `yard.dev/egress-hosts`, which yard-egress reads. A client's
 //! labels and annotations never reach any of them.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::OnceLock};
 
 use k8s_openapi::{
     api::core::v1::{
-        Capabilities, Container, ContainerPort, EmptyDirVolumeSource, EnvVar, ExecAction, HTTPGetAction, KeyToPath, PersistentVolumeClaim, PersistentVolumeClaimSpec,
-        PersistentVolumeClaimVolumeSource, PodSecurityContext, PodSpec, Probe, ResourceRequirements, SeccompProfile, Secret, SecretVolumeSource, SecurityContext, Volume,
-        VolumeMount, VolumeResourceRequirements,
+        Capabilities, Container, ContainerPort, EmptyDirVolumeSource, EnvVar, ExecAction, HTTPGetAction, KeyToPath, LocalObjectReference, PersistentVolumeClaim,
+        PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, PodSecurityContext, PodSpec, Probe, ResourceRequirements, SeccompProfile, Secret, SecretVolumeSource,
+        SecurityContext, Toleration, Volume, VolumeMount, VolumeResourceRequirements,
     },
     apimachinery::pkg::{api::resource::Quantity, apis::meta::v1::ObjectMeta, util::intstr::IntOrString},
 };
@@ -45,7 +45,28 @@ pub struct PodConfig {
     pub deckhand_pull_policy: Option<String>,
     /// `http://yard-egress.<namespace>.svc.cluster.local:3128`: every container's way out.
     pub egress_proxy: String,
+    /// Where sandboxes may run, beside the CPU their template names: the cluster's own labels.
+    pub node_selector: BTreeMap<String, String>,
+    pub tolerations: Vec<Toleration>,
+    /// Secrets, by name, each tenant's namespace holds for pulling its templates' images.
+    pub image_pull_secrets: Vec<String>,
 }
+
+static GVISOR: OnceLock<Option<String>> = OnceLock::new();
+
+/// The `RuntimeClass` that runs a pod under gVisor, or `None` when the cluster has none, and a
+/// template that needs it is left out. Set once, at start; `gvisor` until then.
+pub fn gvisor_runtime_class() -> Option<&'static str> {
+    GVISOR.get_or_init(|| Some("gvisor".into())).as_deref()
+}
+
+/// Sets [`gvisor_runtime_class`]: once, at start, before anything reads it.
+pub fn offer_gvisor(class: Option<String>) {
+    GVISOR.set(class).expect("gVisor's runtime class is set once, before it's read");
+}
+
+/// The node label Kubernetes gives each node's CPU.
+pub const ARCH_LABEL: &str = "kubernetes.io/arch";
 
 pub fn agent_sandbox_resource() -> ApiResource {
     ApiResource::from_gvk_with_plural(&GroupVersionKind::gvk("agents.x-k8s.io", "v1beta1", "Sandbox"), "sandboxes")
@@ -151,7 +172,7 @@ pub fn sandbox(cfg: &PodConfig, record: &YardSandbox, t: &YardTemplateSpec) -> R
     let namespace = record.metadata.namespace.clone().unwrap_or_default();
     let uid = &record.status.uid;
     let runtime_class = match t.isolation {
-        Isolation::Gvisor => Some("gvisor".to_string()),
+        Isolation::Gvisor => Some(gvisor_runtime_class().ok_or("isolation gvisor isn't offered on this cluster")?.to_string()),
         Isolation::Runc => None,
         Isolation::Microvm => return Err("isolation microvm isn't offered on this cluster".into()),
     };
@@ -241,8 +262,10 @@ pub fn sandbox(cfg: &PodConfig, record: &YardSandbox, t: &YardTemplateSpec) -> R
         image_pull_policy: cfg.deckhand_pull_policy.clone(),
         command: Some(["/usr/bin/tini", "--", "/usr/local/bin/deckhand"].map(String::from).to_vec()),
         // The agents a task may name: the template's, and nothing a task says. The sandbox's uid,
-        // so it refuses a call meant for another sandbox's pod.
+        // so it refuses a call meant for another sandbox's pod. Its home is the sandbox's, whatever
+        // its image says: the image has no account for the agent's uid.
         env: Some(merge_env(base_env.iter().cloned().chain([
+            ("HOME".to_string(), "/home/agent".to_string()),
             ("DECKHAND_AGENTS".to_string(), t.capabilities.agents.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(",")),
             ("YARD_SANDBOX_UID".to_string(), uid.clone()),
         ]))),
@@ -274,8 +297,14 @@ pub fn sandbox(cfg: &PodConfig, record: &YardSandbox, t: &YardTemplateSpec) -> R
         ..Container::default()
     });
 
+    // The CPU the template names is what its sandboxes have: they run only on such nodes.
+    let mut node_selector = cfg.node_selector.clone();
+    node_selector.insert(ARCH_LABEL.into(), t.capabilities.arch.clone());
     let pod = PodSpec {
         runtime_class_name: runtime_class,
+        node_selector: Some(node_selector),
+        tolerations: Some(cfg.tolerations.clone()).filter(|t| !t.is_empty()),
+        image_pull_secrets: Some(cfg.image_pull_secrets.iter().map(|n| LocalObjectReference { name: n.clone() }).collect::<Vec<_>>()).filter(|s| !s.is_empty()),
         automount_service_account_token: Some(false),
         enable_service_links: Some(false),
         termination_grace_period_seconds: Some(t.stop_grace() as i64),
@@ -357,7 +386,14 @@ mod tests {
     }
 
     fn cfg() -> PodConfig {
-        PodConfig { deckhand_image: "yard-base:dev".into(), deckhand_pull_policy: None, egress_proxy: "http://yard-egress.yard-system.svc.cluster.local:3128".into() }
+        PodConfig {
+            deckhand_image: "yard-base:dev".into(),
+            deckhand_pull_policy: None,
+            egress_proxy: "http://yard-egress.yard-system.svc.cluster.local:3128".into(),
+            node_selector: BTreeMap::new(),
+            tolerations: vec![],
+            image_pull_secrets: vec![],
+        }
     }
 
     fn pod_of(obj: &DynamicObject) -> (serde_json::Value, PodSpec) {
@@ -403,6 +439,23 @@ mod tests {
     }
 
     #[test]
+    fn sandboxes_run_on_their_templates_cpu_and_where_the_cluster_says() {
+        let mut cfg = cfg();
+        cfg.node_selector.insert("pool".into(), "sandboxes".into());
+        cfg.tolerations.push(Toleration { key: Some("yard.dev/sandboxes".into()), operator: Some("Exists".into()), effect: Some("NoSchedule".into()), ..Toleration::default() });
+        cfg.image_pull_secrets.push("registry".into());
+        let (_, pod) = pod_of(&sandbox(&cfg, &record("s1"), &template()).unwrap());
+        let selector = pod.node_selector.unwrap();
+        assert_eq!(selector.get(ARCH_LABEL).map(String::as_str), Some("arm64"));
+        assert_eq!(selector.get("pool").map(String::as_str), Some("sandboxes"));
+        assert_eq!(pod.tolerations.unwrap()[0].key.as_deref(), Some("yard.dev/sandboxes"));
+        assert_eq!(pod.image_pull_secrets.unwrap()[0].name, "registry");
+        // Nothing to tolerate or pull with: none listed.
+        let (_, pod) = pod_of(&sandbox(&self::cfg(), &record("s1"), &template()).unwrap());
+        assert_eq!((pod.tolerations, pod.image_pull_secrets), (None, None));
+    }
+
+    #[test]
     fn pods_run_locked_down_as_uid_1000_without_a_service_account_token() {
         let obj = sandbox(&cfg(), &record("s1"), &template()).unwrap();
         let (meta, pod) = pod_of(&obj);
@@ -424,6 +477,19 @@ mod tests {
         assert_eq!(get("FOO").as_deref(), Some("bar"));
         assert_eq!(get("NO_PROXY").as_deref(), Some("localhost,echo.svc"));
         assert_eq!(get("https_proxy").as_deref(), Some("http://yard-egress.yard-system.svc.cluster.local:3128"));
+    }
+
+    #[test]
+    fn deckhand_runs_as_the_agent_in_the_sandboxs_home_whatever_its_image() {
+        let (_, pod) = pod_of(&sandbox(&cfg(), &record("s1"), &template()).unwrap());
+        let deckhand = pod.containers.iter().find(|c| c.name == DECKHAND).unwrap();
+        let home = deckhand.env.as_ref().unwrap().iter().find(|e| e.name == "HOME").and_then(|e| e.value.clone());
+        assert_eq!(home.as_deref(), Some("/home/agent"));
+        assert!(deckhand.volume_mounts.as_ref().unwrap().iter().any(|m| m.name == "home" && m.mount_path == "/home/agent"));
+        // The pod's uid, not the image's user; no account token.
+        assert_eq!(deckhand.security_context.as_ref().unwrap().run_as_user, None);
+        assert_eq!(pod.security_context.as_ref().unwrap().run_as_user, Some(1000));
+        assert_eq!(pod.automount_service_account_token, Some(false));
     }
 
     #[test]

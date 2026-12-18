@@ -5,12 +5,15 @@
 #   scripts/ci
 #
 # 1. the word rule (scripts/check-words)
-# 2. formatting, and lints with warnings as errors
-# 3. the OpenAPI document is what yard-types generates (UPDATE_OPENAPI=1 regenerates it)
-# 4. the conformance suite, every group, against yard-fake
-# 5. the rest of the tests
-# 6. the Rust API docs build without a warning (yard-types documents every public item)
-# 7. the documents: links, paths, commands and quotes, and their examples run against yard-fake
+# 2. the yard CLI reaches Yard through the API alone: no Kubernetes client, no kubectl
+# 3. formatting, and lints with warnings as errors
+# 4. the OpenAPI document is what yard-types generates (UPDATE_OPENAPI=1 regenerates it)
+# 5. the Helm chart: its version, lint, renders, and CRDs (scripts/check-chart; needs jq, and
+#    fetches the pinned helm into .bin/ the first time)
+# 6. the conformance suite, every group, against yard-fake
+# 7. the rest of the tests
+# 8. the Rust API docs build without a warning (yard-types documents every public item)
+# 9. the documents: links, paths, commands and quotes, and their examples run against yard-fake
 #    (scripts/check-docs)
 #
 # Each step's time is shown; the first failure stops it.
@@ -27,10 +30,27 @@ step() {
 	printf '== %s: ok (%ss)\n' "$name" "$(($(date +%s) - s))"
 }
 
+# The CLI is the proof that API v0 is enough for a client: a need it can't meet through the API
+# is a gap in the API, not a reason to reach around it.
+cli_api_only() {
+	local deps src
+	deps=$(cargo tree -p yard-cli --locked --edges normal,build,dev --prefix none --format '{p}' | grep -E '^(kube|kube-[a-z-]+|k8s-openapi) ' | sort -u) || true
+	src=$(grep -rnE 'kubectl|kubeconfig|KUBECONFIG' crates/yard-cli) || true
+	if [[ -n "$deps$src" ]]; then
+		echo "yard-cli must reach Yard through the API alone, but:" >&2
+		[[ -z "$deps" ]] || echo "its dependencies hold a Kubernetes client: $deps" >&2
+		[[ -z "$src" ]] || printf 'its source names kubectl or a kubeconfig:\n%s\n' "$src" >&2
+		return 1
+	fi
+	echo "yard-cli: $(cargo tree -p yard-cli --locked --edges normal,build,dev --prefix none | sort -u | wc -l | tr -d ' ') crates, no Kubernetes client, no kubectl"
+}
+
 step "word rule" scripts/check-words
+step "the CLI uses the API alone" cli_api_only
 step "formatting" cargo fmt --all --check
 step "lints" cargo clippy --workspace --all-targets --locked -- -D warnings
 step "OpenAPI is what the types generate" cargo test -q -p yard-types --locked --test openapi
+step "the chart" scripts/check-chart
 step "conformance, against the fake" cargo test -q -p yard-fake --locked --test conformance -- --nocapture
 step "the rest of the tests" cargo test -q --workspace --locked -- --skip openapi_json_is_what_the_types_generate --skip the_fake_passes_the_conformance_suite
 step "the Rust API docs" env RUSTDOCFLAGS="-D warnings" cargo doc -q --workspace --no-deps --locked

@@ -1,0 +1,72 @@
+{{- /* yard-egress: the sandboxes' only way out, HTTPS to each template's hosts. */ -}}
+{{- $ns := .Release.Namespace -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: yard-egress
+  namespace: {{ $ns }}
+  labels: {{- include "yard.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: yard-egress
+  labels: {{- include "yard.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [yard.dev]
+    resources: [yardtenants]
+    verbs: [get, list, watch]          # which namespaces have sandboxes
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: yard-egress
+  labels: {{- include "yard.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: yard-egress }
+subjects: [{ kind: ServiceAccount, name: yard-egress, namespace: {{ $ns }} }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: yard-egress
+  namespace: {{ $ns }}
+  labels: {{- include "yard.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: yard-egress }
+  template:
+    metadata:
+      labels:
+        app: yard-egress
+        {{- include "yard.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: yard-egress
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: { type: RuntimeDefault } }
+      {{- include "yard.pullSecrets" . | nindent 6 }}
+      {{- with .Values.egress.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.egress.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: proxy
+          image: {{ include "yard.systemImage" . | quote }}
+          imagePullPolicy: {{ .Values.images.system.pullPolicy }}
+          args: [yard-egress]
+          ports: [{ containerPort: 3128 }]
+          readinessProbe: { httpGet: { path: /healthz, port: 3128 }, periodSeconds: 5 }
+          resources: {{- toYaml .Values.egress.resources | nindent 12 }}
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] }, readOnlyRootFilesystem: true }
+---
+# The controller's egress URL names this Service: yard-egress.<namespace>.svc.cluster.local:3128.
+apiVersion: v1
+kind: Service
+metadata:
+  name: yard-egress
+  namespace: {{ $ns }}
+  labels: {{- include "yard.labels" . | nindent 4 }}
+spec:
+  selector: { app: yard-egress }
+  ports: [{ port: 3128, targetPort: 3128 }]

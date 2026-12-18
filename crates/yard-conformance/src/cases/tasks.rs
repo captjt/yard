@@ -46,6 +46,7 @@ pub(crate) fn cases() -> Vec<Case> {
         c("tasks.bundle-undelivered", "no bundle from a task that was never delivered: 409", bundle_undelivered).alone(),
         c("tasks.bundle-nothing-new", "a bundle with nothing new is 204", bundle_nothing_new),
         c("tasks.bundle-phases", "the bundle route is 409 when the task's sandbox is released or deleted", bundle_phases),
+        c("tasks.bundle-wakes", "the bundle route wakes a paused sandbox, and answers once it's ready", bundle_wakes),
         a("tasks.agent-done", "done once the agent was seen working, then back at an empty prompt", agent_done),
         a("tasks.agent-waiting", "waiting while the agent waits on a person, then done", agent_waiting),
         a("tasks.agent-error", "an agent that stops with an error fails the task", agent_error),
@@ -358,6 +359,14 @@ async fn bundle_phases(cx: Ctx) -> R {
         let e = cx.api().get(&format!("/v1/tasks/{id}/bundle")).await?.expect_error(409, ErrorCode::WrongPhase)?;
         ensure_eq!(e.sandbox.map(|s| s.phase), Some(phase), "the 409 carries the sandbox");
     }
+    Ok(())
+}
+
+async fn bundle_wakes(cx: Ctx) -> R {
+    let (name, id) = repo_task(&cx).await?;
+    cx.pause(&name).await?.expect(200)?;
+    cx.api().get(&format!("/v1/tasks/{id}/bundle")).await?.expect(204)?;
+    ensure_eq!(cx.get(&name).await?.phase, Phase::Ready, "woken for it");
     Ok(())
 }
 

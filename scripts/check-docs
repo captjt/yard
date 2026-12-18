@@ -12,7 +12,7 @@
 #    page, against a yard-fake started for that page with its example config. Each must exit 0.
 #    A block straight after one, whose info string is `json output` or `text output`, is what it
 #    printed: they must match once the values that change from run to run (times, uids,
-#    revisions, cursors, commit hashes, bundle sizes, event numbers, milliseconds) are set aside.
+#    revisions, cursors, commit hashes, bundle sizes, event numbers, seconds) are set aside.
 #    The pages say 127.0.0.1:7400 and :7401, the fake's defaults; the examples run against the
 #    fake started here, on free ports, in a folder of their own where cargo finds the workspace.
 # 5. Quotes: a fenced block whose info string has `from=PATH` is a piece of that file, word for
@@ -21,9 +21,9 @@
 #    under the registry `charts/yard/values.yaml` names, and a `github.com/OWNER/yard` link must be
 #    the repository `charts/yard/Chart.yaml` names, so moving the project is one line in the
 #    chart and this check shows every page that must follow. (Once the chart is here.)
-# 7. The yard command line: a `text yard-help` block starts `$ yard [COMMAND…] --help` and holds
-#    exactly what that prints; and in fenced shell blocks, every `yard COMMAND` names one of its
-#    commands. (Only once the yard-cli package is in the workspace.)
+# 7. The yard command line: a `text yard-help` block starts `$ yard [COMMAND…] --help` (or `-h`)
+#    and holds exactly what that prints; and in fenced shell blocks, every `yard COMMAND` names
+#    one of its commands.
 #
 #   scripts/check-docs                 check everything; exit 1 on a problem, listing each
 #   scripts/check-docs --no-run        everything but the examples and the yard command line
@@ -262,10 +262,10 @@ def build_cli():
     return os.path.join(target, "debug", "yard")
 
 
-def run_help(binary, args):
-    """What `yard ARGS --help` prints, as wide as it would be on a 100-column terminal."""
+def run_help(binary, args, flag="--help"):
+    """What `yard ARGS --help` (or `-h`) prints, as wide as it would be on a 100-column terminal."""
     env = dict(os.environ, COLUMNS="100", NO_COLOR="1")
-    r = subprocess.run([binary] + args + ["--help"], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
+    r = subprocess.run([binary] + args + [flag], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
     return r.returncode, "\n".join(l.rstrip() for l in r.stdout.rstrip("\n").split("\n"))
 
 
@@ -307,18 +307,18 @@ def check_cli(pages, pkgs, update_files=None):
         for start, info, lines, end in page.blocks:
             if info.split()[:2] != ["text", "yard-help"]:
                 continue
-            m = re.match(r"^\$ yard((?: [a-z][\w-]*)*) --help$", lines[0] if lines else "")
+            m = re.match(r"^\$ yard((?: [a-z][\w-]*)*) (--help|-h)$", lines[0] if lines else "")
             if not m:
-                problem(f"{page.path}:{start}", "a yard-help block starts with `$ yard [COMMAND…] --help`")
+                problem(f"{page.path}:{start}", "a yard-help block starts with `$ yard [COMMAND…] --help` (or `-h`)")
                 continue
-            status, text = run_help(binary, m.group(1).split())
+            status, text = run_help(binary, m.group(1).split(), m.group(2))
             checked += 1
             if status != 0:
-                problem(f"{page.path}:{start}", f"`yard{m.group(1)} --help` exited {status}")
+                problem(f"{page.path}:{start}", f"`yard{m.group(1)} {m.group(2)}` exited {status}")
             elif update_files is not None:
                 edits.append((start, end, [lines[0]] + text.split("\n")))
             elif text != "\n".join(l.rstrip() for l in lines[1:]):
-                problem(f"{page.path}:{start}", f"`yard{m.group(1)} --help` prints something else now (scripts/check-docs --update {page.path})")
+                problem(f"{page.path}:{start}", f"`yard{m.group(1)} {m.group(2)}` prints something else now (scripts/check-docs --update {page.path})")
         if edits:
             out = page.lines[:]
             for open_line, close_line, new in reversed(edits):
@@ -357,6 +357,7 @@ VOLATILE = [
     (re.compile(r'("(?:bundle_bytes|seq)":\s*)\d+'), r"\1<n>"),
     (re.compile(r"^date: .*$", re.M | re.I), "date: <date>"),
     (re.compile(r"\s+\d+ms$", re.M), " <ms>"),
+    (re.compile(r"\b\d+(?:\.\d+)?s\b"), "<s>"),
 ]
 
 
@@ -384,8 +385,9 @@ def examples(page):
 
 
 def build_fake():
-    # yard-conformance too, so an example that runs it doesn't spend its time building.
-    r = subprocess.run(["cargo", "build", "-q", "-p", "yard-fake", "-p", "yard-conformance", "--locked"])
+    # yard-conformance and yard too, so an example that runs one doesn't spend its time building.
+    extra = ["-p", "yard-cli"] if "yard-cli" in packages() else []
+    r = subprocess.run(["cargo", "build", "-q", "-p", "yard-fake", "-p", "yard-conformance", *extra, "--locked"])
     if r.returncode != 0:
         sys.exit("check-docs: building yard-fake failed")
     target = os.environ.get("CARGO_TARGET_DIR", os.path.join(ROOT, "target"))
@@ -417,11 +419,17 @@ def run_examples(page, binary, update):
             body = "\n".join(lines).replace("127.0.0.1:7400", api).replace("127.0.0.1:7401", control)
             script.append(f"printf '\\n@@block {k}\\n'\n{{\n{body}\n}}\nprintf '\\n@@status {k} %s\\n' \"$?\"")
         try:
-            r = subprocess.run(["bash", "-c", "\n".join(script)], cwd=work, env=example_env(), capture_output=True, text=True, timeout=120)
+            env = example_env()
+            # yard keeps its contexts here, never in the config of whoever runs the check.
+            env["XDG_CONFIG_HOME"] = os.path.join(work, ".config")
+            env["PATH"] = os.path.dirname(binary) + os.pathsep + env["PATH"]
+            r = subprocess.run(["bash", "-c", "\n".join(script)], cwd=work, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:
             problem(page.path, "its examples took over 120 s")
             return
         output = r.stdout.replace(api, "127.0.0.1:7400").replace(control, "127.0.0.1:7401")
+        for w in {work, os.path.realpath(work)}:
+            output = output.replace(os.path.join(w, ".config"), "~/.config")
         got = {}
         for m in re.finditer(r"\n@@block (\d+)\n(.*?)\n@@status \1 (\d+)\n", output, re.S):
             got[int(m.group(1))] = (m.group(2), int(m.group(3)))
@@ -436,9 +444,12 @@ def run_examples(page, binary, update):
                 problem(where, f"this example exited {status}:\n{indent(text)}")
             if out is None:
                 continue
+            same = normalize(text) == normalize("\n".join(out[2]))
             if update:
-                edits.append((out[0], out[3], text.strip("\n")))
-            elif normalize(text) != normalize("\n".join(out[2])):
+                # Only what changed: a block that differs in uids or times alone stays as it is.
+                if not same:
+                    edits.append((out[0], out[3], text.strip("\n")))
+            elif not same:
                 problem(f"{page.path}:{out[0]}", f"the output shown isn't what the example printed. It printed:\n{indent(text)}")
         if edits:
             lines = page.lines[:]
@@ -447,6 +458,8 @@ def run_examples(page, binary, update):
             with open(page.path, "w") as f:
                 f.write("\n".join(lines))
             print(f"check-docs: wrote {len(edits)} outputs into {page.path}")
+        elif update:
+            print(f"check-docs: {page.path}'s outputs are as they were")
     finally:
         fake.send_signal(signal.SIGINT)
         try:
@@ -457,8 +470,9 @@ def run_examples(page, binary, update):
 
 
 def example_env():
-    """The examples' environment: git with a made-up author and none of this machine's settings."""
-    env = dict(os.environ)
+    """The examples' environment: git with a made-up author, and none of this machine's settings
+    for git or yard."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("YARD_")}
     for k in ("NAME", "EMAIL"):
         env[f"GIT_AUTHOR_{k}"] = env[f"GIT_COMMITTER_{k}"] = "Yard docs" if k == "NAME" else "docs@example.com"
     env["GIT_CONFIG_GLOBAL"] = os.devnull

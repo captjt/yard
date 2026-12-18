@@ -1,0 +1,33 @@
+Yard {{ .Chart.AppVersion }} is installed in the namespace {{ .Release.Namespace }}.
+
+The API and the gateway have no TLS of their own, so the Service yard is {{ .Values.api.service.type }}.
+{{- if .Values.api.ingress.enabled }}
+They answer at https://{{ .Values.api.ingress.host }}/, behind the Ingress yard, which terminates TLS.
+{{- else }}
+To try it from this machine:
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/yard 7300:{{ .Values.api.service.port }}
+
+and use http://127.0.0.1:7300. For real use, put an Ingress (api.ingress) or a Gateway that
+terminates TLS in front of it.
+{{- end }}
+
+A first token, with yard-controller from the release, run where your kubeconfig reaches this cluster.
+It's written once, to a file only you can read, and never printed:
+
+  yard-controller token create --namespace {{ .Release.Namespace }} --tenant TENANT --scopes read,manage,attach --out yard-token
+
+{{ if .Values.tenants -}}
+Tenants: {{ range $i, $t := .Values.tenants }}{{ if $i }}, {{ end }}{{ $t.name }} ({{ join ", " ($t.templates | default list) }}){{ end }}.
+{{- else -}}
+No tenants yet: list them under tenants: in your values, and helm upgrade.
+{{- end }}
+{{- if not .Values.gvisor.enabled }}
+
+gVisor is off: templates that need it, rex-claude among them, are left out.
+{{- end }}
+{{- if .Values.rexClaude.enabled }}
+
+rex-claude's sandboxes run {{ include "yard.baseImage" . }} on {{ .Values.rexClaude.arch }} nodes. If your
+release didn't publish yard-base, build it (images/Dockerfile) and set images.base to where you pushed it.
+{{- end }}

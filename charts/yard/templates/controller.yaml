@@ -1,0 +1,136 @@
+{{- /*
+yard-controller: API v0, the gateway, and the sandboxes behind them. It has no cluster-wide access
+but reading YardTemplates and YardTenants. Each tenant's namespace gives it a Role of its own
+(tenants.yaml), and Yard's namespace its tokens' Secrets and its Lease.
+*/ -}}
+{{- $ns := .Release.Namespace -}}
+{{- $deckhand := .Values.images.deckhand -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: yard-controller
+  namespace: {{ $ns }}
+  labels: {{- include "yard.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: yard-controller
+  labels: {{- include "yard.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [yard.dev]
+    resources: [yardtemplates, yardtenants]
+    verbs: [get, list, watch]
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    resourceNames: [yardtemplates.yard.dev, yardtenants.yard.dev, yardsandboxes.yard.dev, yardtasks.yard.dev]
+    verbs: [get]                       # its own, to tell they're its version's
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: yard-controller
+  labels: {{- include "yard.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: yard-controller }
+subjects: [{ kind: ServiceAccount, name: yard-controller, namespace: {{ $ns }} }]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: yard-controller
+  namespace: {{ $ns }}
+  labels: {{- include "yard.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, list, watch]          # tokens: yard-controller token create makes them
+  - apiGroups: [""]
+    resources: [pods, pods/log]
+    verbs: [get, list]                 # yard-egress's decisions, for GET /v1/sandboxes/{name}/egress
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, create, update]       # one controller at a time
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: yard-controller
+  namespace: {{ $ns }}
+  labels: {{- include "yard.labels" . | nindent 4 }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: yard-controller }
+subjects: [{ kind: ServiceAccount, name: yard-controller, namespace: {{ $ns }} }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: yard-controller
+  namespace: {{ $ns }}
+  labels: {{- include "yard.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: { type: Recreate }       # and a Lease: never two at once
+  selector:
+    matchLabels: { app: yard-controller }
+  template:
+    metadata:
+      labels:
+        app: yard-controller
+        {{- include "yard.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: yard-controller
+      terminationGracePeriodSeconds: 10
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: { type: RuntimeDefault } }
+      {{- include "yard.pullSecrets" . | nindent 6 }}
+      {{- with .Values.controller.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.controller.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: controller
+          image: {{ include "yard.systemImage" . | quote }}
+          imagePullPolicy: {{ .Values.images.system.pullPolicy }}
+          args: [yard-controller, serve]
+          env:
+            - name: POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - { name: YARD_NAMESPACE, value: {{ $ns | quote }} }
+            - { name: YARD_LISTEN, value: "0.0.0.0:8080" }
+            - { name: YARD_EVENT_RETENTION, value: {{ .Values.controller.eventRetention | quote }} }
+            - { name: YARD_TASK_RETENTION, value: {{ .Values.controller.taskRetention | quote }} }
+            - { name: YARD_WAKE_TIMEOUT, value: {{ .Values.controller.wakeTimeout | quote }} }
+            {{- if $deckhand.repository }}
+            - { name: YARD_DECKHAND_IMAGE, value: {{ include "yard.image" (dict "root" . "image" $deckhand "name" "yard-system") | quote }} }
+            - { name: YARD_DECKHAND_PULL_POLICY, value: {{ $deckhand.pullPolicy | default .Values.images.system.pullPolicy | quote }} }
+            {{- else }}
+            - { name: YARD_DECKHAND_IMAGE, value: {{ include "yard.systemImage" . | quote }} }
+            - { name: YARD_DECKHAND_PULL_POLICY, value: {{ .Values.images.system.pullPolicy | quote }} }
+            {{- end }}
+            - { name: YARD_GVISOR_RUNTIME_CLASS, value: {{ ternary .Values.gvisor.runtimeClassName "" .Values.gvisor.enabled | quote }} }
+            - { name: YARD_SANDBOX_NODE_SELECTOR, value: {{ .Values.sandboxes.nodeSelector | toJson | quote }} }
+            - { name: YARD_SANDBOX_TOLERATIONS, value: {{ .Values.sandboxes.tolerations | toJson | quote }} }
+            - { name: YARD_SANDBOX_IMAGE_PULL_SECRETS, value: {{ join "," .Values.sandboxes.imagePullSecrets | quote }} }
+          ports: [{ containerPort: 8080 }]
+          readinessProbe: { httpGet: { path: /healthz, port: 8080 }, periodSeconds: 2 }
+          resources: {{- toYaml .Values.controller.resources | nindent 12 }}
+          securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] }, readOnlyRootFilesystem: true }
+---
+# The API and the gateway. No TLS of its own: keep it inside the cluster, or behind something
+# that terminates TLS.
+apiVersion: v1
+kind: Service
+metadata:
+  name: yard
+  namespace: {{ $ns }}
+  labels: {{- include "yard.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.api.service.type }}
+  selector: { app: yard-controller }
+  ports:
+    - name: http
+      port: {{ .Values.api.service.port }}
+      targetPort: 8080
+      {{- if and (eq .Values.api.service.type "NodePort") .Values.api.service.nodePort }}
+      nodePort: {{ .Values.api.service.nodePort }}
+      {{- end }}

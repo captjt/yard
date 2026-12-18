@@ -128,6 +128,9 @@ async fn tenant_wall_sandboxes(cx: Ctx) -> R {
     not_found(other.delete(&format!("/v1/sandboxes/{name}?volume=delete")).await?)?;
     not_found(other.call("PATCH", &format!("/v1/sandboxes/{name}"), Body::Json(json!({"annotations": {}})), &[("if-match", m.sandbox.revision.as_str())]).await?)?;
     not_found(other.call("PUT", &format!("/v1/sandboxes/{name}/files/{}", cx.fx().file), Body::Bytes(b"x".to_vec()), &[]).await?)?;
+    not_found(
+        other.call("PUT", &format!("/v1/sandboxes/{name}/repos/repo"), Body::Bytes(crate::ctx::TINY_BUNDLE.to_vec()), &[("content-type", yard_types::api::GIT_BUNDLE)]).await?,
+    )?;
     not_found(cx.gateway(&other, &name, true).await?)?;
     not_found(cx.gateway(&other, &name, false).await?)?;
     let list = other.get(&format!("/v1/sandboxes?{}", cx.label_query())).await?.expect(200)?.json()?;

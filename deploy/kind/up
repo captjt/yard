@@ -3,21 +3,26 @@
 # step skips what's already done, and nothing in the cluster is ever deleted, so it's safe to run
 # again.
 #
-#   deploy/kind/up [--build]
+#   deploy/kind/up [--build | --images released]
 #
 #   1. the kind cluster `yard`, from cluster.yaml, with its kubeconfig in .kube/config
 #   2. gVisor in the node: runsc, its containerd shim and gvisor-bin/, from a pinned release
 #   3. agent-sandbox, from the manifest kept here
 #   4. the images yard-system:dev, yard-base:dev and yard-fixture:dev (the base with the
-#      test-only scripted agent, for the fixtures), built if missing (--build: always), loaded
-#   5. Yard: its CRDs, yard-system (the controller and the egress proxy), the templates
-#      (rex-claude, and the conformance suite's fixtures), and two tenants, yard and yard-other
+#      test-only scripted agent, for the fixtures), built if missing (--build: always), loaded.
+#      --images released: Yard's released images instead, at the version in Cargo.toml, from the
+#      chart's registry; yard-base is built here if that release didn't publish it, and the
+#      fixture image always is. Nothing then needs Rust on this machine: only Docker
+#   5. Yard, through its chart (charts/yard, with values.yaml here): the CRDs, yard-system (the
+#      controller, the egress proxy), rex-claude, and two tenants, yard and yard-other; then the
+#      conformance suite's fixtures, which aren't the chart's
 #   6. waits until the API answers on 127.0.0.1:7300
 #   7. tokens for the conformance suite, minted once per cluster into .tmp/kind/tokens/ (0600),
-#      and .tmp/kind/target.json, which `yard-conformance --target` reads
+#      and .tmp/kind/target.json, which `yard-conformance --target` reads. yard-controller mints
+#      them: built here, or with --images released, the one in the system image, run in Docker
 #
-# Only .bin/kind, .kube/config and Docker: never ~/.kube/config. kind is installed into .bin/ with
-# `go install` when it's missing. The API has no TLS: it listens on 127.0.0.1 only.
+# Only .bin/kind, .bin/helm, .kube/config and Docker: never ~/.kube/config. kind is installed into
+# .bin/ with `go install` when it's missing, helm by scripts/tools. The API has no TLS: it listens on 127.0.0.1 only.
 # Removing it all: .bin/kind delete cluster --name yard --kubeconfig .kube/config
 set -euo pipefail
 
@@ -30,11 +35,6 @@ NODE=$CLUSTER-control-plane
 NS=yard-system
 API=http://127.0.0.1:7300
 OUT="$ROOT/.tmp/kind"
-# Tenants: a namespace each, and the templates it may use.
-TENANTS=(
-	"yard basic,small,no-tasks,files,stuck,broken,broken-no-volume,services,basic-gvisor,idle-rules,rex-claude"
-	"yard-other basic,small,elsewhere"
-)
 export KUBECONFIG="$ROOT/.kube/config"
 
 # gVisor, pinned. The checksums are of gvisor.tar.bz2, as published beside it, per architecture.
@@ -48,18 +48,28 @@ gvisor_sha512() {
 }
 
 build=false
-case "${1:-}" in
-"") ;;
---build) build=true ;;
--h | --help)
-	awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
-	exit 0
-	;;
-*)
-	echo "usage: deploy/kind/up [--build]" >&2
+images=built
+usage() {
+	echo "usage: deploy/kind/up [--build | --images released]" >&2
 	exit 2
-	;;
-esac
+}
+while [[ $# -gt 0 ]]; do
+	case $1 in
+	--build) build=true ;;
+	--images)
+		[[ "${2:-}" == released ]] || usage
+		images=released
+		shift
+		;;
+	-h | --help)
+		awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
+		exit 0
+		;;
+	*) usage ;;
+	esac
+	shift
+done
+! $build || [[ $images == built ]] || usage
 
 t0=$(date +%s)
 say() { printf '%5s  %s\n' "$(($(date +%s) - t0))s" "$*"; }
@@ -72,12 +82,13 @@ sha512() { if command -v sha512sum >/dev/null; then sha512sum "$1"; else shasum 
 # ---------------------------------------------------------------- 0. tools
 docker info >/dev/null 2>&1 || die "Docker isn't running"
 command -v kubectl >/dev/null || die "kubectl isn't installed"
-command -v cargo >/dev/null || die "cargo isn't installed (tokens are minted with yard-controller, built here)"
+[[ $images == released ]] || command -v cargo >/dev/null || die "cargo isn't installed (tokens are minted with yard-controller, built here; or use --images released)"
 if [[ ! -x "$KIND" ]]; then
 	command -v go >/dev/null || die "no .bin/kind: install kind $KIND_VERSION there (GOBIN=\"\$PWD/.bin\" go install sigs.k8s.io/kind@$KIND_VERSION)"
 	say "installing kind $KIND_VERSION into .bin/"
 	GOBIN="$ROOT/.bin" go install "sigs.k8s.io/kind@$KIND_VERSION"
 fi
+HELM=$("$ROOT/scripts/tools" helm)
 
 # ---------------------------------------------------------------- 1. the cluster
 mkdir -p "$ROOT/.kube"
@@ -128,34 +139,63 @@ kubectl -n agent-sandbox-system rollout status deploy/agent-sandbox-controller -
 
 # ---------------------------------------------------------------- 4. images
 image() { docker image inspect "$1" >/dev/null 2>&1; }
-if $build || ! image yard-system:dev; then
-	say "building yard-system:dev"
-	docker build -q -t yard-system:dev --target system -f "$ROOT/images/Dockerfile" "$ROOT" >/dev/null
+chart_images=()
+if [[ $images == released ]]; then
+	version=$(awk '/^\[workspace.package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^version *=/ { gsub(/[" ]/, ""); sub(/^version=/, ""); print; exit }' "$ROOT/Cargo.toml")
+	registry=$(awk '/^registry:/ { print $2; exit }' "$ROOT/charts/yard/values.yaml")
+	system_image="$registry/yard-system:$version"
+	# One already here by that name is used as it is.
+	if ! image "$system_image"; then
+		say "pulling $system_image"
+		docker pull -q "$system_image" >/dev/null || die "no $system_image: is Yard $version released?"
+	fi
+	base_image="$registry/yard-base:$version"
+	if image "$base_image" || docker pull -q "$base_image" >/dev/null 2>&1; then
+		say "using $base_image"
+	else
+		say "$base_image isn't published: building yard-base:dev"
+		base_image=yard-base:dev
+		docker build -q -t yard-base:dev -f "$ROOT/images/Dockerfile" "$ROOT" >/dev/null
+	fi
+	say "building yard-fixture:dev on $base_image"
+	docker build -q -t yard-fixture:dev --build-arg "BASE=$base_image" -f "$ROOT/images/fixture.Dockerfile" "$ROOT" >/dev/null
+	say "loading the images into the node"
+	out=$("$KIND" load docker-image "$system_image" "$base_image" yard-fixture:dev --name "$CLUSTER" 2>&1) || die "loading the images failed: $out"
+	chart_images=(--set "images.system.repository=${system_image%:*}" --set "images.system.tag=$version" --set images.system.pullPolicy=IfNotPresent
+		--set "images.base.repository=${base_image%:*}" --set "images.base.tag=${base_image##*:}" --set images.base.pullPolicy=IfNotPresent)
+else
+	if $build || ! image yard-system:dev; then
+		say "building yard-system:dev"
+		docker build -q -t yard-system:dev --target system -f "$ROOT/images/Dockerfile" "$ROOT" >/dev/null
+	fi
+	if $build || ! image yard-base:dev; then
+		say "building yard-base:dev"
+		docker build -q -t yard-base:dev -f "$ROOT/images/Dockerfile" "$ROOT" >/dev/null
+	fi
+	if $build || ! image yard-fixture:dev; then
+		say "building yard-fixture:dev"
+		docker build -q -t yard-fixture:dev -f "$ROOT/images/fixture.Dockerfile" "$ROOT" >/dev/null
+	fi
+	say "loading the images into the node"
+	out=$("$KIND" load docker-image yard-system:dev yard-base:dev yard-fixture:dev --name "$CLUSTER" 2>&1) || die "loading the images failed: $out"
 fi
-if $build || ! image yard-base:dev; then
-	say "building yard-base:dev"
-	docker build -q -t yard-base:dev -f "$ROOT/images/Dockerfile" "$ROOT" >/dev/null
-fi
-if $build || ! image yard-fixture:dev; then
-	say "building yard-fixture:dev"
-	docker build -q -t yard-fixture:dev -f "$ROOT/images/fixture.Dockerfile" "$ROOT" >/dev/null
-fi
-say "loading the images into the node"
-out=$("$KIND" load docker-image yard-system:dev yard-base:dev yard-fixture:dev --name "$CLUSTER" 2>&1) || die "loading the images failed: $out"
 
 # ---------------------------------------------------------------- 5. Yard
-say "applying Yard's manifests"
+say "installing Yard's chart"
 kubectl apply -f "$HERE/gvisor.yaml" >/dev/null
-kubectl apply --server-side --force-conflicts -f "$ROOT/deploy/crds.json" >/dev/null
+# On a new cluster the chart's crds/ makes the CRDs. Helm never changes them after, so on one that
+# has them, they're brought up to date first: the upgrade step a release's notes give.
+if kubectl get crd yardtemplates.yard.dev >/dev/null 2>&1; then
+	kubectl apply --server-side --force-conflicts -f "$ROOT/charts/yard/crds/" >/dev/null
+fi
+# The node's CPU: rex-claude and the fixtures run on it. --take-ownership: a cluster made before the
+# chart has the same objects, applied by kubectl.
+case $(docker exec "$NODE" uname -m) in aarch64 | arm64) arch=arm64 ;; *) arch=amd64 ;; esac
+"$HELM" upgrade --install yard "$ROOT/charts/yard" --namespace "$NS" --create-namespace --take-ownership \
+	--values "$HERE/values.yaml" --set "rexClaude.arch=$arch" "${chart_images[@]}" --wait --timeout 5m >/dev/null
 kubectl wait --for=condition=Established --timeout=60s \
 	crd/yardtemplates.yard.dev crd/yardtenants.yard.dev crd/yardsandboxes.yard.dev crd/yardtasks.yard.dev >/dev/null
-kubectl apply -f "$HERE/system.yaml" >/dev/null
-kubectl apply -f "$ROOT/deploy/templates/rex-claude.yaml" -f "$HERE/fixtures.yaml" >/dev/null
-for t in "${TENANTS[@]}"; do
-	read -r ns templates <<<"$t"
-	list="[${templates//,/, }]"
-	sed -e "s/__NS__/$ns/g" -e "s/__TEMPLATES__/$list/" "$HERE/tenant.yaml.tpl" | kubectl apply -f - >/dev/null
-done
+sed "s/arch: arm64,/arch: $arch,/" "$HERE/fixtures.yaml" | kubectl apply -f - >/dev/null
 if $build; then
 	# Same tags, new images: the system's pods take them only when they start again.
 	kubectl -n "$NS" rollout restart deploy/yard-controller deploy/yard-egress >/dev/null
@@ -185,11 +225,23 @@ fi
 minted=()
 mint() { # FILE TENANT SCOPES
 	[[ -s "$OUT/tokens/$1" ]] && return
-	"$CTL" token create --namespace "$NS" --tenant "$2" --scopes "$3" --out "$OUT/tokens/$1" >/dev/null
+	if [[ $images == released ]]; then
+		# The system image's yard-controller, on kind's network, with the cluster's own address.
+		docker run --rm --network kind --user "$(id -u):$(id -g)" -e KUBECONFIG=/kube/config \
+			-v "$OUT/kube:/kube:ro" -v "$OUT/tokens:/out" "$system_image" \
+			yard-controller token create --namespace "$NS" --tenant "$2" --scopes "$3" --out "/out/$1" >/dev/null
+	else
+		"$CTL" token create --namespace "$NS" --tenant "$2" --scopes "$3" --out "$OUT/tokens/$1" >/dev/null
+	fi
 	minted+=("$1")
 }
-cargo build -q -p yard-controller --manifest-path "$ROOT/Cargo.toml"
-CTL="$ROOT/target/debug/yard-controller"
+if [[ $images == released ]]; then
+	(umask 077 && mkdir -p "$OUT/kube" && "$KIND" get kubeconfig --internal --name "$CLUSTER" >"$OUT/kube/config")
+	trap 'rm -rf "$OUT/kube" "${unpacked:-}"' EXIT
+else
+	cargo build -q -p yard-controller --manifest-path "$ROOT/Cargo.toml"
+	CTL="$ROOT/target/debug/yard-controller"
+fi
 mint full yard read,manage,attach
 mint read yard read
 mint manage yard manage

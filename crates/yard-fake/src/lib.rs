@@ -29,7 +29,7 @@ use std::{
 };
 
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
-use yard_types::{ErrorCode, SandboxName, Task, TaskId, Time};
+use yard_types::{EgressDecision, ErrorCode, LogContainer, SandboxName, Task, TaskId, Time};
 
 use crate::state::{Principal, State, Tenant};
 pub use crate::{
@@ -278,6 +278,22 @@ impl Control {
     /// Whether a waiting agent is still there after its sandbox's pod is replaced (default: no).
     pub fn agent_survives_restart(&self, tenant: &str, task: &TaskId, survives: bool) -> Result<(), ApiError> {
         self.tenant(tenant, |t, _| t.agent_survives_restart(task, survives))
+    }
+
+    /// The lines the sandbox's logs route answers for `container` (while it has a pod).
+    pub fn set_logs(&self, tenant: &str, sandbox: &SandboxName, container: LogContainer, lines: Vec<String>) -> Result<(), ApiError> {
+        self.tenant(tenant, |t, _| {
+            t.set_logs(sandbox, container, lines);
+            Ok(())
+        })
+    }
+
+    /// The decisions the sandbox's egress route answers.
+    pub fn set_egress(&self, tenant: &str, sandbox: &SandboxName, decisions: Vec<EgressDecision>) -> Result<(), ApiError> {
+        self.tenant(tenant, |t, _| {
+            t.set_egress(sandbox, decisions);
+            Ok(())
+        })
     }
 
     /// The bundle the task's bundle route answers: its commits.

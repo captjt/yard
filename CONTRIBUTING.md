@@ -22,13 +22,17 @@ scripts/ci
 It runs, in order, stopping at the first failure:
 
 1. the word rule, `scripts/check-words` (below);
-2. `cargo fmt --all --check`, and `cargo clippy --workspace --all-targets --locked -- -D warnings`;
-3. the test that `openapi.json` is what `yard-types` generates;
-4. the conformance suite, every group, against `yard-fake`;
-5. the rest of the tests;
-6. the Rust API docs, `cargo doc` with warnings as errors (`yard-types` documents every public
+2. that `yard`, the command line, reaches Yard through the API alone: no Kubernetes client in
+   its dependencies, and no `kubectl` or kubeconfig in its code;
+3. `cargo fmt --all --check`, and `cargo clippy --workspace --all-targets --locked -- -D warnings`;
+4. the test that `openapi.json` is what `yard-types` generates;
+5. the Helm chart, `scripts/check-chart`: its version, `helm lint`, that it renders, and that its
+   CRDs are the controller's (it needs `jq`, and fetches the pinned `helm` into `.bin/`);
+6. the conformance suite, every group, against `yard-fake`;
+7. the rest of the tests;
+8. the Rust API docs, `cargo doc` with warnings as errors (`yard-types` documents every public
    item);
-7. the documents, `scripts/check-docs` (below), which needs `python3`, `curl`, `jq` and `git`.
+9. the documents, `scripts/check-docs` (below), which needs `python3`, `curl`, `jq` and `git`.
 
 Each on its own:
 
@@ -57,14 +61,14 @@ scripts/check-docs
 
 ## Generated files
 
-Three files are generated from the code, and a test fails when one is out of date. After a change
+Some files are generated from the code, and a test fails when one is out of date. After a change
 to what they're made from, regenerate them and commit them with it:
 
 | File | Made from | Regenerate |
 | --- | --- | --- |
 | `crates/yard-types/openapi.json` | `yard-types` | `UPDATE_OPENAPI=1 cargo test -p yard-types --test openapi` |
-| `deploy/crds.json` | The controller's custom resources | `UPDATE_CRDS=1 cargo test -p yard-controller crds_json` |
-| The output blocks in the documents | Running their examples | `scripts/check-docs --update FILE` |
+| `charts/yard/crds/` | The controller's custom resources | `UPDATE_CRDS=1 cargo test -p yard-controller crds` |
+| The `output` and `yard-help` blocks in the documents | Running their examples, and `yard`'s help | `scripts/check-docs --update FILE` |
 
 ## Documents
 
@@ -73,10 +77,12 @@ the page that says it, in the same commit. `docs/poc.md` is a record and isn't u
 
 `scripts/check-docs` keeps them true. On every Markdown file it checks that relative links and
 their anchors resolve, that repository paths in code exist, that `cargo` commands name real
-packages and tests, and that quoted files (a block marked `from=PATH`) are word for word. It runs
-every block marked `sh fake` against a `yard-fake` it starts, and compares what each printed
-with the `json output` or `text output` block after it, setting aside times, uids, revisions and
-the like. When an example's output changes on purpose:
+packages and tests, that quoted files (a block marked `from=PATH`) are word for word, that the
+project's addresses are the chart's, and that `yard`'s help (a block marked `yard-help`) is what
+it prints. It runs every block marked `sh fake` against a `yard-fake` it starts, with `yard` on
+the `PATH`, and compares what each printed with the `json output` or `text output` block after
+it, setting aside times, uids, revisions and the like. When an example's output, or `yard`'s
+help, changes on purpose:
 
 ```sh
 scripts/check-docs --update docs/api.md
@@ -96,9 +102,10 @@ export KUBECONFIG=$PWD/.kube/config
 ```
 
 It makes the kind cluster `yard` with gVisor and agent-sandbox, builds and loads the images,
-installs Yard with Yard's template `rex-claude` and the conformance suite's fixtures, sets up two
-tenants (`yard` and `yard-other`), and mints tokens for them into `.tmp/kind/tokens/`. It's safe to
-run again; `--build` rebuilds the images. Everything stays in this repository (`.bin/`, `.kube/`,
+installs Yard through its chart (with `deploy/kind/values.yaml`: two tenants, `yard` and
+`yard-other`) and the conformance suite's fixtures, and mints tokens for them into
+`.tmp/kind/tokens/`. It's safe to run again; `--build` rebuilds the images, and
+`--images released` uses a release's instead. Everything stays in this repository (`.bin/`, `.kube/`,
 `.tmp/`) and in the cluster, never in `~/.kube/config`. The API listens on `127.0.0.1:7300` only.
 
 The conformance suite against it, with `yard-kind-hooks` (dev only) for the hooks the cluster can
@@ -113,7 +120,8 @@ cargo run -p yard-conformance -- --target .tmp/kind/target.json --group agent --
 The second takes more than an hour: its cases wait for real time to pass. `deploy/kind/check-tasks`
 (with the hooks running) checks what the suite can't reach through the API: a pod cut at each
 point of a task, restarts in the middle of a delivery, a cancel that can't reach its agent, and
-idle's rules for clients and probes.
+idle's rules for clients and probes. `deploy/kind/check-cli` takes `yard` through a session on
+the cluster, through the API alone. `scripts/yard` runs `yard` against it.
 
 To remove the cluster, with every sandbox and volume in it:
 

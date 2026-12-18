@@ -14,8 +14,8 @@ use axum::{
 use serde_json::json;
 use yard_server::{ApiError, Backend, BundleIn, BundleOut, CursorPos, Principal, Upstream, cursor_expired, err};
 use yard_types::{
-    ErrorCode, EventPage, FileKey, LabelSelector, RepoName, RepoReceipt, Revision, Sandbox, SandboxList, SandboxName, SandboxPatch, SandboxSpec, Task, TaskId, TaskList, TaskSpec,
-    Template, TemplateName, VolumeChoice,
+    EgressList, ErrorCode, EventPage, FileKey, LabelSelector, LogContainer, LogLines, RepoName, RepoReceipt, Revision, Sandbox, SandboxList, SandboxName, SandboxPatch,
+    SandboxSpec, Task, TaskId, TaskList, TaskSpec, Template, TemplateName, VolumeChoice,
 };
 
 use crate::{Shared, clock::plus, state::Poll};
@@ -212,9 +212,22 @@ impl Backend for Shared {
         self.with(|st, now| st.tenant(&who.tenant).cancel_task(id, now))
     }
 
+    async fn logs(&self, who: &Principal, name: &SandboxName, container: LogContainer, tail: u32) -> Result<LogLines> {
+        self.with(|st, _| st.tenant(&who.tenant).logs(name, container, tail))
+    }
+
+    async fn egress(&self, who: &Principal, name: &SandboxName, tail: u32) -> Result<EgressList> {
+        self.with(|st, _| st.tenant(&who.tenant).egress(name, tail))
+    }
+
     async fn bundle(&self, who: &Principal, id: &TaskId) -> Result<Option<BundleOut>> {
         let (sandbox, _) = self.with(|st, _| st.tenant(&who.tenant).bundle_target(id))?;
         self.wake_and_hold(&who.tenant, &sandbox, ErrorCode::WrongPhase, "read a bundle from").await?;
-        Ok(self.with(|st, _| st.tenant(&who.tenant).bundle(id)).map(|b| BundleOut::capped(axum::body::Body::from(b))))
+        self.with(|st, _| st.tenant(&who.tenant).bundle(id))
+            .map(|b| {
+                let n = b.len() as u64;
+                BundleOut::sized(axum::body::Body::from(b), n)
+            })
+            .transpose()
     }
 }

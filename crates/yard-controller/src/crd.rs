@@ -3,7 +3,7 @@
 //! which only the controller writes.
 //!
 //! Their definitions are generated from these types (`yard-controller crds`) and checked in at
-//! `deploy/crds.json`; a test fails when the two differ.
+//! the chart's `crds/` folder; a test fails when the two differ.
 //!
 //! A client's labels and annotations live in the `YardSandbox`'s spec and nowhere else: never on a
 //! pod, a `Sandbox`, a Secret or a volume, where a policy's selector could match them. File
@@ -96,7 +96,7 @@ pub struct IdleSpec {
     /// Rex client names that aren't people: a client by one of them doesn't keep a sandbox up.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignore_clients: Vec<String>,
-    /// Programs in the pod that deckhand asks too, at `http://localhost:<port><path>`.
+    /// Programs in the pod that deckhand asks too, at `http://127.0.0.1:<port><path>` (IPv4 only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub probes: Vec<IdleProbe>,
 }
@@ -213,6 +213,12 @@ impl YardTemplateSpec {
     pub fn problem(&self) -> Option<String> {
         if self.isolation == Isolation::Microvm {
             return Some("isolation microvm isn't offered on this cluster".into());
+        }
+        if self.isolation == Isolation::Gvisor && crate::objects::gvisor_runtime_class().is_none() {
+            return Some("isolation gvisor isn't offered on this cluster".into());
+        }
+        if !["amd64", "arm64"].contains(&self.capabilities.arch.as_str()) {
+            return Some(format!("arch {} isn't amd64 or arm64", self.capabilities.arch));
         }
         if !self.containers.iter().any(|c| c.name == "rex") {
             return Some("it has no container named rex".into());
@@ -572,32 +578,84 @@ fn task_crd() -> CustomResourceDefinition {
     )
 }
 
-/// Every definition, as `deploy/crds.json` holds them.
+/// On each definition: the SHA-256 of its spec, so the controller can tell its own from another
+/// version's.
+pub const SCHEMA_ANNOTATION: &str = "yard.dev/schema";
+
+/// Every definition, as a `List`: the chart's `crds/` folder holds each in a file of its own.
 pub fn crds() -> serde_json::Value {
+    use sha2::{Digest as _, Sha256};
     let items = [YardTemplate::crd(), YardTenant::crd(), sandbox_crd(), task_crd()];
     let mut list = serde_json::json!({"apiVersion": "v1", "kind": "List", "items": items});
     for crd in list["items"].as_array_mut().into_iter().flatten() {
         for version in crd["spec"]["versions"].as_array_mut().into_iter().flatten() {
             for_kubernetes(&mut version["schema"]);
         }
+        let hash: String = Sha256::digest(serde_json::to_vec(&crd["spec"]).expect("a spec serializes")).iter().map(|b| format!("{b:02x}")).collect();
+        crd["metadata"]["annotations"] = serde_json::json!({ SCHEMA_ANNOTATION: hash });
     }
     list
+}
+
+/// What's wrong with the definitions installed, for this controller: each one missing, or
+/// another version's. Empty when they're all its own.
+pub async fn stale(client: &kube::Client) -> kube::Result<Vec<String>> {
+    let api: kube::Api<CustomResourceDefinition> = kube::Api::all(client.clone());
+    let mut out = vec![];
+    for crd in crds()["items"].as_array().into_iter().flatten() {
+        let name = crd["metadata"]["name"].as_str().unwrap_or_default();
+        let want = crd["metadata"]["annotations"][SCHEMA_ANNOTATION].as_str();
+        match api.get_opt(name).await? {
+            None => out.push(format!("{name} isn't installed")),
+            Some(have) if have.metadata.annotations.as_ref().and_then(|a| a.get(SCHEMA_ANNOTATION)).map(String::as_str) != want => out.push(format!("{name} is another version's")),
+            Some(_) => {}
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// `deploy/crds.json` is what these types generate. `UPDATE_CRDS=1` writes it.
+    /// The chart's `crds/` folder is what these types generate, one file per definition (Helm
+    /// takes no `List` there). `UPDATE_CRDS=1` writes it.
     #[test]
-    fn crds_json_is_what_the_types_generate() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/crds.json");
-        let want = serde_json::to_string_pretty(&crds()).unwrap() + "\n";
-        if std::env::var_os("UPDATE_CRDS").is_some() {
-            std::fs::write(path, &want).unwrap();
+    fn the_charts_crds_are_what_the_types_generate() {
+        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../charts/yard/crds"));
+        let update = std::env::var_os("UPDATE_CRDS").is_some();
+        let mut want = BTreeMap::new();
+        for crd in crds()["items"].as_array().unwrap() {
+            let file = format!("{}.json", crd["metadata"]["name"].as_str().unwrap());
+            want.insert(file, serde_json::to_string_pretty(crd).unwrap() + "\n");
         }
-        let have = std::fs::read_to_string(path).unwrap_or_default();
-        assert!(have == want, "deploy/crds.json differs from the types: run UPDATE_CRDS=1 cargo test -p yard-controller crds_json");
+        if update {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                std::fs::remove_file(entry.unwrap().path()).unwrap();
+            }
+            for (file, body) in &want {
+                std::fs::write(dir.join(file), body).unwrap();
+            }
+        }
+        let have: BTreeMap<String, String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).unwrap())
+            })
+            .collect();
+        assert!(have == want, "charts/yard/crds/ differs from the types: run UPDATE_CRDS=1 cargo test -p yard-controller crds");
+    }
+
+    #[test]
+    fn each_definition_carries_its_specs_hash() {
+        let list = crds();
+        let items = list["items"].as_array().unwrap();
+        let hashes: std::collections::BTreeSet<&str> = items.iter().map(|c| c["metadata"]["annotations"][SCHEMA_ANNOTATION].as_str().unwrap()).collect();
+        assert_eq!(hashes.len(), items.len(), "one each, all different");
+        assert!(hashes.iter().all(|h| h.len() == 64));
+        // The same types, the same hashes: a controller rebuilt from one version knows its own.
+        assert_eq!(crds(), list);
     }
 
     #[test]
@@ -630,5 +688,8 @@ mod tests {
         assert!(with(serde_json::json!({"containers": [{"name": "agent", "image": "x"}]})).unwrap().contains("rex"));
         assert!(with(serde_json::json!({"containers": [{"name": "rex", "image": "x"}, {"name": "deckhand", "image": "x"}]})).is_some());
         assert!(with(serde_json::json!({"containers": [{"name": "rex", "image": "x"}], "files": [{"key": "k", "containers": ["nope"]}]})).is_some());
+        let rex = serde_json::json!([{"name": "rex", "image": "x"}]);
+        assert!(with(serde_json::json!({"containers": rex, "capabilities": {"os": "linux", "arch": "x86_64"}})).unwrap().contains("arch x86_64"));
+        assert_eq!(with(serde_json::json!({"containers": rex, "capabilities": {"os": "linux", "arch": "amd64"}})), None);
     }
 }

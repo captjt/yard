@@ -90,11 +90,13 @@ impl TenantState {
             .collect()
     }
 
-    /// Whether a task holds the sandbox awake (one `delivered` or `working`), and whether one waits.
+    /// Whether a task holds the sandbox awake (one not yet delivered, `delivered` or `working`),
+    /// and whether one waits.
     pub fn task_hold(&self, name: &SandboxName) -> (bool, bool) {
         let Some(uid) = self.records.get(name).map(|r| &r.status.uid) else { return (false, false) };
         let mine = || self.tasks.values().filter(|t| &t.spec.sandbox == name && &t.status.sandbox_uid == uid);
-        (mine().any(|t| matches!(t.status.phase, TaskPhase::Delivered | TaskPhase::Working)), mine().any(|t| t.status.phase == TaskPhase::Waiting))
+        let held = |t: &YardTask| matches!(t.status.phase, TaskPhase::Queued | TaskPhase::Starting | TaskPhase::Delivered | TaskPhase::Working);
+        (mine().any(held), mine().any(|t| t.status.phase == TaskPhase::Waiting))
     }
 }
 
@@ -265,8 +267,10 @@ impl Tx<'_> {
             Phase::Released | Phase::Failed => self.admit_or_queue(name, SandboxEventType::Resumed, SandboxEventType::Resumed, reasons::RESUMED),
             _ => {}
         }
-        let s = &self.get(name).expect("there").status;
         let now = self.now;
+        // Work given to it: activity, as an agent's move is.
+        self.saw_activity(name, now);
+        let s = &self.get(name).expect("there").status;
         let (phase, reason) = match s.phase {
             Phase::Queued => (TaskPhase::Queued, None),
             // A resume its template refused: the task fails with it.
@@ -330,8 +334,12 @@ impl Tx<'_> {
     }
 
     /// What deckhand said about a task, asked when its sandbox was `ready` at `generation`:
-    /// taken only if that's still so, and only for that task.
-    pub fn task_seen(&mut self, id: &TaskId, uid: &str, generation: u64, seen: &Seen) {
+    /// taken only if that's still so, and only for that task. `canceling`: an API cancel is on
+    /// its way, and marks the task itself; deckhand's `canceled` is its doing.
+    pub fn task_seen(&mut self, id: &TaskId, uid: &str, generation: u64, seen: &Seen, canceling: bool) {
+        if canceling && seen.state == State::Canceled {
+            return;
+        }
         if seen.uid != uid {
             return;
         }
@@ -398,9 +406,55 @@ impl Tx<'_> {
             State::Failed => self.finish_task(id, TaskPhase::Failed, task_reasons::AGENT_FAILED, message.or_else(|| Some("the agent stopped with an error".into()))),
             State::Interrupted => self.finish_task(id, TaskPhase::Failed, task_reasons::INTERRUPTED, message),
             State::UnknownRef => self.finish_task(id, TaskPhase::Failed, task_reasons::UNKNOWN_REF, message),
+            State::Full => self.finish_task(id, TaskPhase::Failed, task_reasons::SANDBOX_FULL, message.or_else(|| Some("its sandbox's sessions are all in use".into()))),
+            State::Undeliverable => self.finish_task(id, TaskPhase::Failed, task_reasons::UNDELIVERABLE, message),
             // Not through the API (which marks it before deckhand hears): canceled in the sandbox.
             State::Canceled => self.finish_task(id, TaskPhase::Canceled, task_reasons::EXTERNAL, message.or_else(|| Some("canceled in its sandbox, not through the API".into()))),
         }
+    }
+
+    /// Puts right what a commit stopped part way can leave (it writes one record at a time, and
+    /// stops at the first it can't): each tick, under the lock, so at load too. What it did.
+    /// - An unfinished task whose sandbox is gone (deleted, or another by its name) fails with
+    ///   it; one whose sandbox failed, likewise.
+    /// - One `delivered` or `working` where there's no pod was cut off.
+    /// - One `waiting` from an earlier pod, in a sandbox ready since without settling it, was cut
+    ///   off: nothing asked whether its agent came back.
+    /// - One not yet delivered, in a sandbox paused for idleness, resumes it.
+    pub fn repair_tasks(&mut self) -> Vec<(TaskId, &'static str)> {
+        let mut done = vec![];
+        let ids: Vec<TaskId> = self.st.tasks.keys().cloned().collect();
+        for id in ids {
+            let Some(t) = self.task_get(&id).filter(|t| !t.status.phase.is_finished()) else { continue };
+            let (name, phase, generation) = (t.spec.sandbox.clone(), t.status.phase, t.status.generation);
+            let Some(s) = self.get(&name).filter(|s| s.status.uid == t.status.sandbox_uid && s.status.phase != Phase::Deleted) else {
+                self.finish_task(&id, TaskPhase::Failed, task_reasons::SANDBOX_DELETED, None);
+                done.push((id, "its sandbox is gone"));
+                continue;
+            };
+            let s = &s.status;
+            match phase {
+                _ if s.phase == Phase::Failed => {
+                    self.finish_task(&id, TaskPhase::Failed, task_reasons::SANDBOX_FAILED, None);
+                    done.push((id, "its sandbox failed"));
+                }
+                TaskPhase::Delivered | TaskPhase::Working if !s.phase.has_pod() => {
+                    self.finish_task(&id, TaskPhase::Failed, task_reasons::INTERRUPTED, None);
+                    done.push((id, "its sandbox has no pod"));
+                }
+                TaskPhase::Waiting if s.phase == Phase::Ready && generation != Some(s.generation) => {
+                    let why = "it was waiting in an earlier pod, and nothing asked whether its agent came back".to_string();
+                    self.finish_task(&id, TaskPhase::Failed, task_reasons::INTERRUPTED, Some(why));
+                    done.push((id, "it wasn't settled in its sandbox's new pod"));
+                }
+                TaskPhase::Queued | TaskPhase::Starting if s.phase == Phase::Paused && s.reason.as_deref() == Some(reasons::IDLE) => {
+                    self.start(&name, SandboxEventType::Resumed, reasons::RESUMED);
+                    done.push((id, "its sandbox was paused for idleness before it was delivered"));
+                }
+                _ => {}
+            }
+        }
+        done
     }
 
     /// A finished task whose retention is over.
@@ -504,13 +558,15 @@ async fn work(ctl: &Arc<Ctl>, t: &Arc<Tenant>, id: &TaskId, uid: &str) {
                     Ok(seen) => {
                         log("deckhand", json!({"tenant": t.namespace, "task": id, "state": seen.state.as_str()}));
                         let wait = matches!(seen.state, State::NotReady | State::Delivering | State::Undelivered);
-                        decide(ctl, t, |tx| tx.task_seen(id, uid, generation, &seen)).await;
+                        decide(ctl, t, |tx| tx.task_seen(id, uid, generation, &seen, t.is_canceling(uid))).await;
                         if wait {
                             tokio::time::sleep(StdDuration::from_secs(3)).await;
                         }
                     }
                     Err(e) => {
                         log("delivering", json!({"tenant": t.namespace, "task": id, "error": e}));
+                        let seen = delivery_failed(uid, &e);
+                        decide(ctl, t, |tx| tx.task_seen(id, uid, generation, &seen, t.is_canceling(uid))).await;
                         tokio::time::sleep(StdDuration::from_secs(5)).await;
                     }
                 }
@@ -522,7 +578,7 @@ async fn work(ctl: &Arc<Ctl>, t: &Arc<Tenant>, id: &TaskId, uid: &str) {
                         if seen.state != after {
                             log("deckhand", json!({"tenant": t.namespace, "task": id, "state": seen.state.as_str()}));
                         }
-                        decide(ctl, t, |tx| tx.task_seen(id, uid, generation, &seen)).await;
+                        decide(ctl, t, |tx| tx.task_seen(id, uid, generation, &seen, t.is_canceling(uid))).await;
                     }
                     Err(e) => {
                         log("following", json!({"tenant": t.namespace, "task": id, "error": e}));
@@ -543,6 +599,12 @@ async fn work(ctl: &Arc<Ctl>, t: &Arc<Tenant>, id: &TaskId, uid: &str) {
         }
         tokio::time::sleep_until(round + StdDuration::from_secs(1)).await;
     }
+}
+
+/// A delivery deckhand couldn't make, and didn't say why it never will: on the task while it's
+/// asked again, so one that keeps failing says why.
+fn delivery_failed(uid: &str, e: &str) -> Seen {
+    Seen { uid: uid.to_string(), state: State::NotReady, message: Some(format!("not delivered yet, and asked again: {e}")), session: None, pane: None }
 }
 
 async fn decide(ctl: &Ctl, t: &Tenant, f: impl FnOnce(&mut Tx)) {
@@ -571,8 +633,11 @@ pub struct Settled {
 }
 
 pub async fn settle(ctl: &Ctl, at: &deckhand::At, tasks: &[(TaskId, String)]) -> Settled {
+    let deadline = tokio::time::Instant::now() + SETTLE;
+    // A pod just started: its deckhand (or its Rex) may not answer at once. One that doesn't is
+    // asked again, each task on its own, until SETTLE is up.
     let asks = tasks.iter().map(|(id, uid)| async move {
-        let seen = deckhand::look(ctl, at, uid, None, StdDuration::ZERO, Some(SETTLE), None).await;
+        let seen = retried(deadline, StdDuration::from_secs(1), |left| deckhand::look(ctl, at, uid, None, StdDuration::ZERO, Some(left), None)).await;
         (id.clone(), seen)
     });
     let mut out = Settled::default();
@@ -592,6 +657,17 @@ pub async fn settle(ctl: &Ctl, at: &deckhand::At, tasks: &[(TaskId, String)]) ->
         }
     }
     out
+}
+
+/// Asks until it answers, `every` apart, while there's time before `deadline`; `ask` gets the time
+/// left.
+async fn retried<T, F: Future<Output = Result<T, String>>>(deadline: tokio::time::Instant, every: StdDuration, mut ask: impl FnMut(StdDuration) -> F) -> Result<T, String> {
+    loop {
+        match ask(deadline.saturating_duration_since(tokio::time::Instant::now())).await {
+            Err(_) if tokio::time::Instant::now() + every < deadline => tokio::time::sleep(every).await,
+            r => return r,
+        }
+    }
 }
 
 /// The finished tasks whose retention is over, and when the next one's is.
@@ -674,7 +750,7 @@ mod tests {
         let generation = ready(w, sandbox).await;
         let uid = task(w, t).status.uid;
         w.act(|tx| {
-            tx.task_seen(&id(t), &uid, generation, &seen(&uid, State::Delivered));
+            tx.task_seen(&id(t), &uid, generation, &seen(&uid, State::Delivered), false);
             Ok(())
         })
         .await
@@ -684,7 +760,7 @@ mod tests {
 
     async fn says(w: &mut World, t: &str, uid: &str, generation: u64, state: State) {
         w.act(|tx| {
-            tx.task_seen(&id(t), uid, generation, &seen(uid, state));
+            tx.task_seen(&id(t), uid, generation, &seen(uid, state), false);
             Ok(())
         })
         .await
@@ -782,6 +858,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_delivery_that_fails_says_why_and_one_with_no_room_fails_at_once() {
+        let mut w = World::new();
+        make(&mut w, "a", "t").await;
+        w.act(|tx| tx.create_task(&id("t1"), &spec("a"))).await.unwrap();
+        let generation = ready(&mut w, "a").await;
+        let uid = task(&w, "t1").status.uid;
+        // An error deckhand gives back: on the task, still starting.
+        let failed = delivery_failed(&uid, "deckhand answered 502 Bad Gateway: Rex didn't answer within 10s");
+        w.act(|tx| {
+            tx.task_seen(&id("t1"), &uid, generation, &failed, false);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let r = task(&w, "t1");
+        assert_eq!(r.status.phase, TaskPhase::Starting);
+        assert_eq!(r.status.message.as_deref(), Some("not delivered yet, and asked again: deckhand answered 502 Bad Gateway: Rex didn't answer within 10s"));
+        // No room: failed at once, with deckhand's count.
+        let full: Seen = serde_json::from_value(
+            json!({"uid": uid, "state": "full", "message": "its sandbox has 2 sessions and all are in use, by unfinished tasks or by people: Rex there allows no more"}),
+        )
+        .unwrap();
+        w.act(|tx| {
+            tx.task_seen(&id("t1"), &uid, generation, &full, false);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let r = task(&w, "t1");
+        assert_eq!((r.status.phase, r.status.reason.as_deref()), (TaskPhase::Failed, Some(task_reasons::SANDBOX_FULL)));
+        assert!(r.status.message.as_deref().is_some_and(|m| m.starts_with("its sandbox has 2 sessions")), "{:?}", r.status.message);
+        // Refused for good: likewise.
+        w.act(|tx| tx.create_task(&id("t2"), &spec("a"))).await.unwrap();
+        let uid = task(&w, "t2").status.uid;
+        says(&mut w, "t2", &uid, generation, State::Undeliverable).await;
+        assert_eq!(phase(&w, "t2"), (TaskPhase::Failed, Some(task_reasons::UNDELIVERABLE.to_string())));
+    }
+
+    #[tokio::test]
     async fn a_cancel_in_the_sandbox_is_external() {
         let mut w = World::new();
         let (uid, generation) = delivered(&mut w, "a", "t1").await;
@@ -789,6 +904,161 @@ mod tests {
         let r = task(&w, "t1");
         assert_eq!((r.status.phase, r.status.reason.as_deref()), (TaskPhase::Canceled, Some(task_reasons::EXTERNAL)));
         assert!(r.status.message.is_some());
+    }
+
+    #[tokio::test]
+    async fn deckhands_canceled_during_an_api_cancel_is_the_apis() {
+        let mut w = World::new();
+        let (uid, generation) = delivered(&mut w, "a", "t1").await;
+        says(&mut w, "t1", &uid, generation, State::Working).await;
+        // The API told deckhand; the task work's long poll hears `canceled` before the API marks it.
+        let t = Arc::new(crate::ctl::Tenant::new("t", BTreeSet::new(), vec![], vec![]));
+        let first = t.canceling(&uid);
+        let second = t.canceling(&uid);
+        w.act(|tx| {
+            tx.task_seen(&id("t1"), &uid, generation, &seen(&uid, State::Canceled), t.is_canceling(&uid));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(phase(&w, "t1"), (TaskPhase::Working, None), "left for the API to mark");
+        w.act(|tx| tx.cancel_task(&id("t1"), &uid, Some(true), task_reasons::REQUESTED)).await.unwrap();
+        assert_eq!(phase(&w, "t1"), (TaskPhase::Canceled, Some(task_reasons::REQUESTED.into())));
+        drop(first);
+        assert!(t.is_canceling(&uid), "two cancels at once: noted till both end");
+        drop(second);
+        assert!(!t.is_canceling(&uid));
+    }
+
+    #[tokio::test]
+    async fn a_pod_that_dies_while_its_template_is_gone_interrupts_its_agents_task() {
+        let mut w = World::new();
+        delivered(&mut w, "a", "t1").await;
+        w.act(|tx| tx.create_task(&id("t2"), &spec("a"))).await.unwrap();
+        w.templates.remove(&"t".parse::<yard_types::TemplateName>().unwrap());
+        w.act(|tx| {
+            tx.restart(&n("a"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(w.phase("a"), Phase::Failed);
+        assert_eq!(phase(&w, "t1"), (TaskPhase::Failed, Some(task_reasons::INTERRUPTED.into())), "its agent had it");
+        assert_eq!(phase(&w, "t2"), (TaskPhase::Failed, Some(task_reasons::SANDBOX_FAILED.into())), "never delivered");
+    }
+
+    /// The repair, decided and written: what it did.
+    async fn repair(w: &mut World) -> Vec<&'static str> {
+        w.act(|tx| Ok(tx.repair_tasks().into_iter().map(|(_, what)| what).collect())).await.unwrap()
+    }
+
+    /// Runs `f` with every write of task `t` failing, as Kubernetes might: its sandbox's goes in.
+    async fn task_write_fails(w: &mut World, t: &str, f: impl FnOnce(&mut Tx)) {
+        *w.w.fail.lock().unwrap() = Some(t.into());
+        let r = w
+            .act(|tx| {
+                f(tx);
+                Ok(())
+            })
+            .await;
+        *w.w.fail.lock().unwrap() = None;
+        assert!(r.is_err(), "the commit stopped at the task");
+    }
+
+    #[tokio::test]
+    async fn the_repair_fails_an_unfinished_task_whose_sandbox_is_gone() {
+        let mut w = World::new();
+        delivered(&mut w, "a", "t1").await;
+        task_write_fails(&mut w, "t1", |tx| tx.delete_sandbox(&n("a"), yard_types::VolumeChoice::Delete).map(|_| ()).unwrap()).await;
+        assert_eq!((w.phase("a"), phase(&w, "t1").0), (Phase::Deleted, TaskPhase::Delivered), "left part way");
+        assert_eq!(repair(&mut w).await, ["its sandbox is gone"]);
+        assert_eq!(phase(&w, "t1"), (TaskPhase::Failed, Some(task_reasons::SANDBOX_DELETED.into())));
+        assert!(repair(&mut w).await.is_empty(), "once");
+    }
+
+    #[tokio::test]
+    async fn the_repair_interrupts_a_task_at_work_where_theres_no_pod() {
+        let mut w = World::new();
+        let (uid, generation) = delivered(&mut w, "a", "t1").await;
+        says(&mut w, "t1", &uid, generation, State::Working).await;
+        task_write_fails(&mut w, "t1", |tx| tx.stop_pod(&n("a"), Phase::Paused, "requested")).await;
+        assert_eq!((w.phase("a"), phase(&w, "t1").0), (Phase::Paused, TaskPhase::Working), "left part way");
+        assert_eq!(repair(&mut w).await, ["its sandbox has no pod"]);
+        assert_eq!(phase(&w, "t1"), (TaskPhase::Failed, Some(task_reasons::INTERRUPTED.into())));
+    }
+
+    #[tokio::test]
+    async fn the_repair_interrupts_a_waiting_task_its_new_pod_never_settled() {
+        let mut w = World::new();
+        let (uid, generation) = delivered(&mut w, "a", "t1").await;
+        says(&mut w, "t1", &uid, generation, State::Waiting).await;
+        w.act(|tx| {
+            tx.restart(&n("a"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let g2 = w.st.records[&n("a")].status.generation;
+        task_write_fails(&mut w, "t1", |tx| {
+            assert!(tx.become_ready(&n("a"), g2, "pod2"));
+            tx.settle_tasks(&n("a"), &Settled::default());
+        })
+        .await;
+        assert_eq!((w.phase("a"), phase(&w, "t1").0), (Phase::Ready, TaskPhase::Waiting), "left part way");
+        assert_eq!(repair(&mut w).await, ["it wasn't settled in its sandbox's new pod"]);
+        let r = task(&w, "t1");
+        assert_eq!((r.status.phase, r.status.reason.as_deref()), (TaskPhase::Failed, Some(task_reasons::INTERRUPTED)));
+        assert!(r.status.message.is_some_and(|m| m.contains("earlier pod")));
+    }
+
+    #[tokio::test]
+    async fn an_undelivered_task_is_activity_holds_a_pause_off_and_resumes_one_that_came_anyway() {
+        let mut w = World::new();
+        make(&mut w, "a", "t").await;
+        ready(&mut w, "a").await;
+        w.act(|tx| {
+            tx.create_task(&id("t1"), &spec("a"))?;
+            assert_eq!(tx.active_at(&n("a")), Some(tx.now), "a task given to it is activity");
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(w.st.task_hold(&n("a")), (true, false), "not yet delivered: held awake");
+        // Paused for idleness all the same (as before this was so): the repair resumes it.
+        w.act(|tx| {
+            tx.stop_pod(&n("a"), Phase::Paused, reasons::IDLE);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(phase(&w, "t1").0, TaskPhase::Starting);
+        assert_eq!(repair(&mut w).await, ["its sandbox was paused for idleness before it was delivered"]);
+        let r = &w.st.records[&n("a")].status;
+        assert_eq!((r.phase, r.reason.as_deref()), (Phase::Starting, Some(reasons::RESUMED)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_settle_asks_again_until_its_time_is_up() {
+        let start = tokio::time::Instant::now();
+        let deadline = start + SETTLE;
+        let mut asked = vec![];
+        let r = retried(deadline, StdDuration::from_secs(1), |left| {
+            asked.push(left);
+            let n = asked.len();
+            async move { if n < 3 { Err("not yet".to_string()) } else { Ok(n) } }
+        })
+        .await;
+        assert_eq!(r, Ok(3), "answered the third time");
+        assert_eq!(asked[0], SETTLE);
+        assert!(asked[2] < asked[0], "each with the time left");
+        let mut n = 0;
+        let r: Result<(), String> = retried(deadline, StdDuration::from_secs(1), |_| {
+            n += 1;
+            async { Err("never".to_string()) }
+        })
+        .await;
+        assert_eq!(r, Err("never".to_string()));
+        assert!(n >= 28 && tokio::time::Instant::now() <= deadline, "asked till the time was up ({n}), not past it");
     }
 
     #[tokio::test]
@@ -823,7 +1093,7 @@ mod tests {
         says(&mut w, "t1", "another-uid", generation, State::Done).await;
         let other = seen("another-uid", State::Done);
         w.act(|tx| {
-            tx.task_seen(&id("t1"), &uid, generation, &other);
+            tx.task_seen(&id("t1"), &uid, generation, &other, false);
             Ok(())
         })
         .await
@@ -921,6 +1191,17 @@ mod tests {
         .await
         .unwrap();
         assert!(w.st.tasks.is_empty() && w.w.task("t1").is_none());
+    }
+
+    #[tokio::test]
+    async fn retention_never_takes_an_unfinished_task() {
+        let mut w = World::new();
+        let (uid, generation) = delivered(&mut w, "a", "t1").await;
+        says(&mut w, "t1", &uid, generation, State::Working).await;
+        w.act(|tx| tx.create_task(&id("t2"), &spec("a"))).await.unwrap();
+        let later = crate::store::plus(task(&w, "t1").status.created_at, StdDuration::from_secs(365 * 86400));
+        let (due, next) = retention(&w.st, later, StdDuration::ZERO);
+        assert!(due.is_empty() && next.is_none(), "a year on, with no retention: {due:?}");
     }
 
     #[tokio::test]

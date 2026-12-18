@@ -2,7 +2,7 @@
 //! idle pausing, `release_after`, `ttl`, and how long deleted records, finished tasks and events
 //! are kept.
 //!
-//! Idle: a sandbox with a task `delivered` or `working` is held awake. Otherwise it's paused
+//! Idle: a sandbox with a task not yet delivered, `delivered` or `working` is held awake. Otherwise it's paused
 //! once nothing has happened in it for its `idle.after`, or for `idle.waiting_after` while an
 //! agent in it waits on a person (a task `waiting`, or any agent deckhand sees blocked).
 //! deckhand is asked before a pause, with the template's `ignore_clients` and `probes`: busy, or
@@ -10,8 +10,9 @@
 //!
 //! Every deadline is worked out from the times in the records (`phase_at`, `ready_at`,
 //! `active_at`), so a restart keeps them. The loop sleeps until the next one, or until a commit
-//! wakes it. Each tick also admits the queues, in case a step that should have was never written,
-//! and every 30 s asks the reconciler to look at every sandbox.
+//! wakes it. Each tick also admits the queues and puts right what a commit stopped part way left
+//! of tasks (see [`Tx::repair_tasks`]), in case a step that should have was never written, and
+//! every 30 s asks the reconciler to look at every sandbox.
 
 use std::{
     collections::HashSet,
@@ -130,6 +131,7 @@ async fn tick(ctl: &Arc<Ctl>, t: &Arc<Tenant>, checking: &Arc<Mutex<HashSet<Sand
         let admit = {
             let mut tx = Tx::new(&st, &rules, at);
             tx.admit_all();
+            tx.repair_tasks();
             !tx.steps.is_empty()
         };
         (due, idle, admit, next, drop)
@@ -138,6 +140,9 @@ async fn tick(ctl: &Arc<Ctl>, t: &Arc<Tenant>, checking: &Arc<Mutex<HashSet<Sand
         let r = ctl
             .act(t, |tx| {
                 tx.admit_all();
+                for (id, what) in tx.repair_tasks() {
+                    log("repaired", json!({"tenant": t.namespace, "task": id, "why": what}));
+                }
                 for (name, phase_at, d) in &due {
                     // Only if it's as it was when this was worked out.
                     let Some(r) = tx.get(name) else { continue };

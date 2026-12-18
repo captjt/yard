@@ -11,9 +11,9 @@ use std::{
 
 pub use yard_server::{ApiError, Principal};
 use yard_types::{
-    Annotations, BundleHead, ErrorCode, Event, FileContent, FileKey, FileStatus, LabelSelector, Labels, Phase, RepoName, RepoReceipt, Revision, Sandbox, SandboxEvent,
-    SandboxEventType, SandboxName, SandboxPatch, SandboxSpec, TASK_RETENTION, Task, TaskEvent, TaskId, TaskPhase, TaskSpec, Time, VolumeChoice, VolumeState, files_total_bytes,
-    reasons, task_reasons, validate_files_size,
+    Annotations, BundleHead, EgressDecision, EgressList, ErrorCode, Event, FileContent, FileKey, FileStatus, LabelSelector, Labels, LogContainer, LogLines, Phase, RepoName,
+    RepoReceipt, Revision, Sandbox, SandboxEvent, SandboxEventType, SandboxName, SandboxPatch, SandboxSpec, TASK_RETENTION, Task, TaskEvent, TaskId, TaskPhase, TaskSpec, Time,
+    VolumeChoice, VolumeState, files_total_bytes, reasons, task_reasons, validate_files_size,
 };
 
 use crate::{
@@ -41,6 +41,10 @@ pub struct Tenant {
     pruned_through: u64,
     order: u64,
     pub dirty: bool,
+    /// Canned log lines a test sets, by sandbox and container.
+    logs: BTreeMap<(SandboxName, LogContainer), Vec<String>>,
+    /// Canned egress decisions a test sets, by sandbox.
+    egress: BTreeMap<SandboxName, Vec<EgressDecision>>,
 }
 
 struct Stored {
@@ -193,6 +197,8 @@ impl Tenant {
             pruned_through: 0,
             order: 0,
             dirty: false,
+            logs: BTreeMap::new(),
+            egress: BTreeMap::new(),
         }
     }
 
@@ -285,6 +291,36 @@ impl Tenant {
 
     pub fn sandbox(&self, name: &SandboxName) -> Result<Sandbox, ApiError> {
         self.get(name).map(|s| self.view(s))
+    }
+
+    /// Its container's canned lines, the last `tail`: only while it has a pod, as deckhand's
+    /// routes answer only while it's up.
+    pub fn logs(&self, name: &SandboxName, container: LogContainer, tail: u32) -> Result<LogLines, ApiError> {
+        let s = self.get(name)?;
+        if s.phase == Phase::Deleted {
+            return Err(not_found("sandbox", name.as_str()));
+        }
+        if !s.phase.has_pod() {
+            return Err(self.wrong_phase(name, &format!("read the {} log of", container.as_str())));
+        }
+        let all = self.logs.get(&(name.clone(), container)).map(Vec::as_slice).unwrap_or_default();
+        let lines = all[all.len().saturating_sub(tail as usize)..].to_vec();
+        Ok(LogLines { sandbox: name.clone(), container, generation: s.generation, lines })
+    }
+
+    /// Its canned egress decisions, the last `tail`, in any phase its record is kept.
+    pub fn egress(&self, name: &SandboxName, tail: u32) -> Result<EgressList, ApiError> {
+        self.get(name)?;
+        let all = self.egress.get(name).map(Vec::as_slice).unwrap_or_default();
+        Ok(EgressList { sandbox: name.clone(), decisions: all[all.len().saturating_sub(tail as usize)..].to_vec() })
+    }
+
+    pub fn set_logs(&mut self, name: &SandboxName, container: LogContainer, lines: Vec<String>) {
+        self.logs.insert((name.clone(), container), lines);
+    }
+
+    pub fn set_egress(&mut self, name: &SandboxName, decisions: Vec<EgressDecision>) {
+        self.egress.insert(name.clone(), decisions);
     }
 
     pub fn list(&self, selectors: &[LabelSelector]) -> Vec<Sandbox> {
@@ -644,7 +680,7 @@ impl Tenant {
                 }
                 Phase::Ready => {
                     let tasks: Vec<&Tsk> = self.tasks.values().filter(|t| t.spec.sandbox == s.name && t.sandbox_uid == s.uid).collect();
-                    let held = tasks.iter().any(|t| matches!(t.phase, TaskPhase::Delivered | TaskPhase::Working));
+                    let held = tasks.iter().any(|t| matches!(t.phase, TaskPhase::Queued | TaskPhase::Starting | TaskPhase::Delivered | TaskPhase::Working));
                     let waiting = tasks.iter().any(|t| t.phase == TaskPhase::Waiting);
                     let after = if waiting { idle.waiting_after } else { idle.after };
                     if !held && let Some(d) = after.duration() {
@@ -968,6 +1004,9 @@ impl Tenant {
             bundle: None,
         };
         self.tasks.insert(id.clone(), task);
+        // Work given to it: activity.
+        let name = self.tasks[id].spec.sandbox.clone();
+        self.sbx(&name).last_activity = now;
         self.emit_task(id, now);
         Ok((true, self.task(id)?))
     }

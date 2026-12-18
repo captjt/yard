@@ -20,8 +20,8 @@ use kube::{Api, api::PostParams};
 use serde_json::json;
 use yard_server::{ApiError, Backend, BundleIn, BundleOut, CursorPos, Principal, Upstream, cursor_expired, err};
 use yard_types::{
-    ErrorCode, EventPage, FileKey, FileStatus, LabelSelector, Phase, RepoName, RepoReceipt, Revision, Sandbox, SandboxList, SandboxName, SandboxPatch, SandboxSpec, Task, TaskId,
-    TaskList, TaskSpec, Template, TemplateName, VolumeChoice, api::GIT_BUNDLE, validate_files_size,
+    EgressList, ErrorCode, EventPage, FileKey, FileStatus, LabelSelector, LogContainer, LogLines, Phase, RepoName, RepoReceipt, Revision, Sandbox, SandboxList, SandboxName,
+    SandboxPatch, SandboxSpec, Task, TaskId, TaskList, TaskSpec, Template, TemplateName, VolumeChoice, api::GIT_BUNDLE, validate_files_size,
 };
 
 use crate::{
@@ -197,8 +197,9 @@ fn said(bytes: &[u8]) -> String {
 
 impl Ctl {
     /// The cancel: deckhand is told first, outside the lock, when the sandbox has a pod; then the
-    /// task is marked, whatever deckhand said.
-    async fn cancel(&self, t: &Tenant, id: &TaskId) -> Result<Task> {
+    /// task is marked, whatever deckhand said. Meanwhile the task work doesn't take deckhand's
+    /// `canceled` for a cancel in the sandbox.
+    async fn cancel(&self, t: &Arc<Tenant>, id: &TaskId) -> Result<Task> {
         let (uid, ip) = self
             .read(t, |st, _| {
                 let r = st.tasks.get(id).ok_or_else(|| tasks::not_found(id))?;
@@ -208,6 +209,7 @@ impl Ctl {
             .await?
             .unzip();
         let Some(uid) = uid else { return self.read(t, |st, _| st.task(id)).await };
+        let _canceling = t.canceling(&uid);
         let reached = match ip.flatten().map(|(name, sandbox)| t.pod(&name).and_then(|p| p.ip).map(|ip| deckhand::At { ip, sandbox })) {
             None => None,
             Some(None) => Some(false),
@@ -414,6 +416,14 @@ impl Backend for Ctl {
         self.pass(who, name, to, req).await.unwrap_or_else(|e| e.into_response())
     }
 
+    async fn logs(&self, who: &Principal, name: &SandboxName, container: LogContainer, tail: u32) -> Result<LogLines> {
+        self.container_log(&*self.tenant_of(who)?, name, container, tail).await
+    }
+
+    async fn egress(&self, who: &Principal, name: &SandboxName, tail: u32) -> Result<EgressList> {
+        self.egress_decisions(&*self.tenant_of(who)?, name, tail).await
+    }
+
     async fn put_repo(&self, who: &Principal, name: &SandboxName, repo: &RepoName, bundle: BundleIn) -> Result<RepoReceipt> {
         let t = self.tenant_of(who)?;
         let uid = self.wake_and_hold(&t, name, "put a repository in", ErrorCode::WrongPhase).await?;
@@ -532,12 +542,20 @@ impl Backend for Ctl {
             .await
             .map_err(|_| err(ErrorCode::Unavailable, format!("deckhand didn't start the bundle within {} s", BUNDLE_START_LIMIT.as_secs())))??;
         match r.status().as_u16() {
-            // The sandbox stays up while the bundle is read, up to TRANSFER_LIMIT.
-            200 => Ok(Some(BundleOut::capped(Body::new(r.into_body().map_frame(move |f| {
-                let _ = &transfer;
-                f
-            }))))),
+            200 => {
+                let length = r.headers().get(http::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+                // The sandbox stays up while the bundle is read, up to TRANSFER_LIMIT.
+                let body = Body::new(r.into_body().map_frame(move |f| {
+                    let _ = &transfer;
+                    f
+                }));
+                Ok(Some(match length {
+                    Some(n) => BundleOut::sized(body, n)?,
+                    None => BundleOut::capped(body),
+                }))
+            }
             204 => Ok(None),
+            413 => Err(BundleIn::too_large()),
             s => {
                 let (_, body) = small_answer(r).await?;
                 Err(err(ErrorCode::Unavailable, format!("deckhand answered {s}: {}", said(&body))))

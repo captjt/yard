@@ -215,6 +215,7 @@ and deadlines land when a timer runs rather than at the exact instant. See
 | `crates/yard-egress` | The sandboxes' only way out: an HTTPS proxy that lets each reach its template's hosts |
 | `crates/yard-fake` | API v0 over HTTP, in memory, for clients' tests: a library and a binary |
 | `crates/yard-conformance` | API v0's conformance suite, run through the API alone against the fake or a real Yard |
+| `crates/yard-cli` | `yard`, the command line, on API v0 alone |
 | `crates/yard-kind-hooks` | Dev only: the conformance suite's hooks for the local kind cluster |
 | `crates/yard-scripted` | Test only: `scripted`, a stand-in agent the suite moves from step to step on the local cluster |
 
@@ -222,25 +223,29 @@ And beside them:
 
 | Path | What |
 | --- | --- |
-| `deploy/crds.json` | Yard's four custom resources, generated from the controller's types (`UPDATE_CRDS=1 cargo test -p yard-controller crds_json`) |
-| `deploy/templates/` | Yard's own templates: `rex-claude` |
-| `deploy/kind/` | The local cluster: `up`, its manifests, the fixtures the conformance suite needs, and `check-tasks` |
-| `images/` | The images, from one Dockerfile: `yard-system` (the controller and the proxy) and `yard-base` (a sandbox: Rex, deckhand, Claude Code); and, test only, `yard-fixture` (`yard-base` with `scripted`) |
-| `scripts/` | `ci` (every gate), `check-words`, `check-docs`, and `yard`, a small command line for the local cluster |
+| `charts/yard/` | The Helm chart: the controller, the egress proxy, `rex-claude`, and each tenant. Its `crds/` hold Yard's four custom resources, generated from the controller's types (`UPDATE_CRDS=1 cargo test -p yard-controller crds`) |
+| `deploy/kind/` | The local cluster: `up`, which installs the chart with `values.yaml`; the fixtures the conformance suite needs; and `check-tasks` and `check-cli` |
+| `images/` | The images, from one Dockerfile, for amd64 and arm64: `yard-system` (the controller, the proxy and deckhand), `yard-base` (a sandbox: Rex, Claude Code) and `yard-fake`; and, test only, `yard-fixture` (`yard-base` with `scripted`) |
+| `scripts/` | `ci` (every gate), `check-words`, `check-docs`, `check-chart`, `release` and `install.sh`; and `yard`, the command line pointed at the local cluster |
 | `bench/` | A build benchmark under runc and gVisor |
 
 ## Images
 
-`images/Dockerfile` builds two images for `linux/arm64`, from the repository root:
+`images/Dockerfile` builds Yard's images for `linux/amd64` and `linux/arm64`, from the
+repository root (`--platform` for another CPU than the machine's):
 
 ```sh
 docker build -t yard-system:dev --target system -f images/Dockerfile .
 docker build -t yard-base:dev -f images/Dockerfile .
+docker build -t yard-fake:dev --target fake -f images/Dockerfile .
 docker build -t yard-fixture:dev -f images/fixture.Dockerfile .   # test only, after yard-base
 ```
 
-- `yard-system`: `yard-controller` and `yard-egress`, on Debian slim, as uid 65532.
-- `yard-base`: a sandbox. Rex (pinned, checked against its published SHA-256), deckhand, git,
-  Node.js, ripgrep, and Claude Code (pinned, its updater off), as the user `agent` (uid 1000) with
-  its home on the sandbox's volume.
+- `yard-system`: `yard-controller`, `yard-egress` and deckhand, on Debian slim. The controller
+  and the proxy run as uid 65532; the controller adds deckhand from this image to every
+  sandbox's pod, where it runs as the agent's uid.
+- `yard-base`: a sandbox. Rex (pinned, checked against its published SHA-256), git, Node.js,
+  ripgrep, and Claude Code (pinned, its updater off), as the user `agent` (uid 1000) with its
+  home on the sandbox's volume.
+- `yard-fake`: `yard-fake` alone, for clients' tests: the API on 7400, its control surface on 7401.
 - `yard-fixture`: `yard-base` with `scripted`, the test agent. No image Yard ships carries it.

@@ -154,6 +154,8 @@ curl -sS $Y/v1/sandboxes/sb1 -H @.tmp/auth | jq -c '{phase, reason}'
 | `POST /control/tenants/{tenant}/tasks/{id}/agent` `{"step": S}` | Its agent goes `working`, `waiting`, `idle` (back at an empty prompt) or `error` |
 | `POST /control/tenants/{tenant}/tasks/{id}/survives-restart` `{"survives": B}` | Whether a waiting agent is still there after its pod is replaced |
 | `PUT /control/tenants/{tenant}/tasks/{id}/commits` (a git bundle) | What its bundle route answers |
+| `PUT /control/tenants/{tenant}/sandboxes/{name}/logs/{container}` `{"lines": […]}` | What its logs route answers for that container |
+| `PUT /control/tenants/{tenant}/sandboxes/{name}/egress` `{"decisions": […]}` | What its egress route answers |
 
 [Tasks](tasks.md) walks a task through every one of its phases with these.
 
@@ -171,6 +173,7 @@ cluster has:
 | The gateway | Answers itself, with JSON saying what reached it | Passes the request to Rex or deckhand |
 | Repositories | Reads a bundle's header and gives a receipt; nothing is fetched | deckhand checks the bundle and fetches it with git |
 | A task's agent | Does what the config or the control surface says | A real agent, read off its screen |
+| Logs and egress | What the control surface put there | The pod's log, and the egress proxy's decisions |
 | Idle | Only the gateway, tasks, repositories put in, and `touch` count | Also what deckhand sees: clients, agents, foreground programs, probes |
 | `GET /healthz` | 401 or 404, like any path not in the API | 200, with no token |
 | Tenants | `yard` and `other` | Named after their namespaces |
@@ -191,12 +194,12 @@ lists each case with its groups and what it checks:
 
 | Group | Cases | Need |
 | --- | --- | --- |
-| `core` | 147 | The API alone |
+| `core` | 148 | The API alone |
 | `timing` | 18 | Time to pass, or a clock to move: idle, `release_after`, `ttl`, retention |
 | `agent` | 10 | An agent the suite can move from step to step |
 | `faults` | 8 | Pods killed, sandboxes deleted outside the API, a failed start, a restart |
 
-A case can be in two groups, so the counts add up to more than its 180 cases.
+A case can be in two groups, so the counts add up to more than its 181 cases.
 
 **Against a fake**, every case runs, in about 15 seconds, since the fake's clock jumps:
 

@@ -23,22 +23,27 @@ Yard's first version.
 - Tasks: a prompt for an agent in a sandbox, delivered at most once, `done` only after the agent
   was seen working; waiting across a pause; cancel.
 - Repositories in, as git bundles; a task's commits out, as a git bundle.
+- A sandbox's container logs, and what its egress proxy let it reach and refused.
 - Tokens with `read`, `manage` and `attach` scopes, one tenant each.
 
 **On Kubernetes**:
 
 - `yard-controller`: API v0, the gateway, admission, idle and tasks, in one process, with its
-  records in four custom resources (`deploy/crds.json`); and `token create`.
+  records in four custom resources; and `token create`.
 - `yard-egress`: the sandboxes' only way out, to the HTTPS hosts their template allows.
 - `deckhand`: beside Rex in every sandbox; delivers tasks, takes repositories, reports activity.
-- The images `yard-system` and `yard-base` (Rex and Claude Code), for linux/arm64, and the template
-  `rex-claude`.
+- A Helm chart, `charts/yard`: the controller, the egress proxy, the template `rex-claude`, and
+  each tenant with its walls. Tenants outlive an uninstall.
+- The images `yard-system` (the controller, the proxy and deckhand), `yard-base` (Rex and Claude
+  Code) and `yard-fake`, for linux/amd64 and linux/arm64.
 
-**For clients and tests**:
+**For people, clients and tests**:
 
+- `yard`: the command line, on API v0 alone: sandboxes, tasks, code in and out, and a sandbox's
+  Rex, logs and egress.
 - `yard-fake`: API v0 in memory, as a program and a Rust library, with a control surface for the
   clock, agents and faults.
-- `yard-conformance`: 180 cases, run against `yard-fake` or a real Yard.
+- `yard-conformance`: 181 cases, run against `yard-fake` or a real Yard.
 - `yard-types`: API v0's types and checks, in Rust.
 
 Not yet tried: a cloud cluster, another CNI, an outage of the Kubernetes API, scale, IPv6, and a

@@ -1,6 +1,6 @@
 [package]
 name = "yard-fake"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 publish.workspace = true
 description = "Yard API v0 over HTTP, in memory: for clients' tests, and for the conformance suite to hold to the contract"

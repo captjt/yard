@@ -1,0 +1,34 @@
+[package]
+name = "yard-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "yard: the command line for a Yard, through API v0 and nothing else"
+
+[[bin]]
+name = "yard"
+path = "src/main.rs"
+
+[dependencies]
+bytes = "1.12.2"
+clap = { version = "4.6.8", features = ["derive", "wrap_help"] }
+clap_complete = "4.6.12"
+futures-util = "0.3.34"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["server", "http1"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+# reqwest 0.12, not the workspace's 0.13: TLS is the CLI's alone. Cargo unifies a package's
+# features across a workspace build, and 0.13's rustls without a provider would reach every other
+# crate's client and panic there. 0.12's rustls brings ring, as the rest of the workspace uses.
+reqwest = { version = "0.12.28", default-features = false, features = ["json", "stream", "rustls-tls-native-roots"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "time"] }
+tokio-util = { version = "0.7.20", features = ["io"] }
+toml = "1.0.3"
+url = "2.5.9"
+uuid = { version = "1.29.3", features = ["v4"] }
+yard-types = { path = "../yard-types" }
+
+[dev-dependencies]
+yard-fake = { path = "../yard-fake" }

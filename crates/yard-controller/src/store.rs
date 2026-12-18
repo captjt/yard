@@ -487,6 +487,14 @@ impl<'a> Tx<'a> {
 
     /// A start, from the template as it is now: one that's gone or no longer allowed fails it.
     pub(crate) fn start(&mut self, name: &SandboxName, kind: SandboxEventType, reason: &str) {
+        if let Some(why) = self.begin_start(name, kind, reason) {
+            self.fail_start(name, reasons::START_FAILED, &why);
+        }
+    }
+
+    /// A start's first move: `starting`, on a new generation. Why its template refuses it, if it
+    /// does: the caller fails the start, after anything that has to come first.
+    fn begin_start(&mut self, name: &SandboxName, kind: SandboxEventType, reason: &str) -> Option<String> {
         let template = self.rec(name).spec.template.clone();
         let refused = self.rules.usable(&template).err();
         let now = self.now;
@@ -502,9 +510,7 @@ impl<'a> Tx<'a> {
         s.pod_uid = None;
         self.step(name, Some(kind));
         self.tasks_follow(name);
-        if let Some(why) = refused {
-            self.fail_start(name, reasons::START_FAILED, &why);
-        }
+        refused
     }
 
     fn enqueue(&mut self, name: &SandboxName, kind: SandboxEventType, reason: &str) {
@@ -595,8 +601,13 @@ impl<'a> Tx<'a> {
     /// Its pod died, or went: `starting` again on a new pod, its generation raised. A task its
     /// agent was on is cut off.
     pub fn restart(&mut self, name: &SandboxName) {
-        self.start(name, SandboxEventType::Starting, reasons::RESTARTED);
+        let refused = self.begin_start(name, SandboxEventType::Starting, reasons::RESTARTED);
+        // Cut off with its pod, even if the start then fails for its template: that fails only
+        // what its agent didn't have.
         self.interrupt_tasks(name);
+        if let Some(why) = refused {
+            self.fail_start(name, reasons::START_FAILED, &why);
+        }
     }
 
     /// The record goes, its retention over.

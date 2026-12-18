@@ -52,7 +52,7 @@ template chooses the images; the controller sets everything below, and a templat
 
 A client's labels and annotations never reach a pod or any other Kubernetes object, so no
 client can label its way into a network policy. A client can't set `YARD_*` or the proxy
-variables in a sandbox's environment.
+variables in a sandbox's environment, nor `REX_*`, which say how Rex runs there.
 
 ## Egress
 
@@ -86,8 +86,9 @@ any other pod.
 The controller's only access across the cluster is reading `YardTemplate`s and `YardTenant`s; the
 egress proxy's, reading `YardTenant`s. Each tenant's namespace gives them a Role of its own: the
 controller manages its records, `Sandbox` objects, volumes, Secrets and network policies there,
-and reads its pods; the proxy only reads its pods. In Yard's own namespace the controller can read
-Secrets (its tokens) and hold its Lease. It can't read a Secret in any other namespace, and can't
+and reads its pods and their logs; the proxy only reads its pods. In Yard's own namespace the
+controller can read Secrets (its tokens), read pods and their logs (the egress proxy's
+decisions), and hold its Lease. It can't read a Secret in any other namespace, and can't
 make a token itself: tokens are minted from outside, with the operator's own access.
 
 ## Tokens and scopes
@@ -168,10 +169,12 @@ would anyone's.
 | Labels, annotations, env, the spec | The `YardSandbox` in the tenant's namespace | Whoever can read it in Kubernetes; `read` tokens |
 | A task's prompt | The `YardTask` in the tenant's namespace, until 7 days after it finished | The same |
 | Conversations, code, Rex's sessions | The sandbox's volume | Anyone with `attach` or `manage` on the sandbox, and whoever can read the volume |
+| What Rex and deckhand log | The pod's log, while the pod is there | `attach` tokens; whoever can read pod logs there |
+| Where a sandbox reached, and was refused | The egress proxy's log: host, port, bytes, never a path | `read` tokens; whoever can read pod logs in Yard's namespace |
 
 Yard encrypts none of this itself: at rest it's as safe as the cluster's etcd and storage. Yard
-puts no tokens, no file contents and no prompts in its logs (but see the egress proxy's, below). That was checked on the local cluster by
-searching the controller's and the proxy's logs, every `YardSandbox`, and every Kubernetes event
+puts no tokens, no file contents and no prompts in its logs. That was checked on the local cluster
+by searching the controller's and the proxy's logs, every `YardSandbox`, and every Kubernetes event
 for the tokens, their secrets, the files' contents and `Bearer`.
 
 ## What isn't protected
@@ -200,8 +203,6 @@ These are true of v0 by design, or not yet built:
 - **No rate limits.** A template's `max` caps a tenant's sandboxes, but nothing limits requests or
   tasks.
 - **No audit log.** The controller logs what it does to sandboxes, not who asked.
-- **A refused plain-HTTP request is logged whole.** yard-egress logs the URL it refused, query
-  string included. A secret an agent puts in such a URL ends up in the proxy's log.
 - **The test hooks take no token.** `yard-fake`'s control surface and `yard-kind-hooks` are for
   tests on one machine, on loopback. Never expose either.
 

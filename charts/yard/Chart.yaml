@@ -1,0 +1,10 @@
+apiVersion: v2
+name: yard
+description: Sandboxes for coding agents on Kubernetes, each a Rex server, behind one API.
+type: application
+# Yard's version, from the workspace's Cargo.toml: scripts/ci checks the two are the same.
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.30.0-0"
+sources:
+  - https://github.com/captjt/yard

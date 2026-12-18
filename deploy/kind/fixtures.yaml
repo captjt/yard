@@ -14,6 +14,7 @@
 #   basic-gvisor: basic, under gVisor
 #   idle-rules: idle after 1m; Rex clients named `rex` (the rex CLI) don't count, and a probe
 #     on port 7400 in the pod is asked (deploy/kind/check-tasks starts one when it needs it)
+#   sessions-3: basic, with Rex allowing 3 sessions at once (REX_MAX_SESSIONS, the template's)
 #
 # The templates are one List, so they can share one spec (YAML anchors stay within a document).
 # Also here, for checking egress: the namespace yard-fixtures, with an echo server.
@@ -43,6 +44,19 @@ items:
       volume: { size: 64Mi }
       egress:
         hosts: [example.com]
+  - apiVersion: yard.dev/v1alpha1
+    kind: YardTemplate
+    metadata: { name: sessions-3 }
+    spec:
+      <<: *fixture
+      containers:
+        - name: rex
+          image: yard-fixture:dev
+          image_pull_policy: Never
+          env: [{ name: REX_MAX_SESSIONS, value: "3" }]
+          resources:
+            requests: { cpu: 10m, memory: 64Mi }
+            limits: { memory: 512Mi }
   - apiVersion: yard.dev/v1alpha1
     kind: YardTemplate
     metadata: { name: small }

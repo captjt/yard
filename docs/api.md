@@ -21,6 +21,7 @@ that differ from run to run (times, uids, revisions, cursors) will differ when y
 - [Events and cursors](#events-and-cursors)
 - [Tasks, repositories and bundles](#tasks-repositories-and-bundles)
 - [The gateway](#the-gateway)
+- [Logs and egress](#logs-and-egress)
 - [Errors](#errors)
 - [Durations](#durations)
 - [Names](#names)
@@ -457,6 +458,38 @@ curl -sS -H @.tmp/auth-read $Y/s/sb5/api/control
 {"error":{"code":"forbidden","message":"this route needs the attach scope"}}
 ```
 
+## Logs and egress
+
+Two reads for a person looking into a sandbox: a container's log, and what the egress proxy
+decided about it. Neither is in the conformance suite.
+
+`GET /v1/sandboxes/{name}/logs` gives the last lines of `rex` (the default) or `deckhand`
+(`?container=`), from its pod as it is now, oldest first: `tail` lines (200 by default, at most
+5000), and at most 1 MiB. It needs `attach`, since a container's log can hold what was on a
+screen. A sandbox with no pod (queued, paused, released or failed) answers 409 `wrong_phase`,
+carrying the sandbox; this route doesn't wake one.
+
+`GET /v1/sandboxes/{name}/egress` gives the egress proxy's last decisions about the sandbox,
+oldest first, as many as `tail`: each a time, a `verdict` (`allowed`, `denied`, or `failed`:
+allowed, but the host couldn't be reached), a host and a port, a refusal's `reason`, and the
+bytes each way. Never a path. It needs `read`, and goes back only as far as the proxy's log
+still holds.
+
+On the fake, both answer what its control surface last put there:
+
+```sh fake
+C=http://127.0.0.1:7401
+curl -sS -X PUT $C/control/tenants/yard/sandboxes/sb5/logs/rex -H 'content-type: application/json' -d '{"lines": ["rex: listening", "rex: client attached"]}' -o /dev/null
+curl -sS -H @.tmp/auth "$Y/v1/sandboxes/sb5/logs?tail=1" | jq -c
+curl -sS -X PUT $C/control/tenants/yard/sandboxes/sb5/egress -H 'content-type: application/json' -d '{"decisions": [{"at": "2026-01-01T00:00:00Z", "verdict": "denied", "host": "example.com", "port": 443, "reason": "not one of its template'"'"'s hosts"}]}' -o /dev/null
+curl -sS -H @.tmp/auth $Y/v1/sandboxes/sb5/egress | jq -c
+```
+
+```json output
+{"sandbox":"sb5","container":"rex","generation":2,"lines":["rex: client attached"]}
+{"sandbox":"sb5","decisions":[{"at":"2026-01-01T00:00:00Z","verdict":"denied","host":"example.com","port":443,"reason":"not one of its template's hosts"}]}
+```
+
 ## Errors
 
 Every error is `{"error": {"code": "…", "message": "…"}}`. A 409 or 412 about a sandbox or a task
@@ -533,7 +566,7 @@ curl -sS -H @.tmp/auth -X PUT $Y/v1/sandboxes/sb6 -d '{"template": "basic", "idl
 | A file's key | Lowercase letters, digits, `-`, `_` and `.`; starting and ending with a letter or digit; at most 63 |
 | A label or annotation key | Kubernetes' rule: an optional DNS prefix and `/`, then at most 63 letters, digits, `-`, `_` and `.`. Keys under `yard.dev/` are Yard's |
 | A label's value | Empty, or at most 63 letters, digits, `-`, `_` and `.`, starting and ending with a letter or digit |
-| An environment variable's name | Letters, digits and `_`, not starting with a digit; at most 128. `YARD_*` and the proxy variables are Yard's |
+| An environment variable's name | Letters, digits and `_`, not starting with a digit; at most 128. `YARD_*` and the proxy variables are Yard's, `REX_*` the template's |
 | An agent's name | Lowercase letters, digits and `-`, starting with a letter; at most 32 |
 
 A sandbox's name is the name of its pod and Kubernetes objects, which is why it's so narrow.

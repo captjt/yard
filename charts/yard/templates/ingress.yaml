@@ -1,0 +1,32 @@
+{{- with .Values.api.ingress }}
+{{- if .enabled }}
+{{- if not .host }}{{ fail "api.ingress.host: the name the API answers to" }}{{ end }}
+{{- if not .tlsSecretName }}{{ fail "api.ingress.tlsSecretName: the API's tokens need TLS in front of it" }}{{ end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: yard
+  namespace: {{ $.Release.Namespace }}
+  labels: {{- include "yard.labels" $ | nindent 4 }}
+  {{- with .annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  tls:
+    - hosts: [{{ .host | quote }}]
+      secretName: {{ .tlsSecretName }}
+  rules:
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: yard
+                port: { name: http }
+{{- end }}
+{{- end }}

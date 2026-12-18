@@ -154,15 +154,17 @@ pub fn validate_annotations(annotations: &Annotations) -> Result<(), ValidationE
     Ok(())
 }
 
-/// Whether an environment variable is Yard's to set: `YARD_*`, and the proxy settings that keep a
-/// sandbox's traffic going through its egress proxy.
+/// Whether an environment variable is out of a client's reach: `YARD_*` and the proxy settings
+/// that keep a sandbox's traffic going through its egress proxy (Yard's), and `REX_*`, which say
+/// how Rex runs in the sandbox (its session limit, its config and resume trust rules, its
+/// listener): the operator's, through the template.
 pub fn is_reserved_env(name: &EnvName) -> bool {
     let upper = name.as_str().to_ascii_uppercase();
-    upper.starts_with("YARD_") || matches!(upper.as_str(), "HTTP_PROXY" | "HTTPS_PROXY" | "NO_PROXY" | "ALL_PROXY")
+    upper.starts_with("YARD_") || upper.starts_with("REX_") || matches!(upper.as_str(), "HTTP_PROXY" | "HTTPS_PROXY" | "NO_PROXY" | "ALL_PROXY")
 }
 
 /// A sandbox's environment: at most [`MAX_ENV`] variables, values at most 4 KiB, 32 KiB in all
-/// (413 past either), and none of Yard's own.
+/// (413 past either), and none of Yard's own or Rex's ([`is_reserved_env`]).
 pub fn validate_env(env: &Env) -> Result<(), ValidationError> {
     if env.len() > MAX_ENV {
         return Err(ValidationError::new("env", format!("{} variables; the most is {MAX_ENV}", env.len())));
@@ -170,7 +172,8 @@ pub fn validate_env(env: &Env) -> Result<(), ValidationError> {
     let mut total = 0;
     for (k, v) in env {
         if is_reserved_env(k) {
-            return Err(ValidationError::new("env", format!("{k} is Yard's to set")));
+            let whose = if k.as_str().to_ascii_uppercase().starts_with("REX_") { "the template's" } else { "Yard's" };
+            return Err(ValidationError::new("env", format!("{k} is {whose} to set")));
         }
         if v.len() > MAX_ENV_VALUE_BYTES {
             return Err(ValidationError::too_large("env", format!("{k} is {} bytes; the most is {MAX_ENV_VALUE_BYTES}", v.len())));
@@ -235,6 +238,11 @@ mod tests {
         let mut e = Env::new();
         e.insert("https_proxy".parse().unwrap(), "x".into());
         assert!(validate_env(&e).is_err());
+        // How Rex runs is the template's: a client's REX_* is refused, saying whose it is.
+        let e: Env = [("REX_MAX_SESSIONS".parse().unwrap(), "30".to_string())].into_iter().collect();
+        assert!(validate_env(&e).unwrap_err().to_string().contains("the template's"));
+        let e: Env = [("REXX".parse().unwrap(), "x".to_string())].into_iter().collect();
+        assert!(validate_env(&e).is_ok(), "only REX_ is Rex's");
         assert!(validate_files_size(MAX_FILES_TOTAL_BYTES).is_ok());
         assert!(validate_files_size(MAX_FILES_TOTAL_BYTES + 1).unwrap_err().too_large);
     }

@@ -65,9 +65,9 @@ A template's change reaches a sandbox at its next start, never a running pod. A 
 removed, or no longer allowed, leaves running sandboxes alone and fails their next start. A
 lowered `max` stops nothing that's running.
 
-Yard ships one template, `rex-claude`: Rex with Claude Code, under gVisor
-([`deploy/templates/rex-claude.yaml`](../deploy/templates/rex-claude.yaml)). Writing your own is
-in [operating Yard](operating.md#writing-a-template).
+Yard ships one template with its chart, `rex-claude`: Rex with Claude Code, under gVisor
+([`charts/yard/templates/rex-claude.yaml`](../charts/yard/templates/rex-claude.yaml)). Writing
+your own is in [operating Yard](operating.md#writing-a-template).
 
 ## Tenant
 
@@ -279,7 +279,7 @@ A sandbox's spec carries four kinds of data, each for one purpose:
   its key and a revision.
 - **Env** is for values that aren't secret. Yard sets `YARD_SANDBOX` (the sandbox's name) and the
   proxy variables; a client can't set `YARD_*`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` or
-  `ALL_PROXY`.
+  `ALL_PROXY`, nor `REX_*`, which say how Rex runs and are the template's.
 - **Labels** and **annotations** are the client's. Yard never interprets them and never copies
   them onto a pod or any Kubernetes object, so a client's label can't match a network policy.
   Keys under `yard.dev/` are Yard's own, and a client can't set them.

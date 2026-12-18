@@ -4,8 +4,8 @@
 # Task checks on the kind cluster that the conformance suite can't make through the API and its
 # hooks alone: a pod cut at each point of a task's life, a delivery cut short by a controller or
 # a deckhand restart, deckhand restarted under a task, a cancel that can't reach its agent, idle's
-# rules for clients and probes, a token without attach, and how long a new pod's `ready` waits on
-# the tasks that were waiting in the one before.
+# rules for clients and probes, a token without attach, how long a new pod's `ready` waits on
+# the tasks that were waiting in the one before, and a sandbox with more tasks than sessions.
 #
 #   deploy/kind/check-tasks [CHECK...]     every check, or the ones named
 #   deploy/kind/check-tasks --list
@@ -34,7 +34,7 @@ CHECKS=(
 	cut-before-delivery cut-while-typing cut-while-working cut-while-waiting cut-as-it-finishes
 	deliver-controller-restart deliver-deckhand-restart deckhand-restart-working deckhand-restart-waiting
 	cancel-unreachable idle-ignored-client idle-probe-busy idle-probe-silent waiting-after-only-while-waiting
-	manage-without-attach settle-times
+	manage-without-attach settle-times agent-dies-mid-turn agent-runs-a-tool sessions
 )
 
 # ---------------------------------------------------------------- helpers
@@ -134,6 +134,17 @@ wait_journal() { # NAME UID STATE SECS
 		sleep 0.5
 	done
 	return 1
+}
+rex_in() { in_pod "$1" rex "rex --autostart=false -S unix:///run/rex/server.sock $2"; }
+rex_block() { # SANDBOX TASK METHOD: a terminal method on the task's pane, its JSON
+	local sp
+	api GET "/v1/tasks/$2"
+	sp=$(field '"{\"session_id\":\"\(.session)\",\"block_id\":\"\(.pane)\",\"args\":{}}"')
+	rex_in "$1" "api call com.superlogical.terminal.$3 '$sp'"
+}
+statuses() { rex_block "$1" "$2" program_status | jq -c '[.records[]? | .state]'; }
+in_front() { # SANDBOX TASK: Rex's foreground, and what's between it and the terminal's program
+	rex_block "$1" "$2" process | jq -r '"\(.foreground.name // "-") under [\([.ancestors[]?.name] | join(", "))]"'
 }
 delivered_task() { # SANDBOX TEMPLATE TASK: a sandbox, and a task delivered in it
 	sandbox "$1" "$2" && task "$3" "$1" && wait_task "$3" delivered 90
@@ -471,9 +482,10 @@ manage-without-attach() {
 }
 
 # How long a new pod's `ready` waits on the earlier pod's waiting task: under runc and gVisor, for
-# an agent that comes back blocked and one that doesn't come back.
+# an agent that comes back blocked (the task stays waiting) and one that doesn't come back (it's
+# interrupted); never past the 30 s cap, and no wait at all when no task was waiting.
 settle-times() {
-	local c=${FUNCNAME[0]} tpl n t back out=()
+	local c=${FUNCNAME[0]} tpl n t back out=() ms want
 	for tpl in basic basic-gvisor; do
 		for back in yes no; do
 			n=$(name "17${tpl: -1}$back")
@@ -484,9 +496,101 @@ settle-times() {
 				api POST "/v1/sandboxes/$n/resume" && wait_sandbox "$n" ready 240 || { fail "$c" "pause and resume $tpl"; return; }
 			out+=("$tpl, agent back $back: $(settle_ms "$n"), task $(phase_of "$t")")
 			say "  $c: ${out[${#out[@]} - 1]}"
+			ms=$(settle_ms "$n")
+			ms=${ms%% *}
+			want="waiting -"
+			[[ $back == no ]] && want="failed interrupted"
+			[[ $(phase_of "$t") == "$want" ]] || { fail "$c" "$tpl, agent back $back: the task is $(phase_of "$t"), not $want"; return; }
+			[[ $ms =~ ^[0-9]+$ ]] && ((ms <= 31000)) || { fail "$c" "$tpl, agent back $back: settled in '$ms' ms, not within the 30 s cap"; return; }
 		done
 	done
+	n=$(name 17none)
+	sandbox "$n" basic && api POST "/v1/sandboxes/$n/pause" && wait_sandbox "$n" paused 120 &&
+		api POST "/v1/sandboxes/$n/resume" && wait_sandbox "$n" ready 240 || { fail "$c" "pause and resume, no task"; return; }
+	[[ -z $(settle_ms "$n") ]] || { fail "$c" "no task waiting, yet ready waited: $(settle_ms "$n")"; return; }
+	pass "$c" "$(printf '%s; ' "${out[@]}")none waiting: no wait"
+}
+
+# The agent killed mid-turn (SIGKILL, as an OOM kill would be): its task ends interrupted, not
+# working for good. Under runc, where Rex sees what runs in front, within seconds; under gVisor,
+# where it can't, once the screen and status have been still for deckhand's STALL (10 minutes).
+agent-dies-mid-turn() {
+	local c=${FUNCNAME[0]} tpl n t limit s out=()
+	for tpl in basic basic-gvisor; do
+		n=$(name "18${tpl: -1}")
+		t=$n-t
+		delivered_task "$n" "$tpl" "$t" && agent "$t" working && wait_task "$t" working 60 || { fail "$c" "setup $tpl"; return; }
+		say "  $c: $tpl before the kill: status $(statuses "$n" "$t"), in front $(in_front "$n" "$t")"
+		# shellcheck disable=SC2016 # expanded in the pod
+		in_pod "$n" rex 'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = scripted ] && kill -KILL "${p#/proc/}"; done; true' || { fail "$c" "kill $tpl"; return; }
+		s=$(date +%s)
+		# Does Rex drop the dead agent's status? (Records go about 2 s after their process exits.)
+		sleep 4
+		say "  $c: $tpl 4 s after: status $(statuses "$n" "$t"), in front $(in_front "$n" "$t")"
+		limit=60
+		[[ $tpl == basic-gvisor ]] && limit=$((11 * 60))
+		wait_task "$t" failed "$limit" || { fail "$c" "$tpl: $(phase_of "$t") after $(($(date +%s) - s)) s"; return; }
+		[[ $(phase_of "$t") == "failed interrupted" ]] || { fail "$c" "$tpl: $(phase_of "$t")"; return; }
+		api GET "/v1/tasks/$t"
+		out+=("$tpl: failed interrupted in $(($(date +%s) - s)) s ($(field '.message // "-"'))")
+		say "  $c: ${out[${#out[@]} - 1]}"
+	done
 	pass "$c" "$(printf '%s; ' "${out[@]}")"
+}
+
+# An agent at work with a program of its own in front (a child in its process group, as a tool, a
+# pager or an editor is): Rex names that program in front, and the agent above it. The task stays
+# working, under runc where Rex sees the foreground and under gVisor where it doesn't, then ends
+# done.
+agent-runs-a-tool() {
+	local c=${FUNCNAME[0]} tpl n t out=() front
+	for tpl in basic basic-gvisor; do
+		n=$(name "20${tpl: -1}")
+		t=$n-t
+		delivered_task "$n" "$tpl" "$t" && agent "$t" working && agent "$t" child || { fail "$c" "setup $tpl: $(phase_of "$t")"; return; }
+		front=$(in_front "$n" "$t")
+		sleep 20
+		[[ $(phase_of "$t") == "working -" ]] || { fail "$c" "$tpl: with $front, the task is $(phase_of "$t")"; return; }
+		agent "$t" idle || { fail "$c" "$tpl: then $(phase_of "$t")"; return; }
+		out+=("$tpl: in front $front, working after 20 s, then $(phase_of "$t")")
+		say "  $c: ${out[${#out[@]} - 1]}"
+	done
+	pass "$c" "$(printf '%s; ' "${out[@]}")"
+}
+
+# More tasks than sessions. The sandbox's Rex allows 3 (its template, sessions-3, says so), and a person
+# holds one. Four tasks one after another all finish: each finished task's session is closed when
+# the next needs its room. Then two at once (the room there is) wait on a person, and a third
+# fails at once, saying the sandbox has 3 sessions and all are in use. The person's is never closed.
+sessions() {
+	local c=${FUNCNAME[0]} n i t person live x
+	n=$(name 19)
+	MADE+=("$n")
+	api PUT "/v1/sandboxes/$n" '{"template":"sessions-3"}'
+	[[ $code == 201 ]] && wait_sandbox "$n" ready 180 || { fail "$c" "setup: $code $(cat "$BODY")"; return; }
+	# A client can't say how Rex runs: that's the template's.
+	MADE+=("$n-env")
+	api PUT "/v1/sandboxes/$n-env" '{"template":"basic","env":{"REX_MAX_SESSIONS":"30"}}'
+	[[ $code == 400 ]] || { fail "$c" "a client's REX_MAX_SESSIONS: $code $(cat "$BODY")"; return; }
+	person=$(rex_in "$n" "session new person --json" | jq -r '.session_id // empty')
+	[[ -n $person ]] || { fail "$c" "a person's session"; return; }
+	for i in 1 2 3 4; do
+		t=$n-t$i
+		task "$t" "$n" && wait_task "$t" delivered 90 && agent "$t" working && agent "$t" idle || { fail "$c" "task $i of 4 one after another: $(phase_of "$t")"; return; }
+	done
+	for i in 1 2; do
+		t=$n-w$i
+		task "$t" "$n" && wait_task "$t" delivered 90 && agent "$t" working && agent "$t" waiting || { fail "$c" "task $i of 2 at once: $(phase_of "$t")"; return; }
+	done
+	x=$n-x
+	task "$x" "$n" && wait_task "$x" failed 60 || { fail "$c" "one too many: $(phase_of "$x")"; return; }
+	[[ $(phase_of "$x") == "failed sandbox_full" ]] || { fail "$c" "one too many: $(phase_of "$x")"; return; }
+	api GET "/v1/tasks/$x"
+	[[ $(field .message) == "its sandbox has 3 sessions and all are in use"* ]] || { fail "$c" "its message: $(field .message)"; return; }
+	live=$(rex_in "$n" "session ls --json" | jq -r '[.. | .session_id? // empty] | unique | join(" ")')
+	[[ " $live " == *" $person "* ]] || { fail "$c" "the person's session was closed: $live"; return; }
+	for i in 1 2; do [[ $(phase_of "$n-w$i") == "waiting -" ]] || { fail "$c" "w$i: $(phase_of "$n-w$i")"; return; }; done
+	pass "$c" "4 tasks through 2 free sessions all done; 2 at once waiting, the third failed sandbox_full: $(field .message); the person's session kept"
 }
 
 # ---------------------------------------------------------------- main

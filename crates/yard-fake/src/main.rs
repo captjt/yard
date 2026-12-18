@@ -13,7 +13,7 @@ use std::{net::SocketAddr, process::ExitCode};
 use yard_fake::{Config, Fake};
 
 fn usage() -> ExitCode {
-    eprintln!("usage: yard-fake [--api ADDR] [--control ADDR] [--config FILE]\n  defaults: --api 127.0.0.1:7400 --control 127.0.0.1:7401, and the example config");
+    eprintln!("usage: yard-fake [--api ADDR] [--control ADDR] [--config FILE] | --version\n  defaults: --api 127.0.0.1:7400 --control 127.0.0.1:7401, and the example config");
     ExitCode::from(2)
 }
 
@@ -26,6 +26,10 @@ async fn main() -> ExitCode {
     while let Some(arg) = args.next() {
         let value = match arg.as_str() {
             "-h" | "--help" => return usage(),
+            "--version" => {
+                println!("yard-fake {}", env!("CARGO_PKG_VERSION"));
+                return ExitCode::SUCCESS;
+            }
             "--api" | "--control" | "--config" => match args.next() {
                 Some(v) => v,
                 None => return usage(),

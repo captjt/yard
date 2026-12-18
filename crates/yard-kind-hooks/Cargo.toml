@@ -1,6 +1,6 @@
 [package]
 name = "yard-kind-hooks"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 publish.workspace = true
 description = "Dev only: the conformance suite's control protocol for Yard on the local kind cluster"
