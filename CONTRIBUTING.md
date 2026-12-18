@@ -136,8 +136,9 @@ It makes the kind cluster `yard` with gVisor and agent-sandbox, builds and loads
 installs Yard through its chart (with `deploy/kind/values.yaml`: two tenants, `yard` and
 `yard-other`) and the conformance suite's fixtures, and mints tokens for them into
 `.tmp/kind/tokens/`. It's safe to run again; `--build` rebuilds the images, and `--images released`
-uses a release's instead. Everything stays in this repository (`.bin/`, `.kube/`, `.tmp/`) and in
-the cluster, never in `~/.kube/config`. The API listens on `127.0.0.1:7300` only.
+installs a release's instead: its images, chart and CRDs, at this checkout's version. Everything
+stays in this repository (`.bin/`, `.kube/`, `.tmp/`) and in the cluster, never in
+`~/.kube/config`. The API listens on `127.0.0.1:7300` only.
 
 The conformance suite against it, with `yard-kind-hooks` (dev only) for the hooks the cluster can
 offer:

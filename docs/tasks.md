@@ -90,6 +90,19 @@ no room, every session being an unfinished task's or a person's, fails at once (
 While a delivery is being retried (deckhand or Rex didn't answer), the task stays `starting`, and
 its `message` says why.
 
+**Answering an agent.** deckhand never types into a dialog, and neither does `yard say`. A task
+`waiting` on a person, or held `starting` at a dialog, is answered in the agent's own terminal:
+send the key its screen asks for (`yard screen SANDBOX --task ID` shows it) to the task's Rex
+session, which deckhand labels `task ID`:
+
+```sh
+yard rex sb1 send-key -s 'task t1' escape
+```
+
+or the same with `rex -S` on [`yard attach`](cli.md#reaching-a-sandbox)'s address. A held task is
+delivered once its agent is back at an empty prompt. A sign-in hasn't been answered this way yet:
+it wants a code pasted, not a key.
+
 A task also shows its sandbox's `uid` (`sandbox_uid`; a name can be made again after a delete),
 its sandbox's phase now (`sandbox_phase`), the Rex session and pane its agent runs in, and its
 branch.
