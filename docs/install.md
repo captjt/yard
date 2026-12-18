@@ -8,6 +8,7 @@ no other cluster has been tried yet. See [security](security.md#what-hasnt-been-
 
 - [What the cluster needs](#what-the-cluster-needs)
 - [The sandbox image](#the-sandbox-image)
+- [Checking a release](#checking-a-release)
 - [Installing the chart](#installing-the-chart)
 - [Reaching the API](#reaching-the-api)
 - [A first token](#a-first-token)
@@ -70,6 +71,24 @@ docker push registry.example.com/yard-base:0.1.0
 ```
 
 Either way, name it in your values, under `images.base`.
+
+## Checking a release
+
+A release signs each image it publishes, `yard-system`, `yard-fake` and `yard-base`, with cosign,
+keyless, from the release's own workflow run. To check one, give the release's version in the
+image and its tag in the identity: the tag is what ties the signature to that release, and an
+identity naming a branch is refused.
+
+```sh
+cosign verify ghcr.io/captjt/yard-system:0.1.0 \
+  --certificate-identity https://github.com/captjt/yard/.github/workflows/release.yml@refs/tags/v0.1.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Each image also carries, for each CPU, its build's provenance (SLSA v1) and an SBOM (SPDX),
+attached as BuildKit attestations. The chart and the release's files aren't signed: the release's
+`SHA256SUMS` has a checksum for each, the chart's `.tgz` among them, and `install.sh` checks what
+it downloads against it.
 
 ## Installing the chart
 

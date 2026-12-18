@@ -190,9 +190,12 @@ out, and a task there waits at its sign-in screen until someone signs in. A toke
 (`yard file sb1 token $HOME/.secrets/model-token`) takes effect after `yard pause` and
 `yard resume`. Signing in with a Claude
 account worked in the proof of concept before Yard, through Rex's app, but hasn't been tried with
-this version: run `claude` in one of the sandbox's terminals, choose to sign in with your account,
-open the address it shows in your browser, and type back the code you get. It needs a terminal you
-can type into, such as Rex's app on the address in step 5.
+this version past its first screen. In one of the sandbox's terminals, run `cd ~/work`, then
+`claude`: a terminal starts in your home folder, which Claude Code first asks whether you trust,
+while `~/work`, where tasks run, is trusted already. It opens saying it isn't logged in: type
+`/login`, choose to sign in with your account, open the address it shows in your browser, and type
+back the code you get. It needs a terminal you can type into, such as Rex's app on the address in
+step 5.
 
 ## 5. Its Rex
 
