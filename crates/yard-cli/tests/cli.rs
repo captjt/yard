@@ -368,8 +368,14 @@ async fn ls_get_pause_resume_rm() {
     assert!(r.stdout.contains("team=a") && r.stdout.contains("generation"), "{r:?}");
 
     assert!(h.yard(&["pause", "sb1"]).await.ok().stdout.contains("paused"));
-    let r = h.yard(&["resume", "sb1", "--wait"]).await.ok();
+    let r = h.yard(&["resume", "sb1", "--wait", "--timeout", "30s"]).await.ok();
     assert!(r.stderr.contains("ready") && r.stdout.contains("ready"), "{r:?}");
+    // --timeout is for --wait; with it, resume gives up as up does.
+    assert_eq!(h.yard(&["resume", "sb1", "--timeout", "30s"]).await.code, 2);
+    h.yard(&["up", "stuck1", "--template", "stuck", "--no-wait"]).await.ok();
+    h.yard(&["pause", "stuck1"]).await.ok();
+    let r = h.yard(&["resume", "stuck1", "--wait", "--timeout", "2s"]).await;
+    assert!(r.code == 5 && r.stderr.contains("gave up waiting: stuck1 is still starting"), "{r:?}");
 
     // rm needs the choice.
     let r = h.yard(&["rm", "sb1"]).await;

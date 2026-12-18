@@ -1,7 +1,7 @@
 //! Templates and sandboxes: `templates`, `up`, `ls`, `get`, `pause`, `resume`, `rm`, `file`,
 //! `annotate`.
 
-use std::{collections::BTreeMap, io::Read};
+use std::{collections::BTreeMap, io::Read, time::Instant};
 
 use reqwest::{Method, header};
 use yard_types::{
@@ -277,13 +277,13 @@ pub async fn act(api: &Api, out: &Out, name: &SandboxName, action: &str) -> R<i3
     Ok(exit::OK)
 }
 
-pub async fn resume(api: &Api, out: &Out, name: &SandboxName, wait: bool) -> R<i32> {
+pub async fn resume(api: &Api, out: &Out, name: &SandboxName, wait: bool, deadline: Option<Instant>) -> R<i32> {
     let got: Got<Sandbox> = api.json(api.request(Method::POST, &format!("/v1/sandboxes/{name}/resume"))).await?;
     if !wait {
         print_one(out, &got);
         return Ok(exit::OK);
     }
-    let ready = watch::sandbox(api, out, name, Until::Ready, None, None).await?;
+    let ready = watch::sandbox(api, out, name, Until::Ready, deadline, None).await?;
     print_one(out, &ready);
     Ok(exit::OK)
 }

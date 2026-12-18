@@ -96,13 +96,16 @@ enum Cmd {
         name: SandboxName,
     },
     /// Bring back a paused, released or failed sandbox.
-    #[command(after_help = "Example:\n  yard resume sb1")]
+    #[command(after_help = "Example:\n  yard resume sb1 --wait --timeout 5m")]
     Resume {
         /// The sandbox.
         name: SandboxName,
         /// Wait until it's ready.
         #[arg(long)]
         wait: bool,
+        /// With --wait: give up after this long (90s, 15m, 2h).
+        #[arg(long, value_name = "D", requires = "wait")]
+        timeout: Option<Duration>,
     },
     /// Release a sandbox, keeping its volume (--keep), or delete it with its volume (--delete).
     #[command(group(ArgGroup::new("volume").required(true).args(["keep", "delete"])), after_help = "Example:\n  yard rm sb1 --keep")]
@@ -410,7 +413,7 @@ async fn run(cli: Cli, out: &Out) -> R<i32> {
         Cmd::Ls { labels } => sandbox::ls(api, out, &labels).await,
         Cmd::Get { name } => sandbox::get(api, out, &name).await,
         Cmd::Pause { name } => sandbox::act(api, out, &name, "pause").await,
-        Cmd::Resume { name, wait } => sandbox::resume(api, out, &name, wait).await,
+        Cmd::Resume { name, wait, timeout } => sandbox::resume(api, out, &name, wait, deadline(timeout)).await,
         Cmd::Rm { name, keep, .. } => sandbox::rm(api, out, &name, keep).await,
         Cmd::File { name, key, path } => sandbox::file(api, out, &name, &key, &path).await,
         Cmd::Annotate { name, changes } => sandbox::annotate(api, out, &name, &changes).await,
