@@ -1,273 +1,130 @@
 #!/usr/bin/env bash
-# yard: the POC's command line, until the yard CLI replaces it. Sandboxes in the local kind cluster, reached through yard-gw.
+# yard: a small command line for Yard's API on the local kind cluster, until the yard CLI
+# replaces it. Every call goes through the API (127.0.0.1:7300) with a token read from a file:
+# YARD_TOKEN_FILE, by default .tmp/kind/tokens/full, which deploy/kind/up mints for tenant yard.
 #
-#   yard up NAME [--gvisor] [--tailnet] [--idle 15m|never]   create a sandbox, wait until its Rex answers
-#   yard ls                   sandboxes, their mode, and what their Rex holds
-#   yard rex NAME ARGS...     run a rex command against that sandbox's server
-#   yard addr NAME            the address to give rex -S
-#   yard pause NAME           delete the pod, keep the volume (operatingMode: Suspended)
-#   yard resume NAME          start a pod on the same volume and wait for Rex
-#   yard logs NAME            the Rex server's log
-#   yard rm NAME              delete the sandbox and its volume
+#   yard templates                       the templates this token's tenant may use
+#   yard up NAME [--template T] [--idle 15m|never]
+#                                        make a sandbox (rex-claude by default), wait until ready
+#   yard ls                              sandboxes: phase, reason, generation, template
+#   yard get NAME                        one sandbox, as the API shows it
+#   yard pause NAME | yard resume NAME
+#   yard rm NAME [--keep]                delete it (--keep: release it, keeping its volume)
+#   yard file NAME KEY FILE              put a file into one of its slots (a model token: `token`)
+#   yard events [CURSOR]                 one long poll; prints the events and the next cursor
+#   yard deckhand NAME [PATH]            GET deckhand's PATH (default v1/activity) through the gateway
+#   yard rex NAME ARGS...                rex in the sandbox's pod, on its own socket (kubectl exec)
+#   yard logs NAME [N]                   the Rex server's log
+#   yard egress [SANDBOX] [N]            yard-egress's decisions, newest last
 #
-#   yard agents NAME          deckhand: each agent, its status, and whether it takes input now
-#   yard task NAME ID PROMPT [--repo REPO [--base BRANCH] | --cwd DIR]
-#                             deckhand: start Claude Code and give it PROMPT, once per ID; with
-#                             --repo, in its own worktree on branch yard/ID
-#   yard say NAME SESSION BLOCK TEXT [WAIT_S]  deckhand: type TEXT only if the agent takes input
-#   yard screen NAME SESSION BLOCK       deckhand: the last lines of a terminal
-#   yard activity NAME        deckhand: is anything going on (what the idle controller sees)
-#
-#   yard repo-in NAME PATH [REPO]        send a repository in as a git bundle (PATH: a repo or a .bundle)
-#   yard repos NAME                      repositories in the sandbox, branches, commits ahead
-#   yard repo-out NAME REPO DEST [BRANCH]
-#                             the sandbox's commits as a bundle. DEST a git repo: fetched into
-#                             refs/remotes/yard-NAME/*, nothing else touched. DEST a .bundle: saved.
-#
-#   yard idle                 the idle controller's view of each sandbox
-#   yard egress [SANDBOX] [N] the egress proxy's decisions, newest last
-#   yard deploy               load the images into kind, apply the manifests, restart the system pods
-#   yard tailnet-key NAME FILE  store a tagged Tailscale auth key; then: yard up NAME --tailnet
-#
-# It never adds to `rex hosts` (anything that follows a Rex host reads that list), and every rex call checks first
-# that the server answering is not this Mac's own.
+# A token never goes in an argument: curl reads its header from stdin. It never adds to
+# `rex hosts`: Rex is reached inside the pod. YARD_TENANT names the token's tenant (default yard)
+# for the commands that go through kubectl.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export KUBECONFIG="$ROOT/.kube/config"
-NS=yard
-GW="${YARD_GATEWAY:-http://127.0.0.1:7300}"
-KIND_DIR="$ROOT/deploy/kind"
-TPL="$KIND_DIR/sandbox.yaml.tpl"
+API="${YARD_API:-http://127.0.0.1:7300}"
+TOKEN_FILE="${YARD_TOKEN_FILE:-$ROOT/.tmp/kind/tokens/full}"
+TENANT="${YARD_TENANT:-yard}"
 
 die() { echo "yard: $*" >&2; exit 1; }
-need_name() { [[ "${1:-}" =~ ^[a-z0-9]([-a-z0-9]{0,30}[a-z0-9])?$ ]] || die "a sandbox name is lowercase letters, digits and dashes: ${1:-<none>}"; }
-addr() { echo "$GW/s/$1"; }
-deck() { echo "$GW/s/$1/deckhand"; }
+need_name() { [[ "${1:-}" =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || die "a sandbox name is lowercase letters, digits and dashes: ${1:-<none>}"; }
 
-# rex without this pane's own Rex environment, so nothing can fall back to the Mac's server.
-rex_clean() { env -u REX_SERVER -u REX_BLOCK -u REX_SESSION -u REX_CLIENT rex --autostart=false "$@"; }
-
-local_host_id() { rex --autostart=false server status --json 2>/dev/null | jq -r '.host_id // empty'; }
-
-# Refuse unless the sandbox's server answers and isn't this Mac's server.
-guard() {
-	local name=$1 remote mine
-	remote=$(rex_clean -S "$(addr "$name")" --timeout 5s server status --json 2>/dev/null | jq -r '.host_id // empty') ||
-		true
-	[[ -n "$remote" ]] || die "$name's Rex server doesn't answer at $(addr "$name")"
-	mine=$(local_host_id)
-	[[ "$remote" != "$mine" ]] || die "refusing: $(addr "$name") answered as this Mac's own Rex server"
-}
-
-wait_ready() {
-	local name=$1 i
-	for i in $(seq 1 120); do
-		if rex_clean -S "$(addr "$name")" --timeout 3s server status --json >/dev/null 2>&1; then
-			return 0
-		fi
-		sleep 1
-	done
-	die "$name didn't answer through the gateway within 120s"
-}
-
-# curl that prints the body and fails on HTTP errors with the body shown.
+# call METHOD PATH [curl args...]: prints the body; fails on HTTP errors with the error shown.
 call() {
-	local out code
+	local method=$1 path=$2 out code token
+	shift 2
+	[[ -r "$TOKEN_FILE" ]] || die "no token at $TOKEN_FILE (deploy/kind/up mints one; or set YARD_TOKEN_FILE)"
+	token=$(<"$TOKEN_FILE")
 	out=$(mktemp)
-	code=$(curl -sS -o "$out" -w '%{http_code}' "$@") || { rm -f "$out"; die "request failed"; }
+	code=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
+		curl -sS --config - -X "$method" -o "$out" -w '%{http_code}' "$@" "$API$path") || { rm -f "$out"; die "request failed"; }
 	if [[ "$code" -ge 400 ]]; then
-		jq . "$out" >&2 2>/dev/null || cat "$out" >&2
+		jq -c . "$out" >&2 2>/dev/null || cat "$out" >&2
 		rm -f "$out"
 		die "HTTP $code"
 	fi
-	jq . "$out" 2>/dev/null || cat "$out"
+	cat "$out"
 	rm -f "$out"
 }
+
+phase() { call GET "/v1/sandboxes/$1" | jq -r '.phase'; }
 
 cmd=${1:-help}
 shift || true
 case "$cmd" in
+templates)
+	call GET /v1/templates | jq -r '.templates[] | [.name, .isolation, "max \(.max)", .description] | @tsv' | column -t -s $'\t'
+	;;
 up)
 	name=${1:-}; need_name "$name"; shift
-	runtime="" rex_args="" idle=""
+	template=rex-claude idle=""
 	while [[ $# -gt 0 ]]; do
 		case "$1" in
-		--gvisor) runtime="      runtimeClassName: gvisor" ;;
-		--tailnet)
-			# Rex's built-in Tailscale: the sandbox joins the tailnet as its own tagged node.
-			# Needs Secret yard-ts-<name> with key "authkey" (yard tailnet-key NAME FILE).
-			kubectl -n "$NS" get secret "yard-ts-$name" >/dev/null 2>&1 || die "no Secret yard-ts-$name: run yard tailnet-key $name FILE first"
-			rex_args="--tailscale, --tailscale-hostname=yard-$name, --tailscale-auth-key-file=/var/run/yard/ts/authkey, --tailscale-advertise-tag=tag:yard-sandbox, --tailscale-allow-tailnet-members"
-			;;
+		--template) template=${2:?--template needs a name}; shift ;;
 		--idle) idle=${2:?--idle needs a duration, like 10m, or never}; shift ;;
 		*) die "unknown option: $1" ;;
 		esac
 		shift
 	done
+	body=$(jq -n --arg t "$template" --arg idle "$idle" '{template: $t} + (if $idle == "" then {} else {idle: {after: $idle}} end)')
 	start=$(date +%s)
-	sed -e "s/__NAME__/$name/g" -e "s|__REX_ARGS__|$rex_args|" "$TPL" | awk -v rc="$runtime" '{ if ($0 == "__RUNTIME_CLASS__") { if (rc != "") print rc } else print }' |
-		kubectl apply -f - >/dev/null
-	[[ -z "$idle" ]] || kubectl -n "$NS" annotate sandbox "$name" "yard.dev/idle-after=$idle" --overwrite >/dev/null
-	kubectl -n "$NS" wait sandbox/"$name" --for=condition=Ready --timeout=180s >/dev/null
-	wait_ready "$name"
-	guard "$name"
-	echo "$name ready in $(( $(date +%s) - start ))s at $(addr "$name")"
+	call PUT "/v1/sandboxes/$name" -H 'content-type: application/json' -d "$body" >/dev/null
+	for _ in $(seq 1 300); do
+		p=$(phase "$name")
+		case "$p" in
+		ready) echo "$name ready in $(($(date +%s) - start))s"; exit 0 ;;
+		failed) call GET "/v1/sandboxes/$name" | jq -c '{phase, reason, message}' >&2; die "$name failed" ;;
+		esac
+		sleep 1
+	done
+	die "$name isn't ready after 5 minutes: it's $(phase "$name")"
 	;;
 ls)
-	kubectl -n "$NS" get sandboxes -o json | jq -r '.items[] | [.metadata.name, (.spec.operatingMode // "Running"), ((.status.conditions // []) | map(select(.type=="Ready")) | .[0].status // "-"), (.metadata.annotations["yard.dev/idle-after"] // "default"), (.metadata.annotations["yard.dev/paused-by"] // "")] | @tsv' |
-		while IFS=$'\t' read -r name mode ready idle paused_by; do
-			sessions="-"
-			if [[ "$mode" == "Running" && "$ready" == "True" ]]; then
-				sessions=$(rex_clean -S "$(addr "$name")" --timeout 3s server status --json 2>/dev/null | jq -r '.session_count // "-"') || sessions="?"
-			fi
-			note=""; [[ -z "$paused_by" ]] || note="paused by $paused_by"
-			printf '%-18s %-10s ready=%-6s sessions=%-3s idle-after=%-8s %s\n' "$name" "$mode" "$ready" "$sessions" "$idle" "$note"
-		done
+	call GET /v1/sandboxes | jq -r '.sandboxes[] | [.name, .phase, (.reason // "-"), "gen \(.generation)", .template] | @tsv' | column -t -s $'\t'
+	;;
+get)
+	need_name "${1:-}"
+	call GET "/v1/sandboxes/$1" | jq .
+	;;
+pause | resume)
+	need_name "${1:-}"
+	call POST "/v1/sandboxes/$1/$cmd" | jq -c '{name, phase, reason}'
+	;;
+rm)
+	need_name "${1:-}"
+	volume=delete
+	[[ "${2:-}" == --keep ]] && volume=keep
+	call DELETE "/v1/sandboxes/$1?volume=$volume" | jq -c '{name, phase, reason, volume}'
+	;;
+file)
+	need_name "${1:-}"
+	[[ $# -ge 3 && -r "$3" ]] || die "usage: yard file NAME KEY FILE"
+	call PUT "/v1/sandboxes/$1/files/$2" --data-binary @"$3" | jq -c '{name, files}'
+	;;
+events)
+	q="wait=30"
+	[[ -z "${1:-}" ]] || q="$q&cursor=$(jq -rn --arg c "$1" '$c|@uri')"
+	call GET "/v1/events?$q" | jq -c '.events[], {cursor}'
+	;;
+deckhand)
+	need_name "${1:-}"
+	call GET "/s/$1/deckhand/${2:-v1/activity}" | jq .
 	;;
 rex)
 	name=${1:-}; need_name "$name"; shift
-	guard "$name"
-	rex_clean -S "$(addr "$name")" "$@"
-	;;
-addr)
-	need_name "${1:-}"; addr "$1"
-	;;
-pause)
-	name=${1:-}; need_name "$name"
-	kubectl -n "$NS" patch sandbox "$name" --type merge -p '{"metadata":{"annotations":{"yard.dev/paused-by":"yard pause"}},"spec":{"operatingMode":"Suspended"}}' >/dev/null
-	kubectl -n "$NS" wait pod/"$name" --for=delete --timeout=120s >/dev/null 2>&1 || true
-	echo "$name paused (pod gone, volume kept)"
-	;;
-resume)
-	name=${1:-}; need_name "$name"
-	start=$(date +%s)
-	kubectl -n "$NS" patch sandbox "$name" --type merge -p '{"metadata":{"annotations":{"yard.dev/paused-by":null,"yard.dev/paused-at":null,"yard.dev/idle-for":null}},"spec":{"operatingMode":"Running"}}' >/dev/null
-	kubectl -n "$NS" wait sandbox/"$name" --for=condition=Ready --timeout=180s >/dev/null
-	wait_ready "$name"
-	guard "$name"
-	echo "$name resumed in $(( $(date +%s) - start ))s"
+	kubectl -n "$TENANT" exec "pod/$name" -c rex -- rex --autostart=false -S unix:///run/rex/server.sock "$@"
 	;;
 logs)
-	name=${1:-}; need_name "$name"
-	kubectl -n "$NS" logs pod/"$name" -c rex --tail="${2:-50}"
-	;;
-rm)
-	name=${1:-}; need_name "$name"
-	kubectl -n "$NS" delete sandbox "$name" --wait=true >/dev/null
-	kubectl -n "$NS" delete pvc -l yard.dev/sandbox="$name" --ignore-not-found >/dev/null
-	kubectl -n "$NS" delete pvc "home-$name" --ignore-not-found >/dev/null
-	echo "$name deleted"
-	;;
-tailnet-key)
-	name=${1:-}; need_name "$name"
-	file=${2:-}; [[ -r "$file" ]] || die "usage: yard tailnet-key NAME FILE (a file holding a tagged Tailscale auth key)"
-	kubectl -n "$NS" create secret generic "yard-ts-$name" --from-file=authkey="$file" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-	echo "Secret yard-ts-$name holds the auth key (not printed)"
-	;;
-agents)
-	name=${1:-}; need_name "$name"
-	call -m 30 "$(deck "$name")/v1/agents"
-	;;
-activity)
-	name=${1:-}; need_name "$name"
-	call -m 30 "$(deck "$name")/v1/activity"
-	;;
-task)
-	name=${1:-}; need_name "$name"
-	[[ $# -ge 3 ]] || die "usage: yard task NAME ID PROMPT [--repo REPO [--base BRANCH] | --cwd DIR]"
-	id=$2 prompt=$3; shift 3
-	repo="" base="" cwd=""
-	while [[ $# -gt 0 ]]; do
-		case "$1" in
-		--repo) repo=${2:?}; shift ;;
-		--base) base=${2:?}; shift ;;
-		--cwd) cwd=${2:?}; shift ;;
-		/*) cwd=$1 ;; # the old positional CWD
-		*) die "unknown option: $1" ;;
-		esac
-		shift
-	done
-	body=$(jq -n --arg id "$id" --arg prompt "$prompt" --arg cwd "$cwd" --arg repo "$repo" --arg base "$base" \
-		'{id: $id, prompt: $prompt} + (if $cwd == "" then {} else {cwd: $cwd} end) + (if $repo == "" then {} else {repo: $repo} end) + (if $base == "" then {} else {base: $base} end)')
-	call -m 150 -H 'content-type: application/json' -d "$body" "$(deck "$name")/v1/tasks"
-	;;
-say)
-	name=${1:-}; need_name "$name"
-	[[ $# -ge 4 ]] || die "usage: yard say NAME SESSION BLOCK TEXT [WAIT_S]"
-	body=$(jq -n --arg s "$2" --arg b "$3" --arg t "$4" --argjson w "$(( ${5:-0} * 1000 ))" '{session_id: $s, block_id: $b, text: $t, wait_ms: $w}')
-	call -m 150 -H 'content-type: application/json' -d "$body" "$(deck "$name")/v1/prompt"
-	;;
-screen)
-	name=${1:-}; need_name "$name"
-	[[ $# -ge 3 ]] || die "usage: yard screen NAME SESSION BLOCK"
-	curl -fsS -m 30 -G --data-urlencode "session_id=$2" --data-urlencode "block_id=$3" "$(deck "$name")/v1/screen" | jq -r '.lines[]'
-	;;
-repo-in)
-	name=${1:-}; need_name "$name"
-	src=${2:-}; [[ -n "$src" ]] || die "usage: yard repo-in NAME PATH [REPO]"
-	repo=${3:-$(basename "${src%.bundle}")}
-	if [[ -d "$src" ]]; then
-		bundle=$(mktemp -t yard-bundle).bundle
-		trap 'rm -f "$bundle"' EXIT
-		# HEAD and every local branch; the clone's origin/HEAD follows the repo's HEAD.
-		git -C "$src" bundle create --quiet "$bundle" HEAD --branches
-	else
-		bundle=$src
-	fi
-	echo "sending $(du -h "$bundle" | cut -f1 | tr -d ' ') bundle as $repo" >&2
-	call -m 600 -X PUT -H 'content-type: application/x-git-bundle' --data-binary @"$bundle" "$(deck "$name")/v1/repos/$repo" |
-		jq '{name, path, cloned, bundle_bytes, origin: [.origin[].branch], branches: [.branches[] | "\(.branch) +\(.ahead)"]}'
-	;;
-repos)
-	name=${1:-}; need_name "$name"
-	call -m 30 "$(deck "$name")/v1/repos"
-	;;
-repo-out)
-	name=${1:-}; need_name "$name"
-	[[ $# -ge 3 ]] || die "usage: yard repo-out NAME REPO DEST [BRANCH]"
-	repo=$2 dest=$3 branch=${4:-}
-	tmp=$(mktemp -t yard-out).bundle
-	trap 'rm -f "$tmp"' EXIT
-	url="$(deck "$name")/v1/repos/$repo/bundle"
-	[[ -z "$branch" ]] || url="$url?branch=$(jq -rn --arg b "$branch" '$b|@uri')"
-	code=$(curl -sS -m 600 -o "$tmp" -w '%{http_code}' "$url")
-	if [[ "$code" != 200 ]]; then
-		jq . "$tmp" >&2 2>/dev/null || cat "$tmp" >&2
-		die "HTTP $code"
-	fi
-	if [[ "$dest" == *.bundle ]]; then
-		cp "$tmp" "$dest"
-		echo "saved $dest"
-		git bundle list-heads "$dest"
-	elif git -C "$dest" rev-parse --git-dir >/dev/null 2>&1; then
-		# Remote-tracking refs only: the working tree, the branches and HEAD stay as they are.
-		git -C "$dest" bundle verify -q "$tmp" >/dev/null 2>&1 || die "the bundle needs commits that $dest doesn't have"
-		git -C "$dest" fetch -q "$tmp" "refs/heads/*:refs/remotes/yard-$name/*"
-		git -C "$dest" for-each-ref --format='%(refname:short) %(objectname:short) %(subject)' "refs/remotes/yard-$name"
-	else
-		die "DEST is a git repository or a path ending in .bundle: $dest"
-	fi
-	;;
-idle)
-	kubectl get --raw "/api/v1/namespaces/$NS/services/yard-controller:8081/proxy/v1/sandboxes" |
-		jq -r '.sandboxes[] | [.name, (if .busy then "busy" else "idle" end), "\(.idle_secs)s", (if .idle_after_secs == null then "never" else "\(.idle_after_secs)s" end), ((.reasons | join("; ")) + (if .error then " error: \(.error)" else "" end))] | @tsv' |
-		awk -F'\t' 'BEGIN { printf "%-18s %-5s %-8s %-10s %s\n", "SANDBOX", "NOW", "IDLE", "PAUSE AT", "WHY" } { printf "%-18s %-5s %-8s %-10s %s\n", $1, $2, $3, $4, $5 }'
+	need_name "${1:-}"
+	kubectl -n "$TENANT" logs "pod/$1" -c rex --tail="${2:-50}"
 	;;
 egress)
 	filter=${1:-} n=${2:-40}
-	kubectl -n "$NS" logs deploy/yard-egress --tail=2000 |
-		jq -rc --arg sb "$filter" 'select(.msg == "tunnel" or .msg == "denied" or .msg == "upstream failed") | select($sb == "" or .sandbox == $sb) | [.time[11:19], (.sandbox // .src), .msg, "\(.host // .target):\(.port // "")", (.reason // "\(.bytes_down // 0)B down")] | @tsv' |
+	kubectl -n yard-system logs deploy/yard-egress --tail=2000 |
+		jq -rc --arg sb "$filter" 'select(.msg == "tunnel" or .msg == "denied" or .msg == "upstream failed") | select($sb == "" or ((.sandbox // "") | endswith("/" + $sb))) | [.time[11:19], (.sandbox // .src), .msg, "\(.host // .target):\(.port // "")", (.reason // "\(.bytes_down // 0)B down")] | @tsv' |
 		tail -n "$n" | column -t -s $'\t'
-	;;
-deploy)
-	for img in yard-system:dev yard-base:dev; do
-		"$ROOT/.bin/kind" load docker-image "$img" --name yard 2>&1 | grep -v 'not yet present' || true
-	done
-	kubectl apply -f "$KIND_DIR/base.yaml" -f "$KIND_DIR/system.yaml" -f "$KIND_DIR/warmpool.yaml" >/dev/null
-	kubectl -n "$NS" rollout restart deploy/yard-gw deploy/yard-controller deploy/yard-egress >/dev/null
-	kubectl -n "$NS" rollout status deploy/yard-gw deploy/yard-controller deploy/yard-egress --timeout=120s >/dev/null
-	echo "deployed. Running sandboxes keep their pods until paused and resumed (yard pause/resume)."
 	;;
 help | -h | --help)
 	awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
