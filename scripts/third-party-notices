@@ -12,10 +12,16 @@
 # crate's source: its LICENSE*, LICENCE*, COPYING*, UNLICENSE*, COPYRIGHT*, NOTICE* and
 # THIRD*PARTY* files, in any folder (a crate's vendored code keeps its own), and the license-file
 # its manifest names. A text is printed once, with every crate it covers; texts that differ only in
-# whitespace are the same text. A crate whose source has no such file, or only empty ones, gets a
-# standard text of its declared licence, and the file says so: Apache-2.0 (LICENSE) where its
-# licence allows it, which has no copyright line to guess at, otherwise scripts/notices/<SPDX
-# id>.txt. Needs jq.
+# whitespace are the same text.
+#
+# A crate whose package has no such file, or only empty ones, gets its own text from its
+# repository if it's kept as scripts/notices/crates/NAME-VERSION.txt: byte for byte, from the
+# commit that version was published from (its package's .cargo_vcs_info.json names it). Else it
+# gets the standard Apache-2.0 text (LICENSE), if its licence offers that, as it has no copyright
+# line to guess at. Any other licence's text names its holders, so the script fails and asks for
+# the crate's own. Either way the file says where the text came from. A kept text that no crate
+# needs any more (a new version, or one whose package has the file) fails the script too, so it's
+# deleted. Needs jq.
 set -euo pipefail
 export LC_ALL=C
 cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
@@ -46,25 +52,26 @@ use() {
 	[[ -f "$tmp/text/$form" ]] || cp "$tmp/t" "$tmp/text/$form"
 	echo "$key $form $i $2" >>"$tmp/uses"
 }
-# standard: crate $i has no licence text of its own; it gets a standard one of what it declares.
+# standard: crate $i's package has no licence text: its own, kept from its repository, or
+# Apache-2.0's where its licence offers that
 standard() {
-	local ids std src
-	ids=$(sed -e 's#/# OR #g' -e 's/[()]//g' <<<"$licence" | awk '{ for (k = 1; k <= NF; k++) if ($k != "OR") print $k }')
-	if grep -qE ' (AND|WITH) ' <<<" $licence "; then
-		fail "$name $version has no licence file, and '$licence' isn't one licence or a choice of them: add its texts to scripts/notices/"
-	elif grep -qx 'Apache-2.0' <<<"$ids"; then
-		std=Apache-2.0 src=LICENSE
-	elif [[ $(wc -l <<<"$ids") -eq 1 && -f "scripts/notices/$ids.txt" ]]; then
-		std=$ids src="scripts/notices/$ids.txt"
-	else
-		fail "$name $version has no licence file, and no standard text for '$licence' is in scripts/notices/"
+	local ids kept="scripts/notices/crates/$name-$version.txt"
+	if [[ -f $kept ]]; then
+		use "$kept" "from the crate's repository; the published package doesn't include it"
+		echo "$kept" >>"$tmp/kept"
+		return
 	fi
-	use "$src" "the standard $std text, as its source has no licence file"
+	ids=$(sed -e 's#/# OR #g' -e 's/[()]//g' <<<"$licence" | awk '{ for (k = 1; k <= NF; k++) if ($k != "OR") print $k }')
+	if grep -qE ' (AND|WITH) ' <<<" $licence " || ! grep -qx 'Apache-2.0' <<<"$ids"; then
+		fail "$name $version's package has no licence file, and '$licence' doesn't offer Apache-2.0: keep its own text as $kept, byte for byte from its repository at the commit it was published from"
+	fi
+	use LICENSE "the standard Apache-2.0 text, as its source has no licence file"
 }
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/text"
+: >"$tmp/kept"
 
 # A no-op when the sources are already here; without a network it's this that fails, and says so.
 cargo fetch --locked -q ||
@@ -97,6 +104,11 @@ while IFS=$US read -r name version licence licence_file repository dir; do
 	[[ $had == 1 ]] || standard
 done <"$tmp/crates"
 crates=$i
+for f in scripts/notices/crates/*.txt; do
+	[[ -e $f ]] || continue
+	grep -qxF "$f" "$tmp/kept" ||
+		fail "$f is stale: no crate in Cargo.lock needs it (a new version, or a package that has its licence file now), so delete it"
+done
 
 # Each text, numbered in the order the crates first use it; printed in its most common form.
 awk '!seen[$1]++ { print $1 }' "$tmp/uses" >"$tmp/keys"
