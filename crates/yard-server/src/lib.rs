@@ -11,7 +11,16 @@
 //! the path is the sandbox's own, and `Authorization` and Yard's cookies are gone, so a
 //! sandbox never sees its tenant's token.
 
-use std::{collections::BTreeSet, future::Future, str::FromStr, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    future::Future,
+    str::FromStr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use axum::{
     Extension, Json, Router,
@@ -443,12 +452,14 @@ async fn put_repo<T: Backend>(State(b): B<T>, Extension(who): Who, Path((name, r
 
 /// A git bundle on its way in. Its refs come from the header, read before anything else; `body`
 /// is the whole bundle, header included, as it arrives. Past [`BUNDLE_LIMIT`] the body breaks off
-/// with an error, so a backend that streams it on fails part way, and the connection may close.
+/// with an error, so a backend that streams it on fails part way, and the connection may close;
+/// [`BundleIn::over`] then says why, so the answer is 413.
 pub struct BundleIn {
     pub heads: Vec<BundleHead>,
     pub body: Body,
     /// Its length, when the client said.
     pub length: Option<u64>,
+    over: Arc<AtomicBool>,
 }
 
 impl BundleIn {
@@ -484,12 +495,25 @@ impl BundleIn {
                 return Err(e);
             }
         };
-        Ok(BundleIn { heads, body: Body::new(Capped::new(Bytes::from(head), body, BUNDLE_LIMIT)), length })
+        let capped = Capped::new(Bytes::from(head), body, BUNDLE_LIMIT);
+        let over = capped.over.clone();
+        Ok(BundleIn { heads, body: Body::new(capped), length, over })
+    }
+
+    /// Whether the body ran past [`BUNDLE_LIMIT`], and broke off for it. A backend that streamed
+    /// it and saw it fail asks this after, and answers [`BundleIn::too_large`].
+    pub fn over(&self) -> Arc<AtomicBool> {
+        self.over.clone()
+    }
+
+    pub fn too_large() -> ApiError {
+        err(ErrorCode::TooLarge, format!("a bundle is at most {BUNDLE_LIMIT} bytes"))
     }
 
     /// The whole bundle in memory, for a backend that keeps it (as `yard-fake` does).
     pub async fn collect(self) -> Result<Bytes> {
-        read_body(&HeaderMap::new(), self.body, BUNDLE_LIMIT).await
+        let over = self.over.clone();
+        read_body(&HeaderMap::new(), self.body, BUNDLE_LIMIT).await.map_err(|e| if over.load(Ordering::Relaxed) { BundleIn::too_large() } else { e })
     }
 }
 
@@ -514,12 +538,14 @@ struct Capped {
     rest: Body,
     seen: usize,
     limit: usize,
+    /// Set when it broke off for passing `limit`.
+    over: Arc<AtomicBool>,
 }
 
 impl Capped {
     fn new(head: Bytes, rest: Body, limit: usize) -> Capped {
         let seen = head.len();
-        Capped { head: (!head.is_empty()).then_some(head), rest, seen, limit }
+        Capped { head: (!head.is_empty()).then_some(head), rest, seen, limit, over: Arc::default() }
     }
 }
 
@@ -536,6 +562,7 @@ impl axum::body::HttpBody for Capped {
             Poll::Ready(Some(Ok(frame))) => {
                 self.seen += frame.data_ref().map_or(0, |d| d.len());
                 if self.seen > self.limit {
+                    self.over.store(true, Ordering::Relaxed);
                     return Poll::Ready(Some(Err(axum::Error::new(format!("a bundle is at most {} bytes", self.limit)))));
                 }
                 Poll::Ready(Some(Ok(frame)))
@@ -750,6 +777,10 @@ mod tests {
         assert_eq!(all(capped(b"abcd", b"efghij")).await.unwrap(), b"abcdefghij");
         assert!(all(capped(b"abcd", b"efghijk")).await.is_err());
         assert!(all(capped(b"", b"abcdefghijk")).await.is_err());
+        // And it says so, for the 413.
+        let c = Capped::new(Bytes::from_static(b"abcd"), Body::from(b"efghijk".to_vec()), 10);
+        let over = c.over.clone();
+        assert!(all(Body::new(c)).await.is_err() && over.load(Ordering::Relaxed));
     }
 
     fn tokio_stream_iter<T: Send + Unpin + 'static>(items: Vec<T>) -> impl futures_core::Stream<Item = T> + Send + 'static {
