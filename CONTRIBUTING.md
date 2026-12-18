@@ -35,8 +35,8 @@ It runs, in order, stopping at the first failure:
    Apache-2.0, that those two images hold `LICENSE` and `THIRD-PARTY-NOTICES`, and that `yard-base`
    has no licence label (it needs `jq`);
 8. the third-party notices, `scripts/third-party-notices --check`: that `THIRD-PARTY-NOTICES` is
-   what `Cargo.lock` and the crates' sources give (it needs `jq`, and fetches the crates with
-   `cargo fetch --locked`; see [generated files](#generated-files));
+   what `Cargo.lock` and the crates' sources give (it needs `jq`, and a network the first time,
+   like the build; see [generated files](#generated-files));
 9. the conformance suite, every group, against `yard-fake`;
 10. the rest of the tests;
 11. the Rust API docs, `cargo doc` with warnings as errors (`yard-types` documents every public
