@@ -149,7 +149,8 @@ Some rules that follow from the table:
 - A `deleted` sandbox's record stays for as long as events are kept (at least 10 minutes). A `PUT`
   to its name makes a new sandbox, with a new uid and an empty volume.
 
-What every action does in every phase is in [the API guide](api.md#what-each-action-does-in-each-phase).
+What every action does in every phase is in [the API
+guide](api.md#what-each-action-does-in-each-phase).
 
 ## Generation and revision
 
@@ -243,7 +244,8 @@ template can't. It reaches Rex over the pod's Unix socket and:
 - says whether the sandbox is busy, for [idle](#idle);
 - delivers a [task](#tasks)'s prompt, once, after reading the agent's screen, and reports what
   became of it;
-- takes [repositories](#repositories-and-bundles) in and gives a task's commits back, as git bundles.
+- takes [repositories](#repositories-and-bundles) in and gives a task's commits back, as git
+  bundles.
 
 deckhand runs beside whatever the agent runs, as the same user, so Yard treats what it says as
 the sandbox's claim about itself, never as truth about anything else. The most a sandbox can do

@@ -52,9 +52,10 @@ flowchart LR
   its record says. One replica serves at a time, held to one by a Lease.
 - **yard-egress** is the sandboxes' only way out: an HTTPS proxy that lets each reach its
   template's hosts.
-- **agent-sandbox** ([kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox))
-  runs each sandbox's pod from a `Sandbox` object the controller makes. Yard uses it for the pod
-  alone: not its warm pools or claims, and not its volumes.
+- **agent-sandbox**
+  ([kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox)) runs each
+  sandbox's pod from a `Sandbox` object the controller makes. Yard uses it for the pod alone: not
+  its warm pools or claims, and not its volumes.
 - **A sandbox's pod** runs Rex, deckhand beside it, and any other containers its template adds,
   sharing the home volume and an in-memory `/run/rex` that holds Rex's socket.
 

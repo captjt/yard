@@ -34,9 +34,9 @@ warm pool) are of the POC, and are gone.
 ## What it taught us
 
 - **A resumed Claude Code can show a one-time dialog** (a "try flicker-free output?" prompt) that
-  swallows the next thing typed. Anything that sends prompts (deckhand, or a supervisor of its own) must read the
-  screen or the program status before typing, and the image should pre-seed Claude Code's
-  settings so first-run and promo screens don't appear.
+  swallows the next thing typed. Anything that sends prompts (deckhand, or a supervisor of its own)
+  must read the screen or the program status before typing, and the image should pre-seed Claude
+  Code's settings so first-run and promo screens don't appear.
 - **First run needs onboarding**: theme, login method, the sign-in code, security notes, folder
   trust. Each sandbox signed in separately; Phase 1's LLM gateway token removes all of it.
 - **gVisor's newer releases ship a `gvisor-bin/` folder** (the sentry and helpers) that must sit

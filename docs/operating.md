@@ -95,12 +95,12 @@ Durations are written as in the API: a whole number and `s`, `m`, `h` or `d`; id
 also be `never`.
 
 **What Yard adds** to every container, whatever the template says: uid and gid 1000, no
-capabilities, the home volume at `/home/agent`, Rex's socket folder at `/run/rex`, the
-environment variables `YARD_SANDBOX` (the sandbox's name), `HTTPS_PROXY` and `HTTP_PROXY` (the
-egress proxy), and `NO_PROXY` (`localhost,127.0.0.1,::1`), the last three in lower case too. A template's `env`
+capabilities, the home volume at `/home/agent`, Rex's socket folder at `/run/rex`, the environment
+variables `YARD_SANDBOX` (the sandbox's name), `HTTPS_PROXY` and `HTTP_PROXY` (the egress proxy),
+and `NO_PROXY` (`localhost,127.0.0.1,::1`), the last three in lower case too. A template's `env`
 comes after Yard's and wins, so a template can add to `NO_PROXY`; a client's comes after that,
-except that clients can't set `YARD_*`, the proxy variables or `REX_*`. The pod's security
-settings are in [security](security.md#what-a-sandbox-can-reach).
+except that clients can't set `YARD_*`, the proxy variables or `REX_*`. The pod's security settings
+are in [security](security.md#what-a-sandbox-can-reach).
 
 **An image for `rex`** runs a Rex server listening on `unix:///run/rex/server.sock` and, for the
 gateway, on `http://0.0.0.0:7297` with anonymous access; has `rex` on its `PATH` (the readiness
@@ -367,11 +367,10 @@ A paused sandbox keeps its place, so the place a paused sandbox holds frees only
 `release_after`. A tenant that runs into `max` often wants a shorter `release_after`, or a larger
 `max`.
 
-What each sandbox may use is the template's: `resources` on each container (Kubernetes' requests
-and limits, as written) and the volume's `size`. deckhand's container asks for 10m of CPU and 32 MiB, and may use
-128 MiB. Yard
-doesn't limit requests, tasks, or a tenant's total; Kubernetes' `ResourceQuota` on the tenant's
-namespace can.
+What each sandbox may use is the template's: `resources` on each container (Kubernetes' requests and
+limits, as written) and the volume's `size`. deckhand's container asks for 10m of CPU and 32 MiB,
+and may use 128 MiB. Yard doesn't limit requests, tasks, or a tenant's total; Kubernetes'
+`ResourceQuota` on the tenant's namespace can.
 
 The API's own limits (body sizes, names, labels, environment) are in the
 [API guide](api.md#limits).

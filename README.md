@@ -5,11 +5,12 @@ agent a prompt and a repository; it works in a sandbox that reaches only the hos
 its commits come back to you as a branch. You can open the sandbox's terminals to watch the agent
 or answer it, and a sandbox nobody is using pauses, keeping its disk, until someone comes back.
 
-Each sandbox is one pod and one volume, running [Rex](https://www.superlogical.com/rex/docs): a
-terminal multiplexer with a server, which holds the terminals the agent and people work in, and
-which Rex's app or its `rex` command attach to, to watch and type. An operator writes the
-templates sandboxes start from, and the hosts each may reach. Programs drive Yard through one HTTP API, with a fake of it to test against; people use
-`yard`, a command line built on that API alone.
+Each sandbox is one pod and one volume, running [Rex](https://www.superlogical.com/rex/docs), a
+terminal multiplexer with a server. Rex holds the terminals the agent and people work in, and
+Rex's app or its `rex` command attaches to them, to watch and type. An operator writes the
+templates sandboxes start from, and the hosts each may reach. Programs drive Yard through one
+HTTP API, with a fake of it to test against; people use `yard`, a command line built on that API
+alone.
 
 What you need:
 
@@ -83,8 +84,7 @@ core cases pass, and its agent cases pass under both runc and gVisor. Against `y
 Not yet tried: a cloud cluster or one of more than one node, amd64 nodes (the images are built
 for them, but haven't run there), a CNI other than kind's, an outage of the Kubernetes API, many
 sandboxes or tenants at once, IPv6, and a real coding agent end to end (tasks were checked with a
-scripted stand-in). [Security](docs/security.md) says what is and isn't
-protected.
+scripted stand-in). [Security](docs/security.md) says what is and isn't protected.
 
 ## Documentation
 

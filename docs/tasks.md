@@ -161,8 +161,8 @@ screen, a one-time notice after a resume) holds the delivery back; the task stay
 its `message` says what's in the way and where to see it (`yard screen SANDBOX --task ID`), never
 what's on the screen.
 
-**A task is never called done wrongly.** `done` means the agent was seen working and then back
-at an empty prompt, in one start of Rex, in one pod (one [generation](concepts.md#generation-and-revision)
+**A task is never called done wrongly.** `done` means the agent was seen working and then back at an
+empty prompt, in one start of Rex, in one pod (one [generation](concepts.md#generation-and-revision)
 of its sandbox). An agent that reports `done` through Rex's program status after the prompt was
 typed says the same. A task is never `done` because its agent sits at an empty prompt after a
 restart: after a resume, a cut-off agent sits at an empty prompt too.
@@ -237,8 +237,9 @@ curl -sS -H @.tmp/auth $Y/v1/tasks/t4 | jq -c '{phase, sandbox_phase}'
 
 Whether a real agent comes back to its question depends on the agent: Rex restarts it with its
 resume command, and Claude Code resumes its conversation, but what was on its screen may not come
-back. Yard doesn't guess: it asks the agent at the next start, as above. A real Claude Code
-waiting across a pause hasn't been run end to end yet (see [the project's state](../README.md#state-of-the-project)).
+back. Yard doesn't guess: it asks the agent at the next start, as above. A real Claude Code waiting
+across a pause hasn't been run end to end yet (see [the project's
+state](../README.md#state-of-the-project)).
 
 A **deleted** sandbox fails its unfinished tasks `sandbox_deleted`. A sandbox that **fails** to
 start fails its undelivered tasks `sandbox_failed`.

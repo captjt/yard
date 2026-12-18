@@ -52,9 +52,9 @@ scripts/check-docs
   pieces so it doesn't contain them itself. That includes `Cargo.lock`, so a dependency on such a
   product fails too.
 - **One contract, two implementations.** A rule a client can see is in `yard-fake` and in the
-  controller, and a conformance case holds them to each other. A change to a rule changes both,
-  and a case. Where they must differ, [building a client](docs/clients.md#where-the-fake-and-a-real-yard-differ)
-  says so.
+  controller, and a conformance case holds them to each other. A change to a rule changes both, and
+  a case. Where they must differ, [building a
+  client](docs/clients.md#where-the-fake-and-a-real-yard-differ) says so.
 - **Tokens never go in an argument or a URL.** Tools read them from files and send them as
   headers. Tests and examples use made-up tokens that can't be mistaken for real ones.
 - **No personal details** in a tracked file: no names of people, hostnames, or paths on someone's
@@ -106,9 +106,9 @@ export KUBECONFIG=$PWD/.kube/config
 It makes the kind cluster `yard` with gVisor and agent-sandbox, builds and loads the images,
 installs Yard through its chart (with `deploy/kind/values.yaml`: two tenants, `yard` and
 `yard-other`) and the conformance suite's fixtures, and mints tokens for them into
-`.tmp/kind/tokens/`. It's safe to run again; `--build` rebuilds the images, and
-`--images released` uses a release's instead. Everything stays in this repository (`.bin/`, `.kube/`,
-`.tmp/`) and in the cluster, never in `~/.kube/config`. The API listens on `127.0.0.1:7300` only.
+`.tmp/kind/tokens/`. It's safe to run again; `--build` rebuilds the images, and `--images released`
+uses a release's instead. Everything stays in this repository (`.bin/`, `.kube/`, `.tmp/`) and in
+the cluster, never in `~/.kube/config`. The API listens on `127.0.0.1:7300` only.
 
 The conformance suite against it, with `yard-kind-hooks` (dev only) for the hooks the cluster can
 offer:
@@ -120,12 +120,13 @@ cargo run -p yard-conformance -- --target .tmp/kind/target.json --group agent --
 ```
 
 The second takes more than an hour: its cases wait for real time to pass. `deploy/kind/check-tasks`
-(with the hooks running) checks what the suite can't reach through the API: a pod cut at each
-point of a task, restarts in the middle of a delivery, a cancel that can't reach its agent,
-idle's rules for clients and probes, an agent that dies (in its first pod, and brought back after
-a pause), an agent whose tool has the terminal, more tasks than a sandbox has sessions, a task's record
-deleted with `kubectl`, and a token revoked by deleting its Secret. `restored-agent-dies-gvisor` alone takes up to 12 minutes. `deploy/kind/check-cli` takes `yard` through a session on
-the cluster, through the API alone. `scripts/yard` runs `yard` against it.
+(with the hooks running) checks what the suite can't reach through the API: a pod cut at each point
+of a task, restarts in the middle of a delivery, a cancel that can't reach its agent, idle's rules
+for clients and probes, an agent that dies (in its first pod, and brought back after a pause), an
+agent whose tool has the terminal, more tasks than a sandbox has sessions, a task's record deleted
+with `kubectl`, and a token revoked by deleting its Secret. `restored-agent-dies-gvisor` alone takes
+up to 12 minutes. `deploy/kind/check-cli` takes `yard` through a session on the cluster, through the
+API alone. `scripts/yard` runs `yard` against it.
 
 To remove the cluster, with every sandbox and volume in it:
 
