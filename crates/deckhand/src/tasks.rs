@@ -238,15 +238,16 @@ struct Look {
     there: bool,
     state: Option<String>,
     updated: Option<jiff::Timestamp>,
-    foreground: String,
+    /// What runs in front, as [`foreground`] tells it: `None` when that can't be told.
+    foreground: Option<String>,
     input: Input,
 }
 
 async fn look(d: &Shared, c: &Client, j: &Journal) -> anyhow::Result<Look> {
     let (Some(sid), Some(bid)) = (j.session_id.as_deref(), j.block_id.as_deref()) else {
-        return Ok(Look { there: false, state: None, updated: None, foreground: String::new(), input: Input::Unknown });
+        return Ok(Look { there: false, state: None, updated: None, foreground: Some(String::new()), input: Input::Unknown });
     };
-    let gone = || Look { there: false, state: None, updated: None, foreground: String::new(), input: Input::Unknown };
+    let gone = || Look { there: false, state: None, updated: None, foreground: Some(String::new()), input: Input::Unknown };
     // A session Rex doesn't have can't be attached; one it has lists its blocks once attached.
     if let Err(e) = d.attach(c, sid).await {
         log("task terminal not there", json!({ "uid": j.uid, "session_id": sid, "error": format!("{e:#}") }));
@@ -262,7 +263,7 @@ async fn look(d: &Shared, c: &Client, j: &Journal) -> anyhow::Result<Look> {
     let _ = lines;
     let status = c.call_block(&b, api::terminal::ProgramStatus {}).await.ok();
     let updated = status.as_ref().and_then(|s| s.records.first()).and_then(|r| r.updated_at.parse().ok());
-    let foreground = foreground(c, &b).await.unwrap_or_default();
+    let foreground = foreground(c, &b).await;
     Ok(Look { there: true, state, updated, foreground, input })
 }
 
@@ -291,7 +292,9 @@ impl Tasks {
         let seen = look(d, &c, j).await?;
         let typed = j.typed_at.unwrap_or(jiff::Timestamp::UNIX_EPOCH);
         let fresh = seen.updated.is_some_and(|u| u >= typed);
-        let alive = is_agent(&seen.foreground, &j.agent);
+        // Something other than the agent in front; when that can't be told, the status and the
+        // screen say what became of it.
+        let alive = seen.foreground.as_deref().is_none_or(|f| is_agent(f, &j.agent));
         let seen_working = self.latches.lock().expect("latches").get(&j.uid).is_some_and(|l| l.seen_working);
         let (said, message) = if !seen.there {
             (Said::Interrupted, Some("its agent's terminal is gone".into()))
@@ -304,7 +307,7 @@ impl Tasks {
                 // The status doesn't say: the screen does.
                 _ if seen.input == Input::Busy => (Said::Working, None),
                 _ if !alive => {
-                    (Said::Interrupted, Some(format!("its agent isn't running (the terminal runs {})", if seen.foreground.is_empty() { "nothing" } else { &seen.foreground })))
+                    (Said::Interrupted, Some(format!("its agent isn't running (the terminal runs {})", seen.foreground.as_deref().filter(|f| !f.is_empty()).unwrap_or("nothing"))))
                 }
                 _ if seen_working && matches!(seen.input, Input::Ready) => (Said::Done, None),
                 _ if seen_working && seen.state.as_deref() == Some("idle") => (Said::Done, None),
@@ -577,7 +580,7 @@ impl Tasks {
                 if missing_since.get_or_insert_with(Instant::now).elapsed() >= GRACE {
                     return Ok(seen);
                 }
-            } else if !is_agent(&seen.foreground, &j.agent) && !seen.foreground.is_empty() {
+            } else if seen.foreground.as_deref().is_some_and(|f| !f.is_empty() && !is_agent(f, &j.agent)) {
                 if shell_since.get_or_insert_with(Instant::now).elapsed() >= GRACE {
                     return Ok(seen);
                 }
@@ -632,9 +635,9 @@ impl Tasks {
                 }
                 return interrupted(self, j, format!("its agent came back {}, not waiting", seen.state.as_deref().unwrap_or("with no status")));
             }
-            if !is_agent(&seen.foreground, &j.agent) && !seen.foreground.is_empty() {
+            if let Some(other) = seen.foreground.as_deref().filter(|f| !f.is_empty() && !is_agent(f, &j.agent)) {
                 if shell_since.get_or_insert_with(Instant::now).elapsed() >= GRACE {
-                    return interrupted(self, j, format!("its agent didn't come back (the terminal runs {})", seen.foreground));
+                    return interrupted(self, j, format!("its agent didn't come back (the terminal runs {other})"));
                 }
             } else {
                 shell_since = None;

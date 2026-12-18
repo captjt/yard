@@ -239,10 +239,28 @@ async fn type_prompt(c: &Client, b: &BlockRef, text: &str) -> anyhow::Result<Opt
     Ok(None)
 }
 
-/// The name of the terminal's foreground process, such as `bash` or `claude.exe`.
+/// The name of the terminal's foreground process, such as `bash` or `claude.exe`; empty when
+/// nothing runs in it; `None` when that can't be told.
+///
+/// Under gVisor Rex can't find a terminal's foreground process, and names only the process the
+/// terminal started. That's the agent, for a task's terminal deckhand made; for one Rex restored
+/// it's a shell, with the agent its job, and then what's in front can't be told.
 async fn foreground(c: &Client, b: &BlockRef) -> Option<String> {
     let out = c.call_block(b, api::terminal::Process {}).await.ok()?;
-    serde_json::to_value(out).ok()?["foreground"]["name"].as_str().map(str::to_string)
+    let v = serde_json::to_value(out).ok()?;
+    front(&v["foreground"]["name"], &v["child"]["name"])
+}
+
+/// [`foreground`]'s rule, from the two names Rex gives.
+fn front(foreground: &Value, child: &Value) -> Option<String> {
+    if let Some(name) = foreground.as_str() {
+        return Some(name.to_string());
+    }
+    match child.as_str() {
+        None => Some(String::new()),
+        Some(name) if SHELLS.contains(&name.trim_start_matches('-')) => None,
+        Some(name) => Some(name.to_string()),
+    }
 }
 
 async fn status_stamp(c: &Client, b: &BlockRef) -> Option<(String, String)> {
@@ -349,7 +367,7 @@ async fn activity(State(d): State<Shared>, Query(q): Query<Vec<(String, String)>
                     continue;
                 }
                 let b = BlockRef::new(&sid, blk["block_id"].as_str().unwrap_or_default());
-                let fg = foreground(&c, &b).await.unwrap_or_default();
+                let fg = foreground(&c, &b).await;
                 let status = c.call_block(&b, api::terminal::ProgramStatus {}).await.ok();
                 let rec = status.as_ref().and_then(|s| s.records.first());
                 if let Some(t) = rec.and_then(|r| r.updated_at.parse::<jiff::Timestamp>().ok()) {
@@ -357,9 +375,14 @@ async fn activity(State(d): State<Shared>, Query(q): Query<Vec<(String, String)>
                 }
                 let state = rec.map(|r| r.state.as_str());
                 let label = s["label"].as_str().unwrap_or(&sid).to_string();
-                if SHELLS.contains(&fg.trim_start_matches('-')) {
+                let shell = fg.as_deref().is_some_and(|f| SHELLS.contains(&f.trim_start_matches('-')));
+                // What's in front can't be told (gVisor, a restored agent under its shell): its
+                // status says, since only `done` and `error` outlive the program that reported them.
+                let agent = fg.as_deref().is_none_or(|f| d.tasks.agents.iter().any(|a| tasks::is_agent(f, a)));
+                let fg = fg.unwrap_or_default();
+                if shell {
                     // At a prompt; a stale status from an agent that exited doesn't count.
-                } else if d.tasks.agents.iter().any(|a| tasks::is_agent(&fg, a)) {
+                } else if agent {
                     if state == Some("working") {
                         reasons.push(format!("agent working in {label}"));
                     }
@@ -615,6 +638,20 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_runs_in_front_when_rex_cant_see_the_foreground() {
+        let s = |v: &str| Value::String(v.into());
+        // runc: Rex names the foreground.
+        assert_eq!(front(&s("claude"), &s("bash")).as_deref(), Some("claude"));
+        // gVisor: only the process the terminal started. The agent, in a task's terminal...
+        assert_eq!(front(&Value::Null, &s("scripted")).as_deref(), Some("scripted"));
+        // ...a shell in one Rex restored, the agent its job: can't be told.
+        assert_eq!(front(&Value::Null, &s("bash")), None);
+        assert_eq!(front(&Value::Null, &s("-bash")), None);
+        // Nothing runs.
+        assert_eq!(front(&Value::Null, &Value::Null).as_deref(), Some(""));
+    }
 
     fn lines(s: &str) -> Vec<String> {
         s.lines().map(str::to_string).collect()
