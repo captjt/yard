@@ -1,16 +1,58 @@
 # Yard
 
+**Sandboxes for coding agents on Kubernetes: a prompt and a repository go in, a branch comes out.**
+
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
+<!-- Two badges to add once they're true: CI, once .github/workflows/ci.yml has a public run; and
+the latest release, once v0.1.0 is published. -->
+
+**Status: 0.1.0, and early.** It has run on one kind cluster on an arm64 machine, under runc and
+gVisor. It hasn't yet run on a cloud cluster or on amd64 nodes, or with a real agent end to end
+([state of the project](#state-of-the-project)).
+
 Yard gives coding agents such as Claude Code sandboxes of their own, on Kubernetes. You give an
 agent a prompt and a repository; it works in a sandbox that reaches only the hosts you allow, and
-its commits come back to you as a branch. You can open the sandbox's terminals to watch the agent
-or answer it, and a sandbox nobody is using pauses, keeping its disk, until someone comes back.
+its commits come back to you as a branch.
+
+- **A pod and a volume for each agent**, and with Yard's own template, gVisor around it.
+- **Only what you allow.** A sandbox reaches the hosts its template names, through Yard's egress
+  proxy, and the cluster services it names; a network policy refuses the rest, where the cluster's
+  network plugin enforces it.
+- **Paused when idle, back with its disk.** A sandbox nobody is using gives up its pod and keeps
+  its volume, and starts again when someone comes back.
+- **The agent's own terminal.** Watch it or answer it through
+  [Rex](https://www.superlogical.com/rex/docs), and take its commits back as a branch.
+- **One HTTP API**, with an in-memory fake and a conformance suite of 182 cases to build against.
+
+A first task on a local cluster, from the [quickstart](docs/quickstart.md). `scripted`, a test
+agent told each step by hand, stands in for Claude Code; the sandbox waited for a place behind
+another before the repository went in:
+
+```console
+$ yard run 'Make a commit.' --template small --sandbox second --repo . --id hello --fetch
+second: made from small
+second: queued (position 1 in line for small): the repository goes in once it has a place, and then the task is made
+second: starting
+second: pushing ~/src/yard/.tmp/demo as demo: main (1 KiB)
+second: cloned ~/work/demo (1 KiB, 2 refs)
+hello: made, for scripted in second
+hello: starting (sandbox second is ready)
+hello: delivered to scripted in second
+hello: working
+hello: done in 11.5s
+hello: its commits are on yard/hello in ~/src/yard/.tmp/demo (tip: aa6ee7d scripted: an empty commit)
+…
+$ git log --oneline yard/hello
+aa6ee7d scripted: an empty commit
+a34021f hello
+```
 
 Each sandbox is one pod and one volume, running [Rex](https://www.superlogical.com/rex/docs), a
 terminal multiplexer with a server. Rex holds the terminals the agent and people work in, and
 Rex's app or its `rex` command attaches to them, to watch and type. An operator writes the
 templates sandboxes start from, and the hosts each may reach. Programs drive Yard through one
 HTTP API, with a fake of it to test against; people use `yard`, a command line built on that API
-alone.
+alone. [Where Yard fits](docs/why.md) says what it adds to what it's built on.
 
 What you need:
 
@@ -90,6 +132,7 @@ scripted stand-in). [Security](docs/security.md) says what is and isn't protecte
 
 | If you want to | Read |
 | --- | --- |
+| See where Yard fits beside what it's built on | [Where Yard fits](docs/why.md) |
 | Understand what Yard is and its words | [Concepts](docs/concepts.md) |
 | Run Yard on your machine | [Quickstart](docs/quickstart.md) |
 | Use Yard from the command line | [The `yard` command line](docs/cli.md) |
