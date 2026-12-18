@@ -40,7 +40,7 @@ use rex::{BlockRef, Client, Terminal, api, api::terminal::ShellOptions, layout::
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Input, Shared, classify, foreground, log, repos, type_prompt, wait_input};
+use crate::{Input, Shared, classify, log, repos, type_prompt, wait_input};
 
 /// The most a prompt may be: the API's own limit is lower.
 const PROMPT_LIMIT: usize = 256 * 1024;
@@ -379,13 +379,37 @@ pub(crate) fn is_agent(fg: &str, agent: &str) -> bool {
     !agent.is_empty() && (fg == agent || fg.starts_with(agent) || (agent == "claude" && fg == "node"))
 }
 
+/// What runs in front of a task's terminal, as [`foreground`] tells it, except that it's the
+/// agent when the agent is anywhere between that and the terminal's own program: a tool it runs, a
+/// pager or an editor in front is the agent at work. `None` when that can't be told.
+async fn in_front(c: &Client, b: &BlockRef, agent: &str) -> Option<String> {
+    let out = c.call_block(b, api::terminal::Process {}).await.ok()?;
+    front_for(&serde_json::to_value(out).ok()?, agent)
+}
+
+/// [`in_front`]'s rule, from what `terminal.process` gives.
+fn front_for(v: &Value, agent: &str) -> Option<String> {
+    let fg = crate::front(&v["foreground"]["name"], &v["child"]["name"])?;
+    // Nothing runs, the agent is in front, or there's no foreground to go up from (gVisor).
+    if fg.is_empty() || is_agent(&fg, agent) || v["foreground"].is_null() {
+        return Some(fg);
+    }
+    let above: Vec<&str> = v["ancestors"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).collect();
+    if above.iter().any(|name| is_agent(name, agent)) {
+        return Some(agent.to_string());
+    }
+    // Rex lists what's between, or nothing is (the terminal's own program is in front): the agent
+    // isn't there. With neither (more than 16 between, or one that exited) it can't be told.
+    (!above.is_empty() || v["foreground"]["pid"] == v["child"]["pid"]).then_some(fg)
+}
+
 /// One look at a task's terminal.
 struct Look {
     /// The block is still there.
     there: bool,
     state: Option<String>,
     updated: Option<jiff::Timestamp>,
-    /// What runs in front, as [`foreground`] tells it: `None` when that can't be told.
+    /// What runs in front, as [`in_front`] tells it: `None` when that can't be told.
     foreground: Option<String>,
     input: Input,
     /// The screen's bottom and the status's time, hashed: what moves while an agent lives.
@@ -421,7 +445,7 @@ async fn look(d: &Shared, c: &Client, j: &Journal) -> anyhow::Result<Look> {
         (&lines, record.map(|r| &r.updated_at)).hash(&mut h);
         h.finish()
     };
-    let foreground = foreground(c, &b).await;
+    let foreground = in_front(c, &b, &j.agent).await;
     Ok(Look { there: true, state, updated, foreground, input, screen })
 }
 
@@ -438,8 +462,8 @@ fn judge(seen: &Look, agent: &str, fresh: bool, seen_working: bool, stalled: boo
         Some("done") if fresh => return (Said::Done, None),
         _ => {}
     }
-    // Something other than the agent in front: it's gone, whatever its last status or screen
-    // said. When that can't be told, the status and the screen say.
+    // Something other than the agent in front, and the agent nowhere above it: it's gone, whatever
+    // its last status or screen said. When that can't be told, the status and the screen say.
     if let Some(f) = seen.foreground.as_deref().filter(|f| !is_agent(f, agent)) {
         return (Said::Interrupted, Some(format!("its agent isn't running (the terminal runs {})", if f.is_empty() { "nothing" } else { f })));
     }
@@ -733,7 +757,7 @@ impl Tasks {
         if d.attach(c, s).await.is_err() {
             return false;
         }
-        foreground(c, &BlockRef::new(s, b)).await.is_some_and(|fg| is_agent(&fg, &j.agent))
+        in_front(c, &BlockRef::new(s, b), &j.agent).await.is_some_and(|fg| is_agent(&fg, &j.agent))
     }
 
     /// Cancels: no delivery after this, and an agent at work is interrupted with the keys a
@@ -1287,5 +1311,25 @@ mod tests {
         d.tasks.write(&journal(uid, Journaled::Canceled)).unwrap();
         assert!(d.tasks.journal(uid).unwrap().unwrap().finished_at.is_some());
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn the_agent_is_in_front_while_a_program_of_its_own_is() {
+        let p = |pid: i64, name: &str| json!({"pid": pid, "name": name});
+        let v = |fg: Value, child: Value, ancestors: Vec<Value>| json!({"foreground": fg, "child": child, "ancestors": ancestors});
+        // runc: the agent in front.
+        assert_eq!(front_for(&v(p(20, "scripted"), p(10, "bash"), vec![p(10, "bash")]), "scripted").as_deref(), Some("scripted"));
+        // A tool, a pager or an editor of its own in front: still the agent.
+        assert_eq!(front_for(&v(p(30, "sleep"), p(10, "bash"), vec![p(20, "scripted"), p(10, "bash")]), "scripted").as_deref(), Some("scripted"));
+        assert_eq!(front_for(&v(p(30, "bash"), p(10, "bash"), vec![p(20, "node"), p(10, "bash")]), "claude").as_deref(), Some("claude"));
+        // The agent gone: the shell it ran under is in front, with nothing between.
+        assert_eq!(front_for(&v(p(10, "bash"), p(10, "bash"), vec![]), "scripted").as_deref(), Some("bash"));
+        // Something else, with the agent nowhere above it.
+        assert_eq!(front_for(&v(p(30, "vim"), p(10, "bash"), vec![p(10, "bash")]), "scripted").as_deref(), Some("vim"));
+        // What's between not listed (more than 16, or one exited): can't be told.
+        assert_eq!(front_for(&v(p(30, "sleep"), p(10, "bash"), vec![]), "scripted"), None);
+        // gVisor: no foreground, the terminal's own program only.
+        assert_eq!(front_for(&json!({"child": p(10, "scripted")}), "scripted").as_deref(), Some("scripted"));
+        assert_eq!(front_for(&json!({"child": p(10, "bash")}), "scripted"), None);
     }
 }
