@@ -146,7 +146,9 @@ step_templates() {
 
 step_up() {
 	MADE+=("$SB")
-	yo up up "$SB" --template basic --timeout 3m || fail up "exit $?" "$(err up)"
+	# basic pauses a sandbox after 2m idle, and this one waits untouched while the queued run goes
+	# through two other sandboxes: a longer idle keeps its pod for the steps after (logs needs one).
+	yo up up "$SB" --template basic --idle 30m --timeout 3m || fail up "exit $?" "$(err up)"
 	[[ $(phase "$SB") == ready ]] || fail up "$SB isn't ready" "$(err up)"
 	pass up "$SB from basic, $(grep -o 'ready in .*' "$(err up)")"
 }
