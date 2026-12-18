@@ -272,9 +272,10 @@ async fn records(ctl: Arc<Ctl>, t: Arc<Tenant>) {
     }
 }
 
-/// The tenant's tasks: one deleted outside (`kubectl delete`) while it's unfinished is canceled,
-/// reason `external`; the finalizer keeps the record until its retention is over. One gone
-/// altogether (its finalizer taken off by hand) is gone from memory too.
+/// The tenant's tasks: one deleted outside (`kubectl delete`) is the operator's to remove. While
+/// it's unfinished it's canceled, reason `external`; its record goes once nothing is owed its
+/// agent (an interrupt deckhand couldn't be told yet). One gone altogether (its finalizer taken
+/// off by hand) is gone from memory too.
 async fn task_records(ctl: Arc<Ctl>, t: Arc<Tenant>) {
     let stream = events(Api::<YardTask>::namespaced(ctl.client.clone(), &t.namespace), watcher::Config::default());
     tokio::pin!(stream);
@@ -293,15 +294,12 @@ async fn task_records(ctl: Arc<Ctl>, t: Arc<Tenant>) {
                 st.tasks.remove(&id);
             }
         } else if obj.metadata.deletion_timestamp.is_some() {
-            let r = ctl
-                .act(&t, |tx| {
-                    if tx.task_get(&id).is_some_and(|r| r.status.uid == uid && !r.status.phase.is_finished()) {
-                        log("task deleted outside", json!({"tenant": t.namespace, "task": id}));
-                        tx.cancel_task(&id, &uid, Some(false), yard_types::task_reasons::EXTERNAL)?;
-                    }
-                    Ok(())
-                })
-                .await;
+            // Memory learns it's being deleted: what lets the record go looks there.
+            if let Some(r) = t.state.lock().await.tasks.get_mut(&id).filter(|r| r.status.uid == uid && r.metadata.deletion_timestamp.is_none()) {
+                log("task deleted outside", json!({"tenant": t.namespace, "task": id, "phase": r.status.phase}));
+                r.metadata.deletion_timestamp = obj.metadata.deletion_timestamp.clone();
+            }
+            let r = ctl.act(&t, |tx| tx.task_deleted_outside(&id, &uid)).await;
             if let Err(e) = r {
                 log("task deleted outside", json!({"tenant": t.namespace, "task": id, "error": e.body.error.message}));
             }

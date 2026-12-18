@@ -7,7 +7,8 @@
 # rules for clients and probes, a token without attach, how long a new pod's `ready` waits on
 # the tasks that were waiting in the one before, an agent that dies (in its first pod, and brought
 # back under a shell after a pause), an agent whose tool has the terminal, a sandbox with more
-# tasks than sessions, and a token revoked by deleting its Secret. restored-agent-dies-gvisor
+# tasks than sessions, a token revoked by deleting its Secret, and a task's record deleted with
+# kubectl. restored-agent-dies-gvisor
 # takes up to 12 minutes.
 #
 #   deploy/kind/check-tasks [CHECK...]     every check, or the ones named
@@ -40,7 +41,7 @@ CHECKS=(
 	deliver-controller-restart deliver-deckhand-restart deckhand-restart-working deckhand-restart-waiting
 	cancel-unreachable idle-ignored-client idle-probe-busy idle-probe-silent waiting-after-only-while-waiting
 	manage-without-attach settle-times agent-dies-mid-turn agent-runs-a-tool sessions token-revoked
-	restored-agent-dies restored-agent-dies-gvisor
+	task-record-deleted restored-agent-dies restored-agent-dies-gvisor
 )
 
 # ---------------------------------------------------------------- helpers
@@ -646,6 +647,43 @@ token-revoked() {
 	api GET /v1/sandboxes
 	[[ $code == 200 ]] || { fail "$c" "the full token after: $code"; return; }
 	pass "$c" "a new read token: 200; its Secret deleted: 401 $ms ms on (request $i); the full token still 200"
+}
+
+record_gone() { # TASK SECS: true once its YardTask is gone from Kubernetes
+	local i
+	for ((i = 0; i < $2 * 2; i++)); do
+		kubectl -n "$NS" get yardtask "$1" >/dev/null 2>&1 || return 0
+		sleep 0.5
+	done
+	return 1
+}
+
+# A task's record deleted with kubectl: the operator means it. A finished task's record goes at
+# once (not after its retention), the API no longer has it, and its ID is free. A working task's
+# is canceled, its agent interrupted, and then its record goes.
+task-record-deleted() {
+	local c=${FUNCNAME[0]} n t u s took1 took2 st
+	n=$(name 22)
+	t=$n-t
+	u=$n-u
+	delivered_task "$n" basic "$t" && agent "$t" working && agent "$t" idle || { fail "$c" "setup: $(phase_of "$t")"; return; }
+	s=$(date +%s)
+	kubectl -n "$NS" delete yardtask "$t" --wait=false >/dev/null || { fail "$c" "kubectl delete"; return; }
+	record_gone "$t" 30 || { fail "$c" "done, deleted: still there after 30 s ($(kubectl -n "$NS" get yardtask "$t" -o jsonpath='{.metadata.finalizers}'))"; return; }
+	took1=$(($(date +%s) - s))
+	api GET "/v1/tasks/$t"
+	[[ $code == 404 ]] || { fail "$c" "done, deleted: the API answers $code"; return; }
+	task "$t" "$n" && wait_task "$t" delivered 90 || { fail "$c" "the ID taken again: $(phase_of "$t")"; return; }
+	# Another ID for the working case: the first task's agent may still run, and reads the same
+	# control file.
+	task "$u" "$n" && wait_task "$u" delivered 90 && agent "$u" working || { fail "$c" "the second task working: $(phase_of "$u")"; return; }
+	s=$(date +%s)
+	kubectl -n "$NS" delete yardtask "$u" --wait=false >/dev/null || { fail "$c" "kubectl delete 2"; return; }
+	record_gone "$u" 60 || { fail "$c" "working, deleted: still there after 60 s: $(phase_of "$u")"; return; }
+	took2=$(($(date +%s) - s))
+	st=$(in_pod "$n" rex "sed -n 's/^step=//p' ~/.yard/scripted/$u/state")
+	[[ $st == ready ]] || { fail "$c" "working, deleted: its agent wasn't interrupted (step $st)"; return; }
+	pass "$c" "done, deleted: gone in $took1 s, the API 404, its ID taken again; working, deleted: gone in $took2 s, its agent interrupted (step $st)"
 }
 
 # A waiting task's agent brought back after a pause (it said it survives a restart), then killed.
