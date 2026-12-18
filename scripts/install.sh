@@ -85,8 +85,8 @@ want=$(awk -v f="$name.tar.gz" '$2 == f { print $1 }' "$tmp/SHA256SUMS")
 tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
 mkdir -p "$dir"
 for b in "$tmp/$name"/*; do
-	# The binaries: the tarball's LICENSE stays with the release.
-	case $(basename "$b") in LICENSE) continue ;; esac
+	# The binaries: the tarball's LICENSE and THIRD-PARTY-NOTICES stay with the release.
+	case $(basename "$b") in LICENSE | THIRD-PARTY-NOTICES) continue ;; esac
 	install -m 0755 "$b" "$dir/"
 	echo "install.sh: $dir/$(basename "$b")"
 done

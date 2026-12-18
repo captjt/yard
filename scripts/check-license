@@ -5,11 +5,12 @@
 # 2. [workspace.package] license in Cargo.toml is Apache-2.0, and every crate's is the same
 # 3. the chart's annotation (artifacthub.io/license) is the same
 # 4. yard-system's and yard-fake's images carry it: the label (org.opencontainers.image.licenses),
-#    and LICENSE at /usr/share/doc/yard/LICENSE. yard-base, which holds Rex and Claude Code under
-#    their own terms, carries no licence label
+#    and LICENSE at /usr/share/doc/yard/LICENSE, with THIRD-PARTY-NOTICES beside it (what the
+#    crates they're built from ask; scripts/third-party-notices keeps it current). yard-base, which
+#    holds Rex and Claude Code under their own terms, carries no licence label
 #
 # scripts/release puts LICENSE in each tarball, the chart and the release's files, and refuses a
-# chart without it. Needs jq.
+# chart without it; THIRD-PARTY-NOTICES goes in the tarballs and the release's files. Needs jq.
 #
 #   scripts/check-license
 set -euo pipefail
@@ -47,10 +48,12 @@ for stage in system fake; do
 	[[ $got == "$license" ]] || fail "images/Dockerfile's $stage stage has licenses '$got', not $license"
 done
 for stage in system fake; do
-	awk -v s="$stage" '/^FROM / { in_s = ($NF == s) } in_s && $1 == "COPY" && $2 == "LICENSE" && $3 == "/usr/share/doc/yard/LICENSE" { found = 1 } END { exit !found }' images/Dockerfile ||
-		fail "images/Dockerfile's $stage stage doesn't COPY LICENSE /usr/share/doc/yard/LICENSE"
+	for f in LICENSE THIRD-PARTY-NOTICES; do
+		awk -v s="$stage" -v f="$f" '/^FROM / { in_s = ($NF == s) } in_s && $1 == "COPY" && $2 == f && $3 == "/usr/share/doc/yard/" f { found = 1 } END { exit !found }' images/Dockerfile ||
+			fail "images/Dockerfile's $stage stage doesn't COPY $f /usr/share/doc/yard/$f"
+	done
 done
 base=$(awk '$1 == "sandbox" { print $2 }' <<<"$labels")
 [[ -z $base ]] || fail "images/Dockerfile's sandbox stage (yard-base) says licenses '$base': it holds Rex and Claude Code under their own terms"
 
-echo "check-license: LICENSE is the Apache License 2.0; $crates crates, the chart, yard-system and yard-fake say $license, and the two images hold LICENSE; yard-base says none"
+echo "check-license: LICENSE is the Apache License 2.0; $crates crates, the chart, yard-system and yard-fake say $license, and the two images hold LICENSE and THIRD-PARTY-NOTICES; yard-base says none"

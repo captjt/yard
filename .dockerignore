@@ -1,9 +1,10 @@
 # The build context is the repository root (images/Dockerfile). Only what the images are built
-# from, and the licence they carry, go in: never .kube/, .bin/, .git/ or docs/.
+# from, and the licence and notices they carry, go in: never .kube/, .bin/, .git/ or docs/.
 *
 !Cargo.toml
 !Cargo.lock
 !LICENSE
+!THIRD-PARTY-NOTICES
 !crates/
 !images/
 **/target

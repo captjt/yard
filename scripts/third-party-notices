@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# THIRD-PARTY-NOTICES: the licence, copyright and notice texts of every crate in Cargo.lock that
+# isn't Yard's own. Most of their licences ask that their notices go with every copy, so the
+# tarballs and the images carry this file beside LICENSE.
+#
+#   scripts/third-party-notices           writes THIRD-PARTY-NOTICES
+#   scripts/third-party-notices --check   fails unless THIRD-PARTY-NOTICES is what Cargo.lock gives
+#                                         (a scripts/ci gate, as openapi.json is)
+#
+# From cargo metadata: each crate's name, version, declared licence and repository, and where its
+# published source is (cargo fetch --locked first, so every platform's crates are there). From each
+# crate's source: its LICENSE*, LICENCE*, COPYING*, UNLICENSE*, COPYRIGHT*, NOTICE* and
+# THIRD*PARTY* files, in any folder (a crate's vendored code keeps its own), and the license-file
+# its manifest names. A text is printed once, with every crate it covers; texts that differ only in
+# whitespace are the same text. A crate whose source has no such file, or only empty ones, gets a
+# standard text of its declared licence, and the file says so: Apache-2.0 (LICENSE) where its
+# licence allows it, which has no copyright line to guess at, otherwise scripts/notices/<SPDX
+# id>.txt. Needs jq.
+set -euo pipefail
+export LC_ALL=C
+cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+
+OUT=THIRD-PARTY-NOTICES
+case ${1:-} in
+"") mode="write" ;;
+--check) mode="check" ;;
+*)
+	echo "usage: scripts/third-party-notices [--check]" >&2
+	exit 2
+	;;
+esac
+fail() {
+	echo "third-party-notices: $*" >&2
+	exit 1
+}
+sha256() { if command -v sha256sum >/dev/null; then sha256sum | cut -c1-64; else shasum -a 256 | cut -c1-64; fi; }
+# A text as printed: no carriage returns, no trailing spaces, no blank lines before or after.
+normal() { tr -d '\r' | sed 's/[[:space:]]*$//' | awk 'NF { for (; b > 0; b--) print ""; print; seen = 1; next } seen { b++ }'; }
+
+# use FILE NOTE: records that crate $i has FILE's text, NOTE saying where it's from.
+use() {
+	local form key
+	normal <"$1" >"$tmp/t"
+	form=$(sha256 <"$tmp/t")
+	key=$(tr -s '[:space:]' ' ' <"$tmp/t" | sed 's/^ //; s/ $//' | sha256)
+	[[ -f "$tmp/text/$form" ]] || cp "$tmp/t" "$tmp/text/$form"
+	echo "$key $form $i $2" >>"$tmp/uses"
+}
+# standard: crate $i has no licence text of its own; it gets a standard one of what it declares.
+standard() {
+	local ids std src
+	ids=$(sed -e 's#/# OR #g' -e 's/[()]//g' <<<"$licence" | awk '{ for (k = 1; k <= NF; k++) if ($k != "OR") print $k }')
+	if grep -qE ' (AND|WITH) ' <<<" $licence "; then
+		fail "$name $version has no licence file, and '$licence' isn't one licence or a choice of them: add its texts to scripts/notices/"
+	elif grep -qx 'Apache-2.0' <<<"$ids"; then
+		std=Apache-2.0 src=LICENSE
+	elif [[ $(wc -l <<<"$ids") -eq 1 && -f "scripts/notices/$ids.txt" ]]; then
+		std=$ids src="scripts/notices/$ids.txt"
+	else
+		fail "$name $version has no licence file, and no standard text for '$licence' is in scripts/notices/"
+	fi
+	use "$src" "the standard $std text, as its source has no licence file"
+}
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/text"
+
+cargo fetch --locked -q
+# name, version, licence, license-file, repository, source folder: every crate not Yard's own, one
+# a line, the fields apart by US (unit separator), which unlike a tab doesn't merge empty fields.
+US=$'\x1f'
+cargo metadata --format-version 1 --locked |
+	jq -r '[.packages[] | select(.source != null)] | sort_by(.name, .version) | .[] |
+		[.name, .version, (.license // ""), (.license_file // ""), (.repository // ""), (.manifest_path | sub("/Cargo.toml$"; ""))] | join("\u001f")' >"$tmp/crates"
+[[ -s "$tmp/crates" ]] || fail "cargo metadata gave no crates"
+
+# uses: one line a text a crate has: the text's key (whitespace aside), its exact form, the
+# crate's number, and the file it's from.
+: >"$tmp/uses"
+i=0
+while IFS=$US read -r name version licence licence_file repository dir; do
+	i=$((i + 1))
+	files=$(cd "$dir" && find . -type f \( -iname 'licen[cs]e*' -o -iname 'copying*' -o -iname 'unlicense*' -o -iname 'copyright*' -o -iname 'notice*' -o -iname 'third*party*' \) |
+		sed 's#^\./##' | grep -viE '\.(rs|toml|json|ya?ml|sh|py|c|h|go|js|ts|html|in)$' | sort) || true
+	if [[ -n $licence_file && -f "$dir/$licence_file" ]] && ! grep -qxF "$licence_file" <<<"$files"; then
+		files=$(printf '%s\n%s\n' "$files" "$licence_file" | sed '/^$/d' | sort)
+	fi
+	had=0
+	while IFS= read -r f; do
+		[[ -n $f && -n $(tr -d '[:space:]' <"$dir/$f") ]] || continue
+		use "$dir/$f" "$f"
+		had=1
+	done <<<"$files"
+	[[ $had == 1 ]] || standard
+done <"$tmp/crates"
+crates=$i
+
+# Each text, numbered in the order the crates first use it; printed in its most common form.
+awk '!seen[$1]++ { print $1 }' "$tmp/uses" >"$tmp/keys"
+awk '{ print $1, $2 }' "$tmp/uses" | sort | uniq -c | sort -b -k2,2 -k1,1nr -k3,3 | awk '!seen[$2]++ { print $2, $3 }' >"$tmp/form"
+texts=$(wc -l <"$tmp/keys" | tr -d ' ')
+number() { awk -v k="$1" '$1 == k { print NR; exit }' "$tmp/keys"; }
+
+{
+	cat <<EOF
+Third-party notices for Yard
+
+Yard is licensed under the Apache License 2.0 (LICENSE). It's built from the crates below, each
+under its own licence. Their licence, copyright and notice texts follow the list, each printed once
+with the crates it covers.
+
+This file covers every crate in Yard's Cargo.lock, for every platform, so it names crates that a
+given binary or image doesn't contain. scripts/third-party-notices writes it from Cargo.lock and
+the crates' published sources: don't edit it by hand.
+
+$crates crates, $texts texts.
+
+
+CRATES
+
+EOF
+	i=0
+	while IFS=$US read -r name version licence licence_file repository dir; do
+		i=$((i + 1))
+		echo "$name $version"
+		echo "    licence: ${licence:-(none declared)}"
+		echo "    source: https://crates.io/crates/$name/$version"
+		[[ -z $repository ]] || echo "    repository: $repository"
+		refs=""
+		while IFS= read -r line; do
+			key=${line%% *}
+			refs="$refs, $(number "$key") ($(cut -d' ' -f2- <<<"$line"))"
+		done < <(awk -v i="$i" '$3 == i { k = $1; $1 = ""; $2 = ""; $3 = ""; sub(/^ +/, ""); print k, $0 }' "$tmp/uses")
+		echo "    texts: ${refs#, }"
+		echo
+	done <"$tmp/crates"
+	echo
+	echo "TEXTS"
+	n=0
+	while IFS= read -r key; do
+		n=$((n + 1))
+		echo
+		echo "=============================================================================="
+		echo "$n. for:"
+		awk -v k="$key" '$1 == k { print $3 }' "$tmp/uses" | sort -n | uniq | while IFS= read -r c; do
+			IFS=$US read -r cname cversion _ < <(sed -n "${c}p" "$tmp/crates")
+			echo "    $cname $cversion"
+		done
+		echo "=============================================================================="
+		echo
+		cat "$tmp/text/$(awk -v k="$key" '$1 == k { print $2 }' "$tmp/form")"
+	done <"$tmp/keys"
+} >"$tmp/out"
+
+if [[ $mode == check ]]; then
+	cmp -s "$tmp/out" "$OUT" || fail "$OUT isn't what Cargo.lock gives now: run scripts/third-party-notices and commit it"
+	echo "third-party-notices: $OUT covers Cargo.lock: $crates crates, $texts texts"
+else
+	cp "$tmp/out" "$OUT"
+	echo "third-party-notices: wrote $OUT: $crates crates, $texts texts, $(wc -c <"$OUT" | tr -d ' ') bytes"
+fi

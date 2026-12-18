@@ -18,12 +18,12 @@
 #       cosign (keyless: the workflow's identity) and prints its digest
 #   scripts/release binaries [TARGET]
 #       dist/yard-<version>-<os>-<arch>.tar.gz: yard (once its crate is here), yard-controller,
-#       yard-fake, yard-conformance, built for TARGET (a Rust target; default this machine's), and
-#       LICENSE
+#       yard-fake, yard-conformance, built for TARGET (a Rust target; default this machine's),
+#       LICENSE and THIRD-PARTY-NOTICES
 #   scripts/release chart [--push]          dist/yard-<version>.tgz, with LICENSE; --push:
 #                                           oci://<registry>/charts
 #   scripts/release assets                  dist/: install.yaml, crds.yaml, openapi.json, install.sh,
-#                                           LICENSE
+#                                           LICENSE, THIRD-PARTY-NOTICES
 #   scripts/release sums                    dist/SHA256SUMS, over the tarballs and assets
 #   scripts/release notes                   dist/notes.md
 #   scripts/release draft TAG               a draft GitHub release with dist/'s files; a person
@@ -161,12 +161,13 @@ binaries() { # [TARGET]
 			[[ $("$dir/$name/$b" --version) == "$b $VERSION" ]] || die "$b --version says '$("$dir/$name/$b" --version)', not '$b $VERSION'"
 		fi
 	done
-	# The licence goes with every copy (its section 4): install.sh installs only the binaries.
-	cp "$ROOT/LICENSE" "$dir/$name/LICENSE"
+	# The licence goes with every copy (its section 4), and so do the notices of the crates the
+	# binaries are built from: install.sh installs only the binaries.
+	cp "$ROOT/LICENSE" "$ROOT/THIRD-PARTY-NOTICES" "$dir/$name/"
 	mkdir -p "$DIST"
 	tar -C "$dir" -czf "$DIST/$name.tar.gz" "$name"
 	rm -rf "$dir"
-	say "dist/$name.tar.gz: ${bins[*]} LICENSE"
+	say "dist/$name.tar.gz: ${bins[*]} LICENSE THIRD-PARTY-NOTICES"
 }
 
 chart() { # [--push]
@@ -212,12 +213,12 @@ assets() {
 	done >"$DIST/crds.yaml"
 	cp "$ROOT/crates/yard-types/openapi.json" "$DIST/openapi.json"
 	cp "$ROOT/scripts/install.sh" "$DIST/install.sh"
-	cp "$ROOT/LICENSE" "$DIST/LICENSE"
-	say "dist/install.yaml, dist/crds.yaml, dist/openapi.json, dist/install.sh, dist/LICENSE"
+	cp "$ROOT/LICENSE" "$ROOT/THIRD-PARTY-NOTICES" "$DIST/"
+	say "dist/install.yaml, dist/crds.yaml, dist/openapi.json, dist/install.sh, dist/LICENSE, dist/THIRD-PARTY-NOTICES"
 }
 
 sums() {
-	(cd "$DIST" && sha256 ./*.tar.gz install.yaml crds.yaml openapi.json install.sh LICENSE "yard-$VERSION.tgz" | sed 's# \./# #' >SHA256SUMS)
+	(cd "$DIST" && sha256 ./*.tar.gz install.yaml crds.yaml openapi.json install.sh LICENSE THIRD-PARTY-NOTICES "yard-$VERSION.tgz" | sed 's# \./# #' >SHA256SUMS)
 	say "dist/SHA256SUMS: $(wc -l <"$DIST/SHA256SUMS" | tr -d ' ') files"
 }
 
@@ -253,7 +254,7 @@ $base_line
 
 ## Files
 
-Yard is licensed under the Apache License 2.0: \`LICENSE\`, which each tarball and the chart also carry. yard-base, if you build it, holds Rex and Claude Code under their own terms.
+Yard is licensed under the Apache License 2.0: \`LICENSE\`, which each tarball and the chart also carry. \`THIRD-PARTY-NOTICES\` holds the licences of the crates Yard is built from; each tarball, yard-system and yard-fake carry it too. yard-base, if you build it, holds Debian, Rex and Claude Code under their own terms.
 
 The tarballs hold \`yard\`, \`yard-controller\`, \`yard-fake\` and \`yard-conformance\` for Linux and macOS; \`SHA256SUMS\` checks them and the rest. \`install.sh\` installs the one for your machine into \`~/.local/bin\`, checked against \`SHA256SUMS\`: \`curl -fsSL https://github.com/captjt/yard/releases/download/v$VERSION/install.sh | sh\`. \`openapi.json\` is API v0.
 EOF
@@ -264,7 +265,7 @@ draft() { # TAG
 	local tag=$1
 	check_tag "$tag"
 	(cd "$DIST" && gh release create "$tag" --draft --verify-tag --title "Yard $VERSION" --notes-file notes.md \
-		./*.tar.gz install.yaml crds.yaml openapi.json install.sh LICENSE SHA256SUMS "yard-$VERSION.tgz")
+		./*.tar.gz install.yaml crds.yaml openapi.json install.sh LICENSE THIRD-PARTY-NOTICES SHA256SUMS "yard-$VERSION.tgz")
 	say "draft release $tag made: a person publishes it"
 }
 

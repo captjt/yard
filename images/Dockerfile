@@ -31,6 +31,7 @@ LABEL org.opencontainers.image.title="yard-system" \
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git tini && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/yard-controller /out/yard-egress /out/deckhand /usr/local/bin/
 COPY LICENSE /usr/share/doc/yard/LICENSE
+COPY THIRD-PARTY-NOTICES /usr/share/doc/yard/THIRD-PARTY-NOTICES
 USER 65532:65532
 ENTRYPOINT ["/usr/bin/tini", "--"]
 
@@ -47,6 +48,7 @@ LABEL org.opencontainers.image.title="yard-fake" \
       org.opencontainers.image.revision="${REVISION}"
 COPY --from=build /out/yard-fake /usr/local/bin/yard-fake
 COPY LICENSE /usr/share/doc/yard/LICENSE
+COPY THIRD-PARTY-NOTICES /usr/share/doc/yard/THIRD-PARTY-NOTICES
 EXPOSE 7400 7401
 ENTRYPOINT ["/usr/local/bin/yard-fake"]
 CMD ["--api", "0.0.0.0:7400", "--control", "0.0.0.0:7401"]
