@@ -1048,7 +1048,9 @@ impl Tenant {
 
     // ---- The scripted agent ----
 
-    pub fn agent_step(&mut self, id: &TaskId, step: AgentStep, now: Time) -> Result<Task, ApiError> {
+    /// The task's agent takes `step`. With `error`, `message` is what it said, as deckhand passes it
+    /// on from inside the sandbox (default: "the agent stopped with an error").
+    pub fn agent_step(&mut self, id: &TaskId, step: AgentStep, message: Option<String>, now: Time) -> Result<Task, ApiError> {
         let t = self.tasks.get(id).ok_or_else(|| not_found("task", id.as_str()))?;
         let up = self.sandboxes.get(&t.spec.sandbox).is_some_and(|s| s.uid == t.sandbox_uid && s.phase == Phase::Ready && Some(s.generation) == t.generation);
         let refuse = |why: &str| Err(ApiError::new(ErrorCode::WrongPhase, format!("the agent can't do that: {why}")));
@@ -1064,7 +1066,7 @@ impl Tenant {
             AgentStep::Idle if t.seen_working => self.set_task_phase(id, now, TaskPhase::Done),
             AgentStep::Idle => return refuse("done needs the agent seen working first, in this pod"),
             AgentStep::Error => {
-                self.tasks.get_mut(id).unwrap().message = Some("the agent stopped with an error".into());
+                self.tasks.get_mut(id).unwrap().message = Some(message.unwrap_or_else(|| "the agent stopped with an error".into()));
                 self.finish_task(id, now, TaskPhase::Failed, task_reasons::AGENT_FAILED);
             }
         }

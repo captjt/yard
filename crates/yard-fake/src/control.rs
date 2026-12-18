@@ -142,10 +142,19 @@ async fn egress(State(c): State<Control>, Path((tenant, name)): Path<(String, St
 #[serde(deny_unknown_fields)]
 struct Agent {
     step: AgentStep,
+    /// With `error`: what the agent said (the task's message).
+    #[serde(default)]
+    message: Option<String>,
 }
 
 async fn agent(State(c): State<Control>, Path((tenant, id)): Path<(String, String)>, Json(a): Json<Agent>) -> Answer {
-    Ok(Json(c.agent(&tenant, &task(&id)?, a.step)?).into_response())
+    let id = task(&id)?;
+    let t = match (a.step, a.message) {
+        (AgentStep::Error, Some(m)) => c.agent_error(&tenant, &id, &m)?,
+        (_, Some(_)) => return Err(crate::ApiError::new(yard_types::ErrorCode::InvalidRequest, "a message goes with the step error alone")),
+        (step, None) => c.agent(&tenant, &id, step)?,
+    };
+    Ok(Json(t).into_response())
 }
 
 #[derive(Deserialize)]

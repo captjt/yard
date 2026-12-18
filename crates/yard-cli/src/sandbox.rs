@@ -362,7 +362,8 @@ pub enum Container {
     Deckhand,
 }
 
-pub async fn logs(api: &Api, out: &Out, name: &SandboxName, container: Container, tail: Option<u32>) -> R<i32> {
+/// A container's lines: cleaned for a terminal, or with `raw`, as the container wrote them.
+pub async fn logs(api: &Api, out: &Out, name: &SandboxName, container: Container, tail: Option<u32>, raw: bool) -> R<i32> {
     let container = match container {
         Container::Rex => "rex",
         Container::Deckhand => "deckhand",
@@ -375,7 +376,8 @@ pub async fn logs(api: &Api, out: &Out, name: &SandboxName, container: Container
     if out.json() {
         out.raw(&got.raw);
     } else {
-        for l in &got.value.lines {
+        let lines = if raw { crate::api::as_sent::<LogLines>(&got.raw)?.lines } else { got.value.lines };
+        for l in &lines {
             out.line(l);
         }
     }

@@ -1,15 +1,18 @@
 //! The API client: every request carries the token in its `Authorization` header and nowhere
 //! else, redirects aren't followed (a token mustn't go where it wasn't sent), and an error answer
 //! becomes a [`Fail`] with the API's own code and message. `--verbose` shows each request's
-//! method, address and answer, never a header.
+//! method, address and answer, never a header. Every string in an answer is cleaned for a
+//! terminal as it arrives ([`crate::clean`]); its bytes are kept as they came, for `-o json`.
 
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use reqwest::{Method, RequestBuilder, Response, header};
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use crate::{
+    clean,
     conn::{Target, Token},
     fail::{Fail, R},
 };
@@ -22,7 +25,8 @@ pub struct Api {
     verbose: bool,
 }
 
-/// A JSON answer: its status, its value, and its bytes as they came (for `-o json`).
+/// A JSON answer: its status, its value (its strings cleaned for a terminal), and its bytes as
+/// they came (for `-o json`).
 pub struct Got<T> {
     pub status: u16,
     pub value: T,
@@ -98,9 +102,22 @@ impl Api {
         let resp = self.send(rb).await?;
         let status = resp.status().as_u16();
         let raw = resp.bytes().await.map_err(|e| unreachable(&self.base, &e))?;
-        let value = serde_json::from_slice(&raw).map_err(|e| Fail::new(format!("the API's answer isn't what this yard expects ({e}): is yard older than the API?")))?;
+        let mut v: Value = serde_json::from_slice(&raw).map_err(unexpected)?;
+        clean::value(&mut v);
+        let value = serde_json::from_value(v).map_err(unexpected)?;
         Ok(Got { status, value, raw })
     }
+}
+
+/// An answer's value with its strings as they came, control characters and all: only for what
+/// asked for that (`yard logs --raw`).
+pub fn as_sent<T: DeserializeOwned>(raw: &[u8]) -> R<T> {
+    serde_json::from_slice(raw).map_err(unexpected)
+}
+
+fn unexpected(e: serde_json::Error) -> Fail {
+    // serde quotes what it didn't expect, and that came from the answer.
+    Fail::new(format!("the API's answer isn't what this yard expects ({}): is yard older than the API?", clean::line(&e.to_string())))
 }
 
 /// The innermost cause, which says what actually happened (`Connection refused`).
