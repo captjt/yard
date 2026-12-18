@@ -60,7 +60,7 @@ impl Fail {
             (Some(code), Some(message)) => Fail { message, code: Some(code), exit: exit::ERROR, api: typed.map(|b| (status, Box::new(b))) },
             // deckhand's own answers pass through the gateway as they are.
             _ => match raw {
-                Some(v) if v["delivered"] == false => Fail::new(format!("the agent didn't take it: it isn't at an empty prompt ({})", v["reason"])),
+                Some(v) if v["delivered"] == false => Fail::new(format!("the agent didn't take it: it isn't at an empty prompt ({})", not_taking(&v["reason"]))),
                 Some(v) if v["error"].is_string() => Fail::new(format!("the sandbox answered {status}: {}", v["error"].as_str().unwrap_or_default())),
                 _ => Fail::new(format!("the API answered {status} without an error Yard would give: is the address right?")),
             },
@@ -74,6 +74,22 @@ impl Fail {
 
     pub fn status(&self) -> Option<u16> {
         self.api.as_ref().map(|(s, _)| *s)
+    }
+}
+
+/// Why deckhand didn't type, in words: its `reason` is `{"input": …}`, a dialog's with its title.
+fn not_taking(reason: &serde_json::Value) -> String {
+    match reason["input"].as_str().or(reason.as_str()) {
+        Some("busy") => "it's at work".into(),
+        Some("dialog") => match reason["title"].as_str().filter(|t| !t.is_empty()) {
+            Some(title) => format!("a dialog is open: {title}"),
+            None => "a dialog is open".into(),
+        },
+        Some("sign_in") => "it wants a sign-in".into(),
+        Some("draft") => "something is typed in its input box".into(),
+        Some("unknown") => "it's starting, or shows a screen deckhand doesn't know".into(),
+        Some(other) => other.into(),
+        None => reason.to_string(),
     }
 }
 
@@ -109,5 +125,21 @@ mod tests {
         assert!(harmless(&f) && f.message.ends_with("␛]0;pwned␇␛[2Jno"), "{f}");
         let f = Fail::api(409, serde_json::json!({"delivered": false, "reason": evil}).to_string().as_bytes());
         assert!(harmless(&f), "{f}");
+        let f = Fail::api(409, serde_json::json!({"delivered": false, "reason": {"input": "dialog", "title": evil, "dismissable": false}}).to_string().as_bytes());
+        assert!(harmless(&f) && f.message.ends_with("(a dialog is open: ␛]0;pwned␇␛[2Jno)"), "{f}");
+    }
+
+    #[test]
+    fn why_the_agent_didnt_take_it_is_in_words() {
+        let refused =
+            |reason: serde_json::Value| Fail::api(409, serde_json::json!({"delivered": false, "reason": reason, "screen": ["Not logged in"]}).to_string().as_bytes()).to_string();
+        assert_eq!(refused(serde_json::json!({"input": "sign_in"})), "the agent didn't take it: it isn't at an empty prompt (it wants a sign-in)");
+        assert_eq!(refused(serde_json::json!({"input": "busy"})), "the agent didn't take it: it isn't at an empty prompt (it's at work)");
+        assert_eq!(
+            refused(serde_json::json!({"input": "dialog", "title": "Do you trust the files in this folder?", "dismissable": false})),
+            "the agent didn't take it: it isn't at an empty prompt (a dialog is open: Do you trust the files in this folder?)"
+        );
+        assert!(refused(serde_json::json!({"input": "unknown"})).ends_with("(it's starting, or shows a screen deckhand doesn't know)"));
+        assert!(refused(serde_json::json!({"input": "something_new"})).ends_with("(something_new)"));
     }
 }

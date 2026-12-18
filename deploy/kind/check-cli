@@ -9,7 +9,8 @@
 #
 # Steps: templates; up; run on a template at its max, seen queued, starting, working and done;
 # push and fetch round-tripping a real commit onto yard/<id>; a failed run and a canceled one,
-# with their exit codes; screen and say; logs (and that a token without attach can't read them)
+# with their exit codes; screen and say; screen and say for a task held before delivery, its
+# agent not taking input; logs (and that a token without attach can't read them)
 # and egress, with a sample of each; attach and yard rex, for `rex ls`; pause, resume and rm.
 #
 # Needs deploy/kind/up: the API on 127.0.0.1:7300, the fixture templates, and the tokens it mints
@@ -281,6 +282,40 @@ step_screen_say_cancel() {
 	pass canceled "exit 4: $(grep -F "$T4: canceled" "$(err run4)")"
 }
 
+# A task held before delivery, as one whose agent wants a sign-in: scripted, held at its start,
+# shows no prompt, so deckhand doesn't type, and the task stays starting with no pane on its
+# record. That's when a person needs its screen: yard screen and yard say --task find its pane
+# through deckhand's own answer for the task.
+step_held() {
+	local i code
+	if [[ -n $FAKE ]]; then
+		skip held "the fake's gateway has no deckhand to hold a task back"
+		return
+	fi
+	# shellcheck disable=SC2016 # $HOME and $1 are the sandbox shell's
+	in_rex "$SB" sh -c 'mkdir -p "$HOME/.yard/scripted/$1" && echo start >"$HOME/.yard/scripted/$1/hold"' sh "$T5" ||
+		fail held "the hold couldn't be made in the sandbox" "$SCRATCH/in_rex.out"
+	yo run5 run "Wait behind the hold." --sandbox "$SB" --id "$T5" --detach || fail held "yard run: exit $?" "$(err run5)"
+	# deckhand makes the agent's pane at once, then waits for it to take input.
+	for ((i = 0; i < 60; i++)); do
+		yo screen5 screen "$SB" --task "$T5" --lines 100 && grep -qF "scripted agent · task $T5" "$(out screen5)" && break
+		sleep 0.5
+	done
+	((i < 60)) || fail held "yard screen --task never showed $T5's held agent" "$(err screen5)" "$(out screen5)"
+	yo task5 task "$T5" -o json || fail held "yard task: exit $?" "$(err task5)"
+	jq -e '.phase == "starting" and .pane == null' "$(out task5)" >/dev/null ||
+		fail held "$T5 wasn't held: its record isn't starting without a pane" "$(out task5)"
+	pass held "$T5 is starting, with no pane on its record; yard screen --task shows its agent:"
+	sample <(grep -v '^[[:space:]]*$' "$(out screen5)")
+	# deckhand types only at an empty prompt: it answers for the held agent's pane, and says why not.
+	yo say5 say "$SB" --task "$T5" "Are you there?"
+	code=$?
+	[[ $code == 1 ]] && grep -qF "the agent didn't take it: it isn't at an empty prompt (" "$(err say5)" ||
+		fail held-say "yard say --task: exit $code, not deckhand's refusal" "$(err say5)" "$(out say5)"
+	pass held-say "deckhand answered for $T5's pane: $(sed 's/^yard: //' "$(err say5)")"
+	yo cancel5 cancel "$T5" || fail held "yard cancel: exit $?" "$(err cancel5)"
+}
+
 step_logs() {
 	yo logs-rex logs "$SB" --container rex --tail 15 || fail logs "rex's log: exit $?" "$(err logs-rex)"
 	yo logs-deckhand logs "$SB" --container deckhand --tail 15 || fail logs "deckhand's log: exit $?" "$(err logs-deckhand)"
@@ -357,7 +392,7 @@ step_lifecycle() {
 # ---------------------------------------------------------------- main
 
 SB=$RUN-sb BLOCK=$RUN-block Q=$RUN-q
-T1=$RUN-t1 T2=$RUN-t2 T3=$RUN-t3 T4=$RUN-t4
+T1=$RUN-t1 T2=$RUN-t2 T3=$RUN-t3 T4=$RUN-t4 T5=$RUN-t5
 echo "check-cli: $RUN"
 step_tools
 step_templates
@@ -366,6 +401,7 @@ step_queue
 step_repo
 step_failed
 step_screen_say_cancel
+step_held
 step_logs
 step_egress
 step_attach_rex

@@ -4,7 +4,7 @@
 
 use reqwest::Method;
 use serde_json::{Value, json};
-use yard_types::{SandboxName, Task, TaskId};
+use yard_types::{SandboxName, Task, TaskId, TaskPhase};
 
 use crate::{
     api::{Api, Got},
@@ -20,10 +20,17 @@ async fn target(api: &Api, name: &SandboxName, task: Option<&TaskId>) -> R<(Stri
         if &t.sandbox != name {
             return Err(Fail::new(format!("task {id} is in sandbox {}, not {name}", t.sandbox)));
         }
-        return match (t.session, t.pane) {
-            (Some(s), Some(p)) => Ok((s, p)),
-            _ => Err(Fail::new(format!("task {id} hasn't reached its agent yet ({}): it has no pane to show", t.phase))),
-        };
+        if let (Some(s), Some(p)) = (t.session, t.pane) {
+            return Ok((s, p));
+        }
+        if t.phase.is_finished() {
+            return Err(Fail::new(format!("task {id} ended ({}) without reaching its agent: it has no pane to show", t.phase)));
+        }
+        // The record names the pane once the prompt is typed. An agent that isn't taking input
+        // (a sign-in, a dialog) holds that back, and it's then that a person needs the screen:
+        // deckhand made the pane, and its answer for the task names it.
+        let asked = api.json::<Value>(api.get(&format!("/s/{name}/deckhand/v1/tasks/{}", t.uid))).await.map(|got| got.value);
+        return held(id, t.phase, asked);
     }
     let got: Got<Value> = api.json(api.get(&format!("/s/{name}/deckhand/v1/agents"))).await?;
     let agents = got.value["agents"].as_array().cloned().unwrap_or_default();
@@ -35,6 +42,23 @@ async fn target(api: &Api, name: &SandboxName, task: Option<&TaskId>) -> R<(Stri
             let names: Vec<String> = many.iter().map(|a| format!("{} ({})", a["session"].as_str().unwrap_or("?"), a["app"].as_str().unwrap_or("?"))).collect();
             Err(Fail::new(format!("{name} has {} agents ({}): choose one with --task", many.len(), names.join(", "))).exit(exit::USAGE))
         }
+    }
+}
+
+/// A task not delivered yet: the session and pane deckhand made for it, from its answer for the
+/// task. With none (it hasn't been asked to deliver, or couldn't make one), the task has no pane;
+/// a sandbox that isn't ready can't be asked, and asking never wakes it.
+fn held(id: &TaskId, phase: TaskPhase, asked: R<Value>) -> R<(String, String)> {
+    match asked {
+        Ok(v) => match (v["session"].as_str(), v["pane"].as_str()) {
+            (Some(s), Some(p)) => Ok((s.to_string(), p.to_string())),
+            _ => Err(Fail::new(format!("task {id} hasn't reached its agent yet ({phase}): it has no pane to show"))),
+        },
+        Err(mut f) if f.is("wrong_phase") => {
+            f.message = format!("task {id} hasn't reached its agent yet ({phase}), and its pane can't be reached until its sandbox is ready (this never wakes it): {}", f.message);
+            Err(f)
+        }
+        Err(f) => Err(f),
     }
 }
 
@@ -67,4 +91,35 @@ pub async fn say(api: &Api, out: &Out, name: &SandboxName, task: Option<&TaskId>
         out.line(format!("{name}: typed to its agent"));
     }
     Ok(exit::OK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_task_held_before_delivery_is_reached_through_the_pane_deckhand_made() {
+        let id = TaskId::new("t1").unwrap();
+        // An agent at a sign-in: deckhand made its session and pane, and hasn't typed.
+        let asked = Ok(json!({"uid": "u1", "state": "undelivered", "session": "session:01", "pane": "block:02"}));
+        assert_eq!(held(&id, TaskPhase::Starting, asked).unwrap(), ("session:01".to_string(), "block:02".to_string()));
+
+        // Not asked to deliver yet, so no pane: as before.
+        let f = held(&id, TaskPhase::Starting, Ok(json!({"uid": "u1", "state": "undelivered"}))).unwrap_err();
+        assert_eq!(f.to_string(), "task t1 hasn't reached its agent yet (starting): it has no pane to show");
+
+        // Its sandbox isn't ready: deckhand can't be asked, and asking doesn't wake it.
+        let paused = Fail::api(409, json!({"error": {"code": "wrong_phase", "message": "can't reach deckhand in sandbox sb1: it's paused"}}).to_string().as_bytes());
+        let f = held(&id, TaskPhase::Starting, Err(paused)).unwrap_err();
+        assert!(f.is("wrong_phase"), "{f}");
+        assert_eq!(
+            f.to_string(),
+            "task t1 hasn't reached its agent yet (starting), and its pane can't be reached until its sandbox is ready (this never wakes it): \
+             can't reach deckhand in sandbox sb1: it's paused (wrong_phase)"
+        );
+
+        // Anything else deckhand or the gateway says stands as it is.
+        let f = held(&id, TaskPhase::Starting, Err(Fail::api(502, br#"{"error": "rex isn't answering"}"#))).unwrap_err();
+        assert_eq!(f.to_string(), "the sandbox answered 502: rex isn't answering");
+    }
 }

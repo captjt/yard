@@ -28,7 +28,13 @@ struct H {
 
 /// A fake with token-shaped tokens beside the example's: `full` (every scope) and `read`.
 async fn setup() -> H {
+    setup_with(|_| {}).await
+}
+
+/// As `setup`, with the fake's config changed first.
+async fn setup_with(change: impl FnOnce(&mut Config)) -> H {
     let mut config = Config::example();
+    change(&mut config);
     let all = vec![Scope::Read, Scope::Manage, Scope::Attach];
     config.tokens.push(TokenConfig { token: token("full0001"), tenant: "yard".into(), scopes: all });
     config.tokens.push(TokenConfig { token: token("read0001"), tenant: "yard".into(), scopes: vec![Scope::Read] });
@@ -1081,6 +1087,40 @@ async fn screen_and_say_reach_the_tasks_agent() {
     h.yard(&["pause", "sb1"]).await.ok();
     let r = h.yard(&["screen", "sb1", "--task", "t1"]).await;
     assert!(r.stderr.contains("(wrong_phase)"), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn screen_and_say_ask_deckhand_for_a_task_it_hasnt_delivered() {
+    // Its sandbox is ready, and the task stays starting: as one held at a sign-in or a dialog.
+    let h = setup_with(|c| c.timing.delivery_ms = 3_600_000).await;
+    h.yard(&["up", "sb1", "--template", "basic"]).await.ok();
+    h.yard(&["run", "p", "--sandbox", "sb1", "--id", "t1", "--detach"]).await.ok();
+    let t = h.yard(&["task", "t1", "-o", "json"]).await.ok().json();
+    assert_eq!((t["phase"].as_str(), t["pane"].as_str()), (Some("starting"), None), "{t}");
+    let uid = t["uid"].as_str().unwrap();
+
+    // The record has no pane yet, so deckhand's answer for the task is asked for the one it made.
+    // The fake's gateway answers with what it was asked, which names none: the task has none.
+    for args in [&["-v", "screen", "sb1", "--task", "t1"][..], &["-v", "say", "sb1", "--task", "t1", "hi"]] {
+        let r = h.yard(args).await;
+        assert_eq!(r.code, 1, "{r:?}");
+        assert!(r.stderr.contains("> GET http://") && r.stderr.contains(&format!("/s/sb1/deckhand/v1/tasks/{uid}\n")), "{r:?}");
+        assert!(r.stderr.contains("yard: task t1 hasn't reached its agent yet (starting): it has no pane to show"), "{r:?}");
+        assert!(!r.stderr.contains("/v1/screen") && !r.stderr.contains("/v1/prompt"), "{r:?}");
+    }
+
+    // A sandbox that isn't ready can't be asked, and asking doesn't wake it.
+    h.yard(&["pause", "sb1"]).await.ok();
+    let r = h.yard(&["screen", "sb1", "--task", "t1"]).await;
+    assert!(r.stderr.contains("task t1 hasn't reached its agent yet (starting), and its pane can't be reached until its sandbox is ready (this never wakes it): "), "{r:?}");
+    assert!(r.stderr.contains("(wrong_phase)"), "{r:?}");
+    assert_eq!(h.yard(&["get", "sb1", "-o", "json"]).await.ok().json()["phase"], "paused");
+
+    // One that ended before it was delivered never had a pane, and deckhand isn't asked.
+    h.yard(&["cancel", "t1"]).await.ok();
+    let r = h.yard(&["-v", "screen", "sb1", "--task", "t1"]).await;
+    assert!(r.stderr.contains("yard: task t1 ended (canceled) without reaching its agent: it has no pane to show"), "{r:?}");
+    assert!(!r.stderr.contains("/deckhand/"), "{r:?}");
 }
 
 /// The end of a run whose standard error was read up to `seen`.
