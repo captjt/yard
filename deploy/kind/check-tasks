@@ -558,7 +558,7 @@ agent-runs-a-tool() {
 	pass "$c" "$(printf '%s; ' "${out[@]}")"
 }
 
-# More tasks than sessions. The sandbox's Rex allows 3 (REX_MAX_SESSIONS in its env), and a person
+# More tasks than sessions. The sandbox's Rex allows 3 (its template, sessions-3, says so), and a person
 # holds one. Four tasks one after another all finish: each finished task's session is closed when
 # the next needs its room. Then two at once (the room there is) wait on a person, and a third
 # fails at once, saying the sandbox has 3 sessions and all are in use. The person's is never closed.
@@ -566,8 +566,12 @@ sessions() {
 	local c=${FUNCNAME[0]} n i t person live x
 	n=$(name 19)
 	MADE+=("$n")
-	api PUT "/v1/sandboxes/$n" '{"template":"basic","env":{"REX_MAX_SESSIONS":"3"}}'
+	api PUT "/v1/sandboxes/$n" '{"template":"sessions-3"}'
 	[[ $code == 201 ]] && wait_sandbox "$n" ready 180 || { fail "$c" "setup: $code $(cat "$BODY")"; return; }
+	# A client can't say how Rex runs: that's the template's.
+	MADE+=("$n-env")
+	api PUT "/v1/sandboxes/$n-env" '{"template":"basic","env":{"REX_MAX_SESSIONS":"30"}}'
+	[[ $code == 400 ]] || { fail "$c" "a client's REX_MAX_SESSIONS: $code $(cat "$BODY")"; return; }
 	person=$(rex_in "$n" "session new person --json" | jq -r '.session_id // empty')
 	[[ -n $person ]] || { fail "$c" "a person's session"; return; }
 	for i in 1 2 3 4; do

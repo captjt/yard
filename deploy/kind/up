@@ -32,7 +32,7 @@ API=http://127.0.0.1:7300
 OUT="$ROOT/.tmp/kind"
 # Tenants: a namespace each, and the templates it may use.
 TENANTS=(
-	"yard basic,small,no-tasks,files,stuck,broken,broken-no-volume,services,basic-gvisor,idle-rules,rex-claude"
+	"yard basic,small,no-tasks,files,stuck,broken,broken-no-volume,services,basic-gvisor,idle-rules,sessions-3,rex-claude"
 	"yard-other basic,small,elsewhere"
 )
 export KUBECONFIG="$ROOT/.kube/config"
