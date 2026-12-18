@@ -1396,7 +1396,7 @@
                 "type": "null"
               }
             ],
-            "description": "The branch it starts from (needs `repo`); left out, the repository's default."
+            "description": "The branch it starts from (needs `repo`). Left out: the repository's default branch, or its\nonly branch if it has no default; with neither, the task fails `unknown_ref`."
           },
           "repo": {
             "anyOf": [

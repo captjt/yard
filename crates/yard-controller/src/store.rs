@@ -159,6 +159,9 @@ pub struct TenantState {
     pruned_through: u64,
     /// Activity seen and not yet written (`active_at` is written at most once a minute).
     pub active: HashMap<SandboxName, Time>,
+    /// Whether the last commit stopped at a write Kubernetes refused or failed, rather than at a
+    /// record changed outside Yard (which memory now has, so a try at once is right).
+    pub refused: bool,
 }
 
 impl TenantState {
@@ -174,6 +177,7 @@ impl TenantState {
             next_seq: 1,
             pruned_through: 0,
             active: HashMap::new(),
+            refused: false,
         }
     }
 
@@ -827,12 +831,19 @@ fn unavailable(what: &str, e: &WriteError) -> ApiError {
 /// can't be written. Whether any event was sent.
 pub async fn commit<W: Writer>(st: &mut TenantState, w: &W, now: Time, steps: Vec<Step>) -> Result<bool, ApiError> {
     let mut sent = false;
+    st.refused = false;
     for step in steps {
         match step {
             Step::Sandbox { name, record, event } => {
                 let what = format!("sandbox {name}");
                 let ns = st.namespace.clone();
-                let written = write(w, &ns, &mut st.records, &name, record, &what).await?;
+                let written = match write(w, &ns, &mut st.records, &name, record, &what).await {
+                    Ok(written) => written,
+                    Err((e, refused)) => {
+                        st.refused = refused;
+                        return Err(e);
+                    }
+                };
                 // Whether an agent waits is the pod's: a new one's first idle check says it again.
                 if st.records.get(&name).is_none_or(|r| r.status.phase != Phase::Ready) {
                     st.agents_waiting.remove(&name);
@@ -847,7 +858,13 @@ pub async fn commit<W: Writer>(st: &mut TenantState, w: &W, now: Time, steps: Ve
             Step::Task { id, record, event } => {
                 let what = format!("task {id}");
                 let ns = st.namespace.clone();
-                let written = write(w, &ns, &mut st.tasks, &id, record, &what).await?;
+                let written = match write(w, &ns, &mut st.tasks, &id, record, &what).await {
+                    Ok(written) => written,
+                    Err((e, refused)) => {
+                        st.refused = refused;
+                        return Err(e);
+                    }
+                };
                 if written && event {
                     st.emit_task(&id, now);
                     sent = true;
@@ -859,7 +876,8 @@ pub async fn commit<W: Writer>(st: &mut TenantState, w: &W, now: Time, steps: Ve
 }
 
 /// Writes one record (or removes it, for `None`) and puts what Kubernetes answered in `memory`.
-/// Whether a record is there after.
+/// Whether a record is there after; on an error, whether Kubernetes refused or failed the write
+/// (true) or found the record changed outside (false).
 async fn write<W: Writer, K: Ord + Clone + AsRef<str>, R: Record>(
     w: &W,
     namespace: &str,
@@ -867,10 +885,11 @@ async fn write<W: Writer, K: Ord + Clone + AsRef<str>, R: Record>(
     key: &K,
     record: Option<R>,
     what: &str,
-) -> Result<bool, ApiError> {
+) -> Result<bool, (ApiError, bool)> {
+    let failed = |e: &WriteError| (unavailable(what, e), true);
     let Some(mut record) = record else {
         if let Some(old) = memory.get(key) {
-            w.remove(old).await.map_err(|e| unavailable(what, &e))?;
+            w.remove(old).await.map_err(|e| failed(&e))?;
         }
         memory.remove(key);
         return Ok(false);
@@ -879,7 +898,7 @@ async fn write<W: Writer, K: Ord + Clone + AsRef<str>, R: Record>(
         None => create(w, &record).await,
         // A record deleted outside can't be taken over in place: it goes, and a new one is made.
         Some(old) if old.meta().deletion_timestamp.is_some() && old.uid() != record.uid() => {
-            w.remove(old).await.map_err(|e| unavailable(what, &e))?;
+            w.remove(old).await.map_err(|e| failed(&e))?;
             record = record.fresh(key.as_ref(), namespace);
             create(w, &record).await
         }
@@ -899,9 +918,9 @@ async fn write<W: Writer, K: Ord + Clone + AsRef<str>, R: Record>(
                 Some(r) => memory.insert(key.clone(), r),
                 None => memory.remove(key),
             };
-            Err(ApiError::new(ErrorCode::Unavailable, format!("{what} was changed outside Yard; try again")))
+            Err((ApiError::new(ErrorCode::Unavailable, format!("{what} was changed outside Yard; try again")), false))
         }
-        Err(Failed(e)) => Err(unavailable(what, &e)),
+        Err(Failed(e)) => Err(failed(&e)),
     }
 }
 

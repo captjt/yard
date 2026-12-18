@@ -70,7 +70,8 @@ pub mod task_reasons {
     /// `failed`: its sandbox's pod went (a pause, a pod that died) while it was `delivered` or
     /// `working`; or it was `waiting`, and after the resume what it waited on was gone.
     pub const INTERRUPTED: &str = "interrupted";
-    /// `failed`: its `ref` isn't a branch of its repository.
+    /// `failed`: its `ref` isn't a branch of its repository, or it has no `ref` and the repository
+    /// has no default branch and more than one branch.
     pub const UNKNOWN_REF: &str = "unknown_ref";
     /// `failed`: the agent stopped with an error.
     pub const AGENT_FAILED: &str = "agent_failed";
@@ -106,7 +107,8 @@ pub struct TaskSpec {
     /// `yard/<id>`, in a worktree of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<RepoName>,
-    /// The branch it starts from (needs `repo`); left out, the repository's default.
+    /// The branch it starts from (needs `repo`). Left out: the repository's default branch, or its
+    /// only branch if it has no default; with neither, the task fails `unknown_ref`.
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub git_ref: Option<GitRef>,
     /// Its labels, for `?label=` on lists and events. Fixed once it's made.

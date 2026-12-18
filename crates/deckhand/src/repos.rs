@@ -210,7 +210,8 @@ impl Repos {
     }
 
     /// The task's worktree on branch `yard/<id>`, made from origin's `base` (default: origin's
-    /// HEAD). The same task (`uid`) gets the one it had; a task ID used again gets both afresh.
+    /// HEAD, or its one branch if the bundle had no HEAD). The same task (`uid`) gets the one it
+    /// had; a task ID used again gets both afresh.
     pub async fn worktree(&self, name: &str, id: &str, uid: &str, base: Option<&str>) -> Result<PathBuf, WorktreeError> {
         if !valid_name(name) || base.is_some_and(|b| !valid_ref(b)) {
             return Err(anyhow::anyhow!("bad repository name or ref").into());
@@ -236,7 +237,16 @@ impl Repos {
                 format!("origin/{b}")
             }
             None if git(Some(&dir), &["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"]).await.is_ok() => "origin/HEAD".into(),
-            None => "HEAD".into(),
+            None if git(Some(&dir), &["rev-parse", "--verify", "--quiet", "HEAD"]).await.is_ok() => "HEAD".into(),
+            // A bundle without HEAD leaves no default: its one branch, if it has only one.
+            None => {
+                let heads = git(Some(&dir), &["for-each-ref", "--format=%(refname:strip=3)", "refs/remotes/origin"]).await?;
+                let mut heads = heads.lines().filter(|b| *b != "HEAD");
+                match (heads.next(), heads.next()) {
+                    (Some(b), None) => format!("origin/{b}"),
+                    _ => return Err(WorktreeError::UnknownRef(format!("{name} has no default branch: name one as its ref"))),
+                }
+            }
         };
         tokio::fs::create_dir_all(&tasks).await?;
         let wt_s = wt.to_string_lossy().into_owned();
@@ -282,6 +292,42 @@ mod tests {
         assert!(!valid_name("--upload-pack=x"));
         assert!(!valid_name("a..b"));
         assert!(!valid_name("../x"));
+    }
+
+    /// A bundle without HEAD: a task with no ref starts from its one branch, and with two there's
+    /// no default to start from (unknown_ref, never a retry).
+    #[tokio::test]
+    async fn a_bundle_without_head_has_its_one_branch_as_the_default() {
+        let tmp = std::env::temp_dir().join(format!("deckhand-nohead-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (src, home) = (tmp.join("src"), tmp.join("home"));
+        std::fs::create_dir_all(&src).unwrap();
+        let id = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        let g = |dir: &Path, args: &[&str]| {
+            let dir = dir.to_path_buf();
+            let args: Vec<String> = id.iter().chain(args).map(|s| s.to_string()).collect();
+            async move { git(Some(&dir), &args.iter().map(String::as_str).collect::<Vec<_>>()).await.unwrap() }
+        };
+        g(&src, &["init", "--quiet", "-b", "main"]).await;
+        std::fs::write(src.join("a.txt"), "one\n").unwrap();
+        g(&src, &["add", "."]).await;
+        g(&src, &["commit", "--quiet", "-m", "first"]).await;
+        let r = Repos { work: home.join("work"), bundles: home.join(".yard/bundles") };
+        std::fs::create_dir_all(&r.bundles).unwrap();
+
+        let one = tmp.join("one.bundle");
+        g(&src, &["bundle", "create", "--quiet", &one.to_string_lossy(), "main"]).await;
+        r.receive("one", &one).await.unwrap();
+        let wt = r.worktree("one", "t1", "u1", None).await.unwrap();
+        assert!(wt.join("a.txt").exists(), "made from main");
+
+        g(&src, &["branch", "other"]).await;
+        let two = tmp.join("two.bundle");
+        g(&src, &["bundle", "create", "--quiet", &two.to_string_lossy(), "main", "other"]).await;
+        r.receive("two", &two).await.unwrap();
+        assert!(matches!(r.worktree("two", "t2", "u2", None).await, Err(WorktreeError::UnknownRef(_))));
+        assert!(r.worktree("two", "t2", "u2", Some("other")).await.is_ok(), "named, it's found");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// The round trip on real git: bundle in, clone, a task's worktree and commit, bundle out,

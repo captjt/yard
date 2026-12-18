@@ -53,13 +53,19 @@ pub async fn run(ctl: Arc<Ctl>, t: Arc<Tenant>) {
     let checking: Arc<Mutex<HashSet<SandboxName>>> = Arc::default();
     let mut resynced = Instant::now();
     loop {
-        let next = tick(&ctl, &t, &checking).await;
+        let (next, refused) = tick(&ctl, &t, &checking).await;
         if resynced.elapsed() > StdDuration::from_secs(30) {
             resynced = Instant::now();
             let names: Vec<SandboxName> = t.state.lock().await.records.keys().cloned().collect();
             for name in names {
                 ctl.work.push(&t.namespace, &name);
             }
+        }
+        if let Some(wait) = refused_wait(&t, refused) {
+            // A change Kubernetes refused (its Role taken away, a webhook) is tried again after
+            // this tenant's wait, not at once: what's due stays due.
+            tokio::time::sleep(wait).await;
+            continue;
         }
         let wait = next.map(|at| StdDuration::from_secs_f64((at.0 - now().0).as_secs_f64().max(0.0))).unwrap_or(StdDuration::from_secs(30)).min(StdDuration::from_secs(30));
         tokio::select! {
@@ -96,7 +102,8 @@ fn due_at(rules: &Rules, state: &TenantState, name: &SandboxName, r: &crate::crd
 }
 
 /// Does what's due; when the next thing is.
-async fn tick(ctl: &Arc<Ctl>, t: &Arc<Tenant>, checking: &Arc<Mutex<HashSet<SandboxName>>>) -> Option<Time> {
+/// What's due, done; when the next thing is due, and whether Kubernetes refused the change.
+async fn tick(ctl: &Arc<Ctl>, t: &Arc<Tenant>, checking: &Arc<Mutex<HashSet<SandboxName>>>) -> (Option<Time>, bool) {
     let at = now();
     let (due, idle, admit, next, drop) = {
         let mut st = t.state.lock().await;
@@ -136,6 +143,7 @@ async fn tick(ctl: &Arc<Ctl>, t: &Arc<Tenant>, checking: &Arc<Mutex<HashSet<Sand
         };
         (due, idle, admit, next, drop)
     };
+    let mut refused = false;
     if !due.is_empty() || admit || !drop.is_empty() {
         let r = ctl
             .act(t, |tx| {
@@ -167,7 +175,11 @@ async fn tick(ctl: &Arc<Ctl>, t: &Arc<Tenant>, checking: &Arc<Mutex<HashSet<Sand
             })
             .await;
         if let Err(e) = r {
-            log("timers", json!({"tenant": t.namespace, "error": e.body.error.message}));
+            // A refusal is the tenant's line ("tenant refused"), not one a tick.
+            if t.refused_wait().is_zero() {
+                log("timers", json!({"tenant": t.namespace, "error": e.body.error.message}));
+            }
+            refused = true;
         }
     }
     for check in idle {
@@ -177,12 +189,14 @@ async fn tick(ctl: &Arc<Ctl>, t: &Arc<Tenant>, checking: &Arc<Mutex<HashSet<Sand
         let (ctl, t, checking) = (ctl.clone(), t.clone(), checking.clone());
         tokio::spawn(async move {
             let name = check.name.clone();
-            idle_check(&ctl, &t, check).await;
+            if idle_check(&ctl, &t, check).await {
+                tokio::time::sleep(t.refused_wait()).await;
+            }
             checking.lock().expect("checking").remove(&name);
             t.tick.notify_one();
         });
     }
-    next
+    (next, refused)
 }
 
 /// A finished task whose retention is over: its record goes.
@@ -194,8 +208,8 @@ fn drop_task(tx: &mut Tx, id: &TaskId, uid: &str) {
 
 /// Asks deckhand, outside the lock, then decides under it: only if nothing moved meanwhile (its
 /// phase, its generation, and its last activity: a connection may have woken or touched it), and
-/// only if it's been idle for its whole idle time.
-async fn idle_check(ctl: &Arc<Ctl>, t: &Arc<Tenant>, check: IdleCheck) {
+/// only if it's been idle for its whole idle time. Whether Kubernetes refused the change.
+async fn idle_check(ctl: &Arc<Ctl>, t: &Arc<Tenant>, check: IdleCheck) -> bool {
     let name = &check.name;
     let seen = match t.pod(name).and_then(|p| p.ip) {
         Some(ip) => deckhand::activity(ctl, &deckhand::At { ip, sandbox: check.uid.clone() }, &check.idle).await,
@@ -247,6 +261,40 @@ async fn idle_check(ctl: &Arc<Ctl>, t: &Arc<Tenant>, check: IdleCheck) {
         // Busy: written now and then, so a restart doesn't forget it.
         Ok(true) => ctl.touch(t, name, now()).await,
         Ok(false) => {}
-        Err(e) => log("idle check", json!({"tenant": t.namespace, "sandbox": name, "error": e.body.error.message})),
+        Err(e) => {
+            if t.refused_wait().is_zero() {
+                log("idle check", json!({"tenant": t.namespace, "sandbox": name, "error": e.body.error.message}));
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// After a tick: how long the timers wait before the next, if Kubernetes refused its change (the
+/// tenant's own wait, never another's); none if it didn't.
+fn refused_wait(t: &Tenant, refused: bool) -> Option<StdDuration> {
+    refused.then(|| t.refused_wait().max(StdDuration::from_secs(1)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tenant(ns: &str) -> Tenant {
+        Tenant::new(ns, Default::default(), vec![], vec![])
+    }
+
+    #[test]
+    fn one_tenants_refusals_never_slow_anothers_timers() {
+        let (a, b) = (tenant("a"), tenant("b"));
+        for _ in 0..5 {
+            a.refused("forbidden");
+        }
+        assert_eq!(refused_wait(&a, true), Some(StdDuration::from_secs(5)), "refusals together are one step");
+        assert_eq!(refused_wait(&b, false), None, "b's timers run when due");
+        assert_eq!(b.refused_wait(), StdDuration::ZERO);
+        a.accepted();
+        assert_eq!(a.refused_wait(), StdDuration::ZERO);
     }
 }

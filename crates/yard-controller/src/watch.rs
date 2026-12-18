@@ -37,6 +37,22 @@ use crate::{
 
 const POLICY_LABEL: &str = "yard.dev/policy";
 
+/// Kubernetes refused to show a tenant's records, or has no namespace for it: no other try will do
+/// better until someone changes that.
+fn out_of_reach(e: &kube::Error) -> bool {
+    matches!(e, kube::Error::Api(s) if s.is_forbidden() || s.is_not_found())
+}
+
+/// How often a tenant whose records Kubernetes won't show is tried again.
+const LEFT_OUT_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn left_out(ns: &str, e: &kube::Error) {
+    log(
+        "tenant left out",
+        json!({"tenant": ns, "error": e.to_string(), "meaning": "its records can't be read, so its tokens are refused (401) until it loads; it's tried again each minute, and loads once its Role is back"}),
+    );
+}
+
 /// Lists everything once, and builds the controller from it.
 pub async fn load(client: kube::Client, cfg: Config) -> anyhow::Result<Arc<Ctl>> {
     let lp = ListParams::default();
@@ -62,8 +78,22 @@ pub async fn load(client: kube::Client, cfg: Config) -> anyhow::Result<Arc<Ctl>>
     let mut tenants = BTreeMap::new();
     for t in Api::<YardTenant>::all(client.clone()).list(&lp).await? {
         let ns = t.name_any();
-        let records = Api::<YardSandbox>::namespaced(client.clone(), &ns).list(&lp).await?.items;
-        let tasks = Api::<YardTask>::namespaced(client.clone(), &ns).list(&lp).await?.items;
+        let lists = async {
+            let records = Api::<YardSandbox>::namespaced(client.clone(), &ns).list(&lp).await?.items;
+            let tasks = Api::<YardTask>::namespaced(client.clone(), &ns).list(&lp).await?.items;
+            Ok::<_, kube::Error>((records, tasks))
+        };
+        let (records, tasks) = match lists.await {
+            Ok(l) => l,
+            // One Yard may no longer reach (its Role gone with the chart's values, its namespace
+            // gone) is left out: the controller still starts for the others, and the tenants
+            // watch tries it again each minute.
+            Err(e) if out_of_reach(&e) => {
+                left_out(&ns, &e);
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
         log("tenant", json!({"tenant": ns, "templates": t.spec.templates, "sandboxes": records.len(), "tasks": tasks.len()}));
         tenants.insert(ns.clone(), Arc::new(Tenant::new(&ns, t.spec.templates.into_iter().collect(), records, tasks)));
     }
@@ -169,13 +199,32 @@ async fn templates(ctl: Arc<Ctl>) {
 async fn tenants_watch(ctl: Arc<Ctl>) {
     let stream = events(Api::<YardTenant>::all(ctl.client.clone()), watcher::Config::default());
     tokio::pin!(stream);
-    while let Some(e) = stream.next().await {
+    // Tenants that couldn't be loaded, and their templates: tried again each minute.
+    let mut waiting: BTreeMap<String, BTreeSet<TemplateName>> = BTreeMap::new();
+    let mut retry = tokio::time::interval(LEFT_OUT_RETRY);
+    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        let e = tokio::select! {
+            e = stream.next() => match e {
+                Some(e) => e,
+                None => return,
+            },
+            _ = retry.tick() => {
+                for (ns, allowed) in std::mem::take(&mut waiting) {
+                    if ctl.tenant(&ns).is_none() && !start_new(&ctl, &ns, allowed.clone()).await {
+                        waiting.insert(ns, allowed);
+                    }
+                }
+                continue;
+            }
+        };
         let (ns, allowed) = match e {
             watcher::Event::InitApply(t) | watcher::Event::Apply(t) => (t.name_any(), t.spec.templates.into_iter().collect::<BTreeSet<_>>()),
             // A tenant taken away keeps its records, and may start nothing.
             watcher::Event::Delete(t) => (t.name_any(), BTreeSet::new()),
             _ => continue,
         };
+        waiting.remove(&ns);
         let existing = ctl.tenant(&ns);
         match existing {
             Some(t) => {
@@ -187,27 +236,33 @@ async fn tenants_watch(ctl: Arc<Ctl>) {
                     t.tick.notify_one();
                 }
             }
-            None if !allowed.is_empty() => {
-                let lists = async {
-                    let records = Api::<YardSandbox>::namespaced(ctl.client.clone(), &ns).list(&ListParams::default()).await?.items;
-                    let tasks = Api::<YardTask>::namespaced(ctl.client.clone(), &ns).list(&ListParams::default()).await?.items;
-                    Ok::<_, kube::Error>((records, tasks))
-                };
-                let (records, tasks) = match lists.await {
-                    Ok(l) => l,
-                    Err(e) => {
-                        log("tenant", json!({"tenant": ns, "error": e.to_string()}));
-                        continue;
-                    }
-                };
-                log("tenant", json!({"tenant": ns, "templates": allowed, "sandboxes": records.len(), "tasks": tasks.len()}));
-                let t = Arc::new(Tenant::new(&ns, allowed, records, tasks));
-                ctl.tenants.write().expect("tenants").insert(ns, t.clone());
-                start_tenant(&ctl, t);
+            None if !allowed.is_empty() && !start_new(&ctl, &ns, allowed.clone()).await => {
+                waiting.insert(ns, allowed);
             }
             None => {}
         }
     }
+}
+
+/// Loads a tenant that isn't loaded, and starts it. False if Kubernetes wouldn't show its records.
+async fn start_new(ctl: &Arc<Ctl>, ns: &str, allowed: BTreeSet<TemplateName>) -> bool {
+    let lists = async {
+        let records = Api::<YardSandbox>::namespaced(ctl.client.clone(), ns).list(&ListParams::default()).await?.items;
+        let tasks = Api::<YardTask>::namespaced(ctl.client.clone(), ns).list(&ListParams::default()).await?.items;
+        Ok::<_, kube::Error>((records, tasks))
+    };
+    let (records, tasks) = match lists.await {
+        Ok(l) => l,
+        Err(e) => {
+            left_out(ns, &e);
+            return false;
+        }
+    };
+    log("tenant", json!({"tenant": ns, "templates": allowed, "sandboxes": records.len(), "tasks": tasks.len()}));
+    let t = Arc::new(Tenant::new(ns, allowed, records, tasks));
+    ctl.tenants.write().expect("tenants").insert(ns.to_string(), t.clone());
+    start_tenant(ctl, t);
+    true
 }
 
 async fn tokens(ctl: Arc<Ctl>) {
@@ -436,5 +491,23 @@ fn service_policy(name: &TemplateName, t: &crate::crd::YardTemplateSpec) -> Netw
             egress: Some(rules),
             ingress: None,
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn api(code: u16, reason: &str) -> kube::Error {
+        kube::Error::Api(kube::core::Status::failure("x", reason).with_code(code).boxed())
+    }
+
+    #[test]
+    fn a_tenant_out_of_reach_is_left_out_and_anything_else_stops_the_start() {
+        assert!(out_of_reach(&api(403, "Forbidden")), "its Role gone");
+        assert!(out_of_reach(&api(404, "NotFound")), "its namespace gone");
+        assert!(!out_of_reach(&api(500, "InternalError")), "Kubernetes in trouble: a restart tries again");
+        assert!(!out_of_reach(&api(429, "TooManyRequests")));
+        assert!(!out_of_reach(&kube::Error::LinesCodecMaxLineLengthExceeded), "not an answer from Kubernetes");
     }
 }

@@ -8,8 +8,7 @@
 # the tasks that were waiting in the one before, an agent that dies (in its first pod, and brought
 # back under a shell after a pause), an agent whose tool has the terminal, a sandbox with more
 # tasks than sessions, a token revoked by deleting its Secret, and a task's record deleted with
-# kubectl. restored-agent-dies-gvisor
-# takes up to 12 minutes.
+# kubectl.
 #
 #   deploy/kind/check-tasks [CHECK...]     every check, or the ones named
 #   deploy/kind/check-tasks --list
@@ -688,16 +687,20 @@ task-record-deleted() {
 
 # A waiting task's agent brought back after a pause (it said it survives a restart), then killed.
 # Rex brings it back under a shell, which outlives it. Under runc the shell is then in front, so
-# the task ends interrupted at once. Under gVisor, where Rex can't tell what's in front, what the
-# status and the screen say decides: the check waits 11 minutes (deckhand's STALL is 10) and says
-# what the task went through. Its sandbox doesn't pause on its own meanwhile (idle `never`), so
-# what's seen is deckhand's judgment, not a pause's.
-restored_dies() { # CHECK TEMPLATE LIMIT
-	local c=$1 tpl=$2 limit=$3 n t s p last="" seen=()
+# the task ends interrupted at once; its sandbox doesn't pause on its own meanwhile (idle `never`),
+# so what's seen is deckhand's judgment, not a pause's. Under gVisor Rex can't tell what's in front
+# and keeps the dead agent's `blocked`, so the task stays waiting: a known limit, which the check
+# pins. It expects waiting after a minute, then the way out the docs give: a cancel, and the
+# sandbox paused on its idle `after`, the leftover status no longer counting as waiting.
+restored_dies() { # CHECK TEMPLATE LIMIT [limit]: with `limit`, the agent's death isn't seen (gVisor)
+	local c=$1 tpl=$2 limit=$3 known=${4:-} n t s p last="" seen=() idle='{"after":"never","waiting_after":"never"}' m a
 	n=$(name "21${tpl: -1}")
 	t=$n-t
 	MADE+=("$n")
-	api PUT "/v1/sandboxes/$n" "{\"template\":\"$tpl\",\"idle\":{\"after\":\"never\",\"waiting_after\":\"never\"}}"
+	# Under gVisor the way out is a cancel, then idle: `after` (1m) once nothing waits, far short
+	# of `waiting_after` (5m), so a pause on the wrong one shows.
+	[[ $known ]] && idle='{"after":"1m","waiting_after":"5m"}'
+	api PUT "/v1/sandboxes/$n" "{\"template\":\"$tpl\",\"idle\":$idle}"
 	[[ $code == 201 ]] && wait_sandbox "$n" ready 180 || { fail "$c" "sandbox: $code $(cat "$BODY")"; return; }
 	task "$t" "$n" && wait_task "$t" delivered 90 && agent "$t" working && agent "$t" waiting && survives "$t" || { fail "$c" "setup: $(phase_of "$t")"; return; }
 	api POST "/v1/sandboxes/$n/pause" && wait_sandbox "$n" paused 120 &&
@@ -715,11 +718,25 @@ restored_dies() { # CHECK TEMPLATE LIMIT
 		sleep 2
 	done
 	api GET "/v1/tasks/$t"
-	[[ $last == "failed interrupted" ]] || { fail "$c" "$(printf '%s; ' "${seen[@]}")still $last after $limit s ($(field '.message // "-"'))"; return; }
-	pass "$c" "$(printf '%s; ' "${seen[@]}")($(field '.message // "-"'))"
+	if [[ -z $known ]]; then
+		[[ $last == "failed interrupted" ]] || { fail "$c" "$(printf '%s; ' "${seen[@]}")still $last after $limit s ($(field '.message // "-"'))"; return; }
+		pass "$c" "$(printf '%s; ' "${seen[@]}")($(field '.message // "-"'))"
+		return
+	fi
+	# The known limit: when this fails because the task ended by itself, Rex names the foreground
+	# under gVisor now, and the docs' limit and this check are out of date.
+	[[ $last == "waiting -" ]] || { fail "$c" "$(printf '%s; ' "${seen[@]}")expected still waiting after $limit s (the known gVisor limit), got $last ($(field '.message // "-"'))"; return; }
+	say "  $c: still waiting after $limit s, a known limit: under gVisor Rex can't name a terminal's foreground, so deckhand can't tell its agent has gone"
+	api DELETE "/v1/tasks/$t"
+	m=$(field .message)
+	[[ $code == 200 && $(field .phase) == canceled ]] || { fail "$c" "cancel: $code $(cat "$BODY")"; return; }
+	s=$(date +%s)
+	a=$(activity "$n" | jq -c '{waiting, reasons}')
+	wait_sandbox "$n" paused 150 || { api GET "/v1/sandboxes/$n"; fail "$c" "canceled ($m), then not paused 150 s on (after 1m, waiting_after 5m): $(field '"\(.phase) \(.reason // "-")"'); activity $a"; return; }
+	pass "$c" "$(printf '%s; ' "${seen[@]}")canceled ($m); activity $a; paused $(field '.reason // "-"') $(($(date +%s) - s)) s on (after 1m, waiting_after 5m)"
 }
 restored-agent-dies() { restored_dies "${FUNCNAME[0]}" basic 60; }
-restored-agent-dies-gvisor() { restored_dies "${FUNCNAME[0]}" basic-gvisor $((11 * 60)); }
+restored-agent-dies-gvisor() { restored_dies "${FUNCNAME[0]}" basic-gvisor 60 limit; }
 
 # ---------------------------------------------------------------- main
 
