@@ -4,8 +4,8 @@
 # Task checks on the kind cluster that the conformance suite can't make through the API and its
 # hooks alone: a pod cut at each point of a task's life, a delivery cut short by a controller or
 # a deckhand restart, deckhand restarted under a task, a cancel that can't reach its agent, idle's
-# rules for clients and probes, a token without attach, and how long a new pod's `ready` waits on
-# the tasks that were waiting in the one before.
+# rules for clients and probes, a token without attach, how long a new pod's `ready` waits on
+# the tasks that were waiting in the one before, and a sandbox with more tasks than sessions.
 #
 #   deploy/kind/check-tasks [CHECK...]     every check, or the ones named
 #   deploy/kind/check-tasks --list
@@ -34,7 +34,7 @@ CHECKS=(
 	cut-before-delivery cut-while-typing cut-while-working cut-while-waiting cut-as-it-finishes
 	deliver-controller-restart deliver-deckhand-restart deckhand-restart-working deckhand-restart-waiting
 	cancel-unreachable idle-ignored-client idle-probe-busy idle-probe-silent waiting-after-only-while-waiting
-	manage-without-attach settle-times agent-dies-mid-turn
+	manage-without-attach settle-times agent-dies-mid-turn sessions
 )
 
 # ---------------------------------------------------------------- helpers
@@ -521,6 +521,38 @@ agent-dies-mid-turn() {
 		say "  $c: ${out[${#out[@]} - 1]}"
 	done
 	pass "$c" "$(printf '%s; ' "${out[@]}")"
+}
+
+# More tasks than sessions. The sandbox's Rex allows 3 (REX_MAX_SESSIONS in its env), and a person
+# holds one. Four tasks one after another all finish: each finished task's session is closed when
+# the next needs its room. Then two at once (the room there is) wait on a person, and a third
+# fails at once, saying the sandbox has 3 sessions and all are in use. The person's is never closed.
+rex_in() { in_pod "$1" rex "rex --autostart=false -S unix:///run/rex/server.sock $2"; }
+sessions() {
+	local c=${FUNCNAME[0]} n i t person live x
+	n=$(name 19)
+	MADE+=("$n")
+	api PUT "/v1/sandboxes/$n" '{"template":"basic","env":{"REX_MAX_SESSIONS":"3"}}'
+	[[ $code == 201 ]] && wait_sandbox "$n" ready 180 || { fail "$c" "setup: $code $(cat "$BODY")"; return; }
+	person=$(rex_in "$n" "session new person --json" | jq -r '.session_id // empty')
+	[[ -n $person ]] || { fail "$c" "a person's session"; return; }
+	for i in 1 2 3 4; do
+		t=$n-t$i
+		task "$t" "$n" && wait_task "$t" delivered 90 && agent "$t" working && agent "$t" idle || { fail "$c" "task $i of 4 one after another: $(phase_of "$t")"; return; }
+	done
+	for i in 1 2; do
+		t=$n-w$i
+		task "$t" "$n" && wait_task "$t" delivered 90 && agent "$t" working && agent "$t" waiting || { fail "$c" "task $i of 2 at once: $(phase_of "$t")"; return; }
+	done
+	x=$n-x
+	task "$x" "$n" && wait_task "$x" failed 60 || { fail "$c" "one too many: $(phase_of "$x")"; return; }
+	[[ $(phase_of "$x") == "failed sandbox_full" ]] || { fail "$c" "one too many: $(phase_of "$x")"; return; }
+	api GET "/v1/tasks/$x"
+	[[ $(field .message) == "its sandbox has 3 sessions and all are in use"* ]] || { fail "$c" "its message: $(field .message)"; return; }
+	live=$(rex_in "$n" "session ls --json" | jq -r '[.. | .session_id? // empty] | unique | join(" ")')
+	[[ " $live " == *" $person "* ]] || { fail "$c" "the person's session was closed: $live"; return; }
+	for i in 1 2; do [[ $(phase_of "$n-w$i") == "waiting -" ]] || { fail "$c" "w$i: $(phase_of "$n-w$i")"; return; }; done
+	pass "$c" "4 tasks through 2 free sessions all done; 2 at once waiting, the third failed sandbox_full: $(field .message); the person's session kept"
 }
 
 # ---------------------------------------------------------------- main
