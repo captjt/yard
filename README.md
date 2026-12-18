@@ -163,8 +163,10 @@ the pod that say whether they're busy, each a port and a path (`idle.probes`), a
 `GET` at `127.0.0.1` (2 s, 8 KiB, no redirect followed) and answering `{"busy": bool}`. A probe
 that says busy, or doesn't answer, keeps the sandbox up. So does a Rex that doesn't answer
 deckhand: such a sandbox is never paused for being idle, and the controller's `idle check` log
-line names it with the error. A bundle on its way in or out holds its sandbox up too, for at most
-15 minutes, the longest deckhand gets to take one in.
+line names it with the error. Giving a sandbox a repository is activity; reading a task's bundle
+isn't, since nothing that only reads keeps a sandbox up. Neither is cut off by a pause: a bundle
+on its way in or out holds one off, for at most 15 minutes, the longest deckhand gets to take one
+in.
 
 **deckhand's answers are input, not truth.** deckhand runs in the sandbox, beside whatever the
 agent runs, so the controller treats what it says as the sandbox's claim about itself. It reads

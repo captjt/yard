@@ -515,7 +515,7 @@ impl Backend for Ctl {
         if woke != uid {
             return Err(err(ErrorCode::WrongPhase, format!("task {id}'s sandbox was deleted")));
         }
-        self.touch(&t, &name, now()).await;
+        // A read: not activity, but the sandbox isn't paused under it (see TRANSFER_LIMIT).
         let transfer = t.transfer(&name);
         let addr = self.pod_addr(&t, &name, DECKHAND_PORT).await?;
         let branch = TaskSpec::branch(id);

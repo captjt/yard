@@ -200,8 +200,10 @@ async fn idle_check(ctl: &Arc<Ctl>, t: &Arc<Tenant>, check: IdleCheck) {
         // A deckhand that doesn't answer counts as busy, as a probe does.
         log("idle check", json!({"tenant": t.namespace, "sandbox": name, "error": e}));
     }
-    // A bundle on its way counts too: deckhand sees no client while git takes it in.
-    let busy = t.transferring(name) || seen.as_ref().map_or(true, |a| a.busy);
+    let busy = seen.as_ref().map_or(true, |a| a.busy);
+    // A bundle on its way holds a pause off, but isn't activity: reading one is a read, and
+    // nothing that polls keeps a sandbox up.
+    let transferring = t.transferring(name);
     if let Ok(a) = &seen {
         let mut st = t.state.lock().await;
         if a.waiting {
@@ -230,7 +232,7 @@ async fn idle_check(ctl: &Arc<Ctl>, t: &Arc<Tenant>, check: IdleCheck) {
             let idle = tx.idle(name);
             let after = idle.and_then(|i| if waiting || task_waiting { i.waiting_after } else { i.after }.duration());
             let since = tx.active_at(name).unwrap_or(at);
-            if after.is_some_and(|d| since.plus(d) <= at) {
+            if after.is_some_and(|d| since.plus(d) <= at) && !transferring {
                 tx.stop_pod(name, Phase::Paused, reasons::IDLE);
             }
             Ok(false)
