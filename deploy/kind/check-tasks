@@ -1,0 +1,487 @@
+#!/usr/bin/env bash
+# Steps read `a && b || { fail …; }`: whichever step fails, the check fails, as intended.
+# shellcheck disable=SC2015
+# Task checks on the kind cluster that the conformance suite can't make through the API and its
+# hooks alone: a pod cut at each point of a task's life, a delivery cut short by a controller or
+# a deckhand restart, deckhand restarted under a task, a cancel that can't reach its agent, idle's
+# rules for clients and probes, a token without attach, and how long a new pod's `ready` waits on
+# the tasks that were waiting in the one before.
+#
+#   deploy/kind/check-tasks [CHECK...]     every check, or the ones named
+#   deploy/kind/check-tasks --list
+#
+# Needs deploy/kind/up, and yard-kind-hooks on 127.0.0.1:7399 (cargo run -p yard-kind-hooks).
+# Each check makes its own sandboxes from the fixtures (basic, basic-gvisor, idle-rules), drives
+# their `scripted` agent through the hooks and `kubectl exec`, prints `ok` or `FAIL` with what it
+# saw, and deletes what it made. Exits non-zero if any check failed. Tokens are read from
+# .tmp/kind/tokens/ onto curl's stdin, never put in an argument.
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+export KUBECONFIG="$ROOT/.kube/config"
+API=http://127.0.0.1:7300
+HOOKS=http://127.0.0.1:7399/control
+TOKENS="$ROOT/.tmp/kind/tokens"
+NS=yard
+RUN=$(printf 'chk%04x' $((RANDOM)))
+BODY=$(mktemp)
+SCRATCH=$(mktemp -d)
+MADE=()
+FAILED=0
+trap 'cleanup' EXIT
+
+CHECKS=(
+	cut-before-delivery cut-while-typing cut-while-working cut-while-waiting cut-as-it-finishes
+	deliver-controller-restart deliver-deckhand-restart deckhand-restart-working deckhand-restart-waiting
+	cancel-unreachable idle-ignored-client idle-probe-busy idle-probe-silent waiting-after-only-while-waiting
+	manage-without-attach settle-times
+)
+
+# ---------------------------------------------------------------- helpers
+
+say() { printf '         %s\n' "$*"; }
+pass() { printf 'ok       %-34s %s\n' "$1" "$2"; }
+fail() {
+	printf 'FAIL     %-34s %s\n' "$1" "$2"
+	FAILED=$((FAILED + 1))
+}
+
+# api METHOD PATH [JSON|@FILE]: the body goes to $BODY, the status to $code. TOKEN picks the token
+# file (full by default).
+api() {
+	local method=$1 path=$2 data=${3:-} args
+	args=(-sS --config - -X "$method" -o "$BODY" -w '%{http_code}')
+	case $data in
+	"") ;;
+	@*) args+=(-H 'Content-Type: application/octet-stream' --data-binary "$data") ;;
+	*) args+=(-H 'Content-Type: application/json' --data-binary "$data") ;;
+	esac
+	code=$(printf 'header = "Authorization: Bearer %s"\n' "$(<"$TOKENS/${TOKEN:-full}")" | curl "${args[@]}" "$API$path") || code=000
+}
+field() { jq -r "$1" "$BODY"; }
+
+hook() { # PATH JSON: a hook, as the suite calls it
+	local out
+	out=$(curl -sS -X POST -H 'Content-Type: application/json' -d "$2" -w ' %{http_code}' "$HOOKS/$1") || return 1
+	[[ ${out##* } == 2* ]] || {
+		say "hook $1: ${out% *}"
+		return 1
+	}
+}
+agent() { hook "tenants/$NS/tasks/$1/agent" "{\"step\":\"$2\"}"; }
+survives() { hook "tenants/$NS/tasks/$1/survives-restart" '{"survives":true}'; }
+kill_pod() { hook "tenants/$NS/sandboxes/$1/kill-pod" '{}'; }
+in_pod() { kubectl -n "$NS" exec "$1" -c "$2" -- sh -c "$3"; }
+
+phase_of() { # TASK: "phase reason"
+	api GET "/v1/tasks/$1"
+	field '"\(.phase) \(.reason // "-")"'
+}
+wait_task() { # TASK PHASE SECS: true once it's in PHASE; false at a finished phase or the time
+	local i p
+	for ((i = 0; i < $3 * 2; i++)); do
+		p=$(phase_of "$1")
+		[[ ${p%% *} == "$2" ]] && return 0
+		[[ ${p%% *} =~ ^(done|failed|canceled)$ ]] && return 1
+		sleep 0.5
+	done
+	return 1
+}
+wait_sandbox() { # NAME PHASE SECS
+	local i
+	for ((i = 0; i < $3; i++)); do
+		api GET "/v1/sandboxes/$1"
+		[[ $(field .phase) == "$2" ]] && return 0
+		sleep 1
+	done
+	return 1
+}
+sandbox() { # NAME TEMPLATE: made, and ready
+	MADE+=("$1")
+	api PUT "/v1/sandboxes/$1" "{\"template\":\"$2\"}"
+	[[ $code == 201 ]] || {
+		say "PUT sandbox $1: $code $(cat "$BODY")"
+		return 1
+	}
+	wait_sandbox "$1" ready 180
+}
+task() { # TASK SANDBOX
+	api PUT "/v1/tasks/$1" "{\"sandbox\":\"$2\",\"agent\":\"scripted\",\"prompt\":\"Say hello.\"}"
+	[[ $code == 201 ]] || {
+		say "PUT task $1: $code $(cat "$BODY")"
+		return 1
+	}
+}
+uid_of() {
+	api GET "/v1/tasks/$1"
+	field .uid
+}
+generation_of() {
+	api GET "/v1/sandboxes/$1"
+	field .generation
+}
+hold() { in_pod "$1" rex "mkdir -p ~/.yard/scripted/$2 && echo '$3' > ~/.yard/scripted/$2/hold"; }
+unhold() { in_pod "$1" rex "rm -f ~/.yard/scripted/$2/hold"; }
+prompts() { in_pod "$1" rex "scripted ctl $2 prompts"; }
+journal() { in_pod "$1" deckhand "cat ~/.yard/tasks/$2.json 2>/dev/null" | jq -r '.state // "none"'; }
+wait_journal() { # NAME UID STATE SECS
+	local i
+	for ((i = 0; i < $4 * 2; i++)); do
+		[[ $(journal "$1" "$2") == "$3" ]] && return 0
+		sleep 0.5
+	done
+	return 1
+}
+delivered_task() { # SANDBOX TEMPLATE TASK: a sandbox, and a task delivered in it
+	sandbox "$1" "$2" && task "$3" "$1" && wait_task "$3" delivered 90
+}
+deckhand_restarts() { kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.containerStatuses[?(@.name=="deckhand")].restartCount}'; }
+restart_deckhand() { # NAME: kills deckhand, and waits for the new one and the pod to be ready
+	local before i
+	before=$(deckhand_restarts "$1")
+	in_pod "$1" deckhand 'kill 1' >/dev/null 2>&1
+	for ((i = 0; i < 120; i++)); do
+		if [[ $(deckhand_restarts "$1") -gt $before ]] &&
+			[[ $(kubectl -n "$NS" get pod "$1" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}') == True ]]; then
+			return 0
+		fi
+		sleep 1
+	done
+	return 1
+}
+activity() { # NAME [QUERY]: deckhand's activity, asked in the pod (the gateway would count as activity)
+	in_pod "$1" deckhand "curl -sS -H \"x-yard-sandbox: \$YARD_SANDBOX_UID\" 'http://127.0.0.1:7298/v1/activity${2:-}'"
+}
+settle_ms() { # NAME: the controller's last "tasks settled" time for the sandbox
+	kubectl -n yard-system logs deploy/yard-controller --since=10m | jq -r --arg s "$1" 'select(.msg == "tasks settled" and .sandbox == $s) | "\(.ms) ms, still waiting \(.still_waiting)/\(.waiting)"' | tail -1
+}
+name() { echo "$RUN-$1"; }
+
+cleanup() {
+	local n
+	for n in "${MADE[@]}"; do
+		TOKEN="full" api DELETE "/v1/sandboxes/$n?volume=delete"
+	done
+	rm -rf "$BODY" "$SCRATCH"
+}
+
+# ---------------------------------------------------------------- checks
+
+# The pod cut before delivery: the journal is written (the agent hasn't shown its prompt yet),
+# nothing typed. The new pod delivers it once.
+cut-before-delivery() {
+	local c=${FUNCNAME[0]} n t u p
+	n=$(name 1)
+	t=$n-t
+	sandbox "$n" basic && hold "$n" "$t" start && task "$t" "$n" || { fail "$c" "setup"; return; }
+	u=$(uid_of "$t")
+	wait_journal "$n" "$u" created 60 || { fail "$c" "no journal written"; return; }
+	kill_pod "$n" || { fail "$c" "kill-pod"; return; }
+	wait_sandbox "$n" ready 180 && unhold "$n" "$t" || { fail "$c" "the new pod"; return; }
+	wait_task "$t" delivered 120 || { fail "$c" "not delivered in the new pod: $(phase_of "$t")"; return; }
+	p=$(prompts "$n" "$t")
+	agent "$t" working && agent "$t" idle || { fail "$c" "not done after: $(phase_of "$t")"; return; }
+	[[ $p == 1 ]] || { fail "$c" "prompts typed: $p"; return; }
+	pass "$c" "journal created, pod killed; delivered in the new pod, typed $p time, then $(phase_of "$t")"
+}
+
+# The pod cut while the prompt is being typed (journal `typing`): the task fails, and it's never
+# typed again.
+cut-while-typing() {
+	local c=${FUNCNAME[0]} n t u p
+	n=$(name 2)
+	t=$n-t
+	sandbox "$n" basic && hold "$n" "$t" "slow 30" && task "$t" "$n" || { fail "$c" "setup"; return; }
+	u=$(uid_of "$t")
+	wait_journal "$n" "$u" typing 60 || { fail "$c" "never typing: $(journal "$n" "$u")"; return; }
+	kill_pod "$n" || { fail "$c" "kill-pod"; return; }
+	wait_sandbox "$n" ready 180 || { fail "$c" "the new pod"; return; }
+	wait_task "$t" failed 60 || { fail "$c" "$(phase_of "$t")"; return; }
+	sleep 35
+	p=$(prompts "$n" "$t")
+	[[ $(phase_of "$t") == "failed interrupted" && $p == 0 ]] || { fail "$c" "$(phase_of "$t"), typed $p times"; return; }
+	api GET "/v1/tasks/$t"
+	pass "$c" "journal typing, pod killed: $(phase_of "$t") ($(field .message)); typed $p times, 35 s on"
+}
+
+cut-while-working() {
+	local c=${FUNCNAME[0]} n t
+	n=$(name 3)
+	t=$n-t
+	delivered_task "$n" basic "$t" && agent "$t" working || { fail "$c" "setup"; return; }
+	kill_pod "$n" || { fail "$c" "kill-pod"; return; }
+	[[ $(phase_of "$t") == "failed interrupted" ]] || { fail "$c" "$(phase_of "$t")"; return; }
+	wait_sandbox "$n" ready 180
+	[[ $(phase_of "$t") == "failed interrupted" ]] || { fail "$c" "after the new pod: $(phase_of "$t")"; return; }
+	pass "$c" "working, pod killed: failed interrupted, and still so in the new pod"
+}
+
+# Waiting, the pod cut: an agent that doesn't come back fails the task; one that comes back to its
+# question keeps it waiting, and it finishes in the new pod.
+cut-while-waiting() {
+	local c=${FUNCNAME[0]} n t m g
+	n=$(name 4)
+	t=$n-t
+	delivered_task "$n" basic "$t" && agent "$t" working && agent "$t" waiting || { fail "$c" "setup"; return; }
+	kill_pod "$n" && wait_sandbox "$n" ready 180 || { fail "$c" "kill-pod"; return; }
+	api GET "/v1/tasks/$t"
+	[[ $(phase_of "$t") == "failed interrupted" ]] || { fail "$c" "gone: $(phase_of "$t")"; return; }
+	m=$(field .message)
+	n=$(name 5)
+	t=$n-t
+	delivered_task "$n" basic "$t" && agent "$t" working && agent "$t" waiting && survives "$t" || { fail "$c" "setup 2"; return; }
+	g=$(generation_of "$n")
+	kill_pod "$n" && wait_sandbox "$n" ready 180 || { fail "$c" "kill-pod 2"; return; }
+	[[ $(phase_of "$t") == "waiting -" ]] || { fail "$c" "came back: $(phase_of "$t")"; return; }
+	agent "$t" working && agent "$t" idle || { fail "$c" "came back, then: $(phase_of "$t")"; return; }
+	api GET "/v1/tasks/$t"
+	pass "$c" "not back: failed interrupted ($m); back: waiting, then done in generation $(field .generation) (was $g)"
+}
+
+# The agent finishes as the pod goes: done only if the controller heard it in that pod, else
+# interrupted. Never done from a later pod.
+cut-as-it-finishes() {
+	local c=${FUNCNAME[0]} n t i g seen=()
+	for i in 1 2 3; do
+		n=$(name 6$i)
+		t=$n-t
+		delivered_task "$n" basic "$t" && agent "$t" working || { fail "$c" "setup $i"; return; }
+		g=$(generation_of "$n")
+		in_pod "$n" rex "scripted ctl $t idle" >/dev/null 2>&1 &
+		kill_pod "$n" >/dev/null
+		wait
+		wait_sandbox "$n" ready 180
+		sleep 3
+		api GET "/v1/tasks/$t"
+		local got
+		got="$(field .phase) $(field '.reason // "-"') gen $(field .generation)"
+		case $got in
+		"done - gen $g" | "failed interrupted"*) seen+=("$got") ;;
+		*) { fail "$c" "try $i: $got (the pod was generation $g)"; return; } ;;
+		esac
+	done
+	pass "$c" "three tries: ${seen[*]}"
+}
+
+# The controller restarts while deckhand types (deckhand's typing takes 15 s): the new controller
+# asks again and hears how it went. Typed once, or the task failed; never twice.
+deliver-controller-restart() {
+	local c=${FUNCNAME[0]} n t u p
+	n=$(name 7)
+	t=$n-t
+	sandbox "$n" basic && hold "$n" "$t" "slow 15" && task "$t" "$n" || { fail "$c" "setup"; return; }
+	u=$(uid_of "$t")
+	wait_journal "$n" "$u" typing 60 || { fail "$c" "never typing"; return; }
+	hook restart '{}' || { fail "$c" "restart"; return; }
+	wait_task "$t" delivered 120
+	sleep 20
+	p=$(prompts "$n" "$t")
+	case "$(phase_of "$t") $p" in
+	"delivered - 1" | "failed interrupted 0" | "failed interrupted 1") ;;
+	*) { fail "$c" "$(phase_of "$t"), typed $p times"; return; } ;;
+	esac
+	pass "$c" "controller restarted mid-typing: $(phase_of "$t"), typed $p time(s)"
+}
+
+# deckhand restarts while it types: the journal says typing and nobody's typing, so it's
+# interrupted, and never typed again.
+deliver-deckhand-restart() {
+	local c=${FUNCNAME[0]} n t u p
+	n=$(name 8)
+	t=$n-t
+	sandbox "$n" basic && hold "$n" "$t" "slow 15" && task "$t" "$n" || { fail "$c" "setup"; return; }
+	u=$(uid_of "$t")
+	wait_journal "$n" "$u" typing 60 || { fail "$c" "never typing"; return; }
+	restart_deckhand "$n" || { fail "$c" "deckhand didn't come back"; return; }
+	wait_task "$t" failed 60
+	sleep 20
+	p=$(prompts "$n" "$t")
+	[[ $(phase_of "$t") == "failed interrupted" && $p -le 1 ]] || { fail "$c" "$(phase_of "$t"), typed $p times"; return; }
+	api GET "/v1/tasks/$t"
+	pass "$c" "deckhand restarted mid-typing: $(phase_of "$t") ($(field .message)), typed $p time(s), generation $(generation_of "$n")"
+}
+
+# deckhand alone restarts under a task: nothing is lost.
+deckhand-restart-working() {
+	local c=${FUNCNAME[0]} n t g
+	n=$(name 9)
+	t=$n-t
+	delivered_task "$n" basic "$t" && agent "$t" working || { fail "$c" "setup"; return; }
+	g=$(generation_of "$n")
+	restart_deckhand "$n" || { fail "$c" "deckhand didn't come back"; return; }
+	[[ $(phase_of "$t") == "working -" && $(generation_of "$n") == "$g" ]] || { fail "$c" "after: $(phase_of "$t")"; return; }
+	agent "$t" idle || { fail "$c" "then: $(phase_of "$t")"; return; }
+	pass "$c" "working, deckhand restarted: still working in generation $g, then $(phase_of "$t")"
+}
+
+deckhand-restart-waiting() {
+	local c=${FUNCNAME[0]} n t g
+	n=$(name 10)
+	t=$n-t
+	delivered_task "$n" basic "$t" && agent "$t" working && agent "$t" waiting || { fail "$c" "setup"; return; }
+	g=$(generation_of "$n")
+	restart_deckhand "$n" || { fail "$c" "deckhand didn't come back"; return; }
+	sleep 3
+	[[ $(phase_of "$t") == "waiting -" && $(generation_of "$n") == "$g" ]] || { fail "$c" "after: $(phase_of "$t")"; return; }
+	agent "$t" working && agent "$t" idle || { fail "$c" "then: $(phase_of "$t")"; return; }
+	pass "$c" "waiting, deckhand restarted: still waiting in generation $g, then working, then $(phase_of "$t")"
+}
+
+# Canceled while its sandbox is paused: marked at once, saying the interrupt is pending. At the
+# next ready the agent Rex brought back is interrupted; the record doesn't change again, nothing
+# reads it as waiting, and `after` (not `waiting_after`) pauses the sandbox.
+cancel-unreachable() {
+	local c=${FUNCNAME[0]} n t m1 m2 a since
+	n=$(name 11)
+	t=$n-t
+	delivered_task "$n" basic "$t" && agent "$t" working && agent "$t" waiting && survives "$t" || { fail "$c" "setup"; return; }
+	api POST "/v1/sandboxes/$n/pause" && wait_sandbox "$n" paused 120 || { fail "$c" "pause"; return; }
+	api DELETE "/v1/tasks/$t"
+	m1=$(field .message)
+	[[ $(field .phase) == canceled && $m1 != null ]] || { fail "$c" "cancel: $(cat "$BODY")"; return; }
+	api POST "/v1/sandboxes/$n/resume" && wait_sandbox "$n" ready 180 || { fail "$c" "resume"; return; }
+	since=$(date +%s)
+	sleep 10
+	api GET "/v1/tasks/$t"
+	m2=$(field .message)
+	[[ $(field .phase) == canceled && $m2 == "$m1" ]] || { fail "$c" "after ready: $(cat "$BODY")"; return; }
+	[[ $(in_pod "$n" rex "cat ~/.yard/scripted/$t/state" | head -1) == step=ready ]] || { fail "$c" "the agent wasn't interrupted"; return; }
+	a=$(activity "$n" | jq -c '{busy, waiting}')
+	[[ $a == '{"busy":false,"waiting":false}' ]] || { fail "$c" "activity: $a"; return; }
+	wait_sandbox "$n" paused 200 || { fail "$c" "not paused within 200 s (after is 2m, waiting_after 4m)"; return; }
+	pass "$c" "canceled at once ($m1); the agent brought back was interrupted; activity $a; paused $(($(date +%s) - since)) s after ready"
+}
+
+# idle-rules: after 1m, Rex clients named `rex` ignored, a probe on 7400 asked.
+probe() { # NAME busy|idle: a probe answering that
+	in_pod "$1" rex "echo $2 > ~/probe; pgrep -f yard-check-probe >/dev/null || nohup node -e \"require('http').createServer((q, s) => { let b = 'busy'; try { b = require('fs').readFileSync(process.env.HOME + '/probe', 'utf8').trim() } catch (e) {} s.setHeader('Content-Type', 'application/json'); s.end(JSON.stringify({ busy: b === 'busy', reason: 'yard-check-probe says ' + b })) }).listen(7400, '127.0.0.1')\" yard-check-probe >/dev/null 2>&1 &"
+}
+
+idle-ignored-client() {
+	local c=${FUNCNAME[0]} n since a
+	n=$(name 12)
+	sandbox "$n" idle-rules && probe "$n" idle || { fail "$c" "setup"; return; }
+	in_pod "$n" rex 'nohup rex -S unix:///run/rex/server.sock events >/dev/null 2>&1 &'
+	sleep 8
+	since=$(date +%s)
+	a=$(activity "$n" "?ignore_client=rex&probe=7400/busy" | jq -c '{busy, clients: [.clients[].name]}')
+	[[ $(in_pod "$n" rex 'rex -S unix:///run/rex/server.sock client list --json' | jq '[.clients[] | select(.info.name == "rex")] | length') -ge 1 ]] || { fail "$c" "no rex client"; return; }
+	wait_sandbox "$n" paused 150 || { fail "$c" "still $(field .phase) after 150 s; activity $a"; return; }
+	pass "$c" "a rex client connected; activity $a; paused $(($(date +%s) - since)) s on (after 1m)"
+}
+
+idle-probe-busy() {
+	local c=${FUNCNAME[0]} n a since
+	n=$(name 13)
+	sandbox "$n" idle-rules && probe "$n" busy || { fail "$c" "setup"; return; }
+	sleep 100
+	api GET "/v1/sandboxes/$n"
+	[[ $(field .phase) == ready ]] || { fail "$c" "$(field .phase) while the probe said busy"; return; }
+	a=$(activity "$n" "?probe=7400/busy" | jq -c '.reasons')
+	probe "$n" idle
+	since=$(date +%s)
+	wait_sandbox "$n" paused 150 || { fail "$c" "not paused once the probe said idle"; return; }
+	pass "$c" "busy: ready 100 s on ($a); idle: paused $(($(date +%s) - since)) s on"
+}
+
+idle-probe-silent() {
+	local c=${FUNCNAME[0]} n a
+	n=$(name 14)
+	sandbox "$n" idle-rules || { fail "$c" "setup"; return; }
+	sleep 100
+	api GET "/v1/sandboxes/$n"
+	[[ $(field .phase) == ready ]] || { fail "$c" "$(field .phase) with no probe answering"; return; }
+	a=$(activity "$n" "?probe=7400/busy" | jq -c '.reasons')
+	pass "$c" "no probe answering: ready 100 s on ($a)"
+}
+
+# waiting_after (4m) while the agent waits; once it's done, after (2m) again.
+waiting-after-only-while-waiting() {
+	local c=${FUNCNAME[0]} n t since
+	n=$(name 15)
+	t=$n-t
+	delivered_task "$n" basic "$t" && agent "$t" working && agent "$t" waiting || { fail "$c" "setup"; return; }
+	sleep 150
+	api GET "/v1/sandboxes/$n"
+	[[ $(field .phase) == ready ]] || { fail "$c" "$(field .phase) 150 s into waiting"; return; }
+	agent "$t" working && agent "$t" idle || { fail "$c" "done: $(phase_of "$t")"; return; }
+	since=$(date +%s)
+	wait_sandbox "$n" paused 200 || { fail "$c" "not paused within 200 s of done"; return; }
+	pass "$c" "ready 150 s into waiting; paused $(($(date +%s) - since)) s after done"
+}
+
+# manage (and read, to look) without attach: a whole task with a repository and its bundle; the
+# gateway refuses both.
+manage-without-attach() {
+	local c=${FUNCNAME[0]} n t s r
+	n=$(name 16)
+	t=$n-t
+	git -C "$SCRATCH" init -q -b main src && git -C "$SCRATCH/src" -c user.name=check -c user.email=check@example.invalid commit -q --allow-empty -m first &&
+		git -C "$SCRATCH/src" bundle create -q "$SCRATCH/in.bundle" --branches || { fail "$c" "a bundle"; return; }
+	TOKEN="manage" api PUT "/v1/sandboxes/$n" '{"template":"basic"}'
+	MADE+=("$n")
+	[[ $code == 201 ]] || { fail "$c" "PUT sandbox: $code"; return; }
+	TOKEN="manage" api PUT "/v1/sandboxes/$n/repos/demo" "@$SCRATCH/in.bundle"
+	[[ $code == 20? ]] || { fail "$c" "PUT repo: $code $(cat "$BODY")"; return; }
+	TOKEN="manage" api PUT "/v1/tasks/$t" "{\"sandbox\":\"$n\",\"agent\":\"scripted\",\"prompt\":\"Commit.\",\"repo\":\"demo\",\"ref\":\"main\"}"
+	[[ $code == 201 ]] || { fail "$c" "PUT task: $code $(cat "$BODY")"; return; }
+	TOKEN="read" wait_task "$t" delivered 90 && agent "$t" working || { fail "$c" "delivered: $(TOKEN="read" phase_of "$t")"; return; }
+	[[ $(curl -sS -X PUT --data-binary x -o /dev/null -w '%{http_code}' "$HOOKS/tenants/$NS/tasks/$t/commits") == 204 ]] || { fail "$c" "the agent's commit"; return; }
+	agent "$t" idle || { fail "$c" "$(TOKEN="read" phase_of "$t")"; return; }
+	TOKEN="manage" api GET "/v1/tasks/$t/bundle"
+	[[ $code == 200 && $(head -c 15 "$BODY") == "# v2 git bundle" ]] || { fail "$c" "bundle: $code"; return; }
+	git -C "$SCRATCH/src" fetch -q "$BODY" "refs/heads/yard/$t:refs/remotes/sandbox/$t" || { fail "$c" "the bundle doesn't apply"; return; }
+	s=$(TOKEN="manage" api GET "/s/$n/api/server.status" && echo "$code")
+	r=$(TOKEN="read" api GET "/s/$n/api/server.status" && echo "$code")
+	[[ $s == 403 && $r == 403 ]] || { fail "$c" "gateway: manage $s, read $r"; return; }
+	pass "$c" "repo, task, done, bundle 200 (it applies: $(git -C "$SCRATCH/src" log -1 --format=%s "sandbox/$t")); /s/$n: manage 403, read 403"
+}
+
+# How long a new pod's `ready` waits on the earlier pod's waiting task: under runc and gVisor, for
+# an agent that comes back blocked and one that doesn't come back.
+settle-times() {
+	local c=${FUNCNAME[0]} tpl n t back out=()
+	for tpl in basic basic-gvisor; do
+		for back in yes no; do
+			n=$(name "17${tpl: -1}$back")
+			t=$n-t
+			delivered_task "$n" "$tpl" "$t" && agent "$t" working && agent "$t" waiting || { fail "$c" "setup $tpl $back"; return; }
+			[[ $back == yes ]] && { survives "$t" || { fail "$c" "survives"; return; }; }
+			api POST "/v1/sandboxes/$n/pause" && wait_sandbox "$n" paused 120 &&
+				api POST "/v1/sandboxes/$n/resume" && wait_sandbox "$n" ready 240 || { fail "$c" "pause and resume $tpl"; return; }
+			out+=("$tpl, agent back $back: $(settle_ms "$n"), task $(phase_of "$t")")
+		done
+	done
+	pass "$c" "$(printf '%s; ' "${out[@]}")"
+}
+
+# ---------------------------------------------------------------- main
+
+case "${1:-}" in
+-h | --help)
+	awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
+	exit 0
+	;;
+--list)
+	printf '%s\n' "${CHECKS[@]}"
+	exit 0
+	;;
+esac
+[[ $(curl -fsS -m 2 "$HOOKS/hooks" 2>/dev/null) == *'"agent"'* ]] || {
+	echo "check-tasks: yard-kind-hooks isn't answering on $HOOKS with the agent hook" >&2
+	exit 2
+}
+want=("$@")
+[[ ${#want[@]} -gt 0 ]] || want=("${CHECKS[@]}")
+for c in "${want[@]}"; do
+	[[ " ${CHECKS[*]} " == *" $c "* ]] || {
+		echo "check-tasks: no check $c (--list)" >&2
+		exit 2
+	}
+	printf 'run      %s\n' "$c"
+	"$c"
+done
+[[ $FAILED -eq 0 ]] || {
+	echo "check-tasks: $FAILED failed"
+	exit 1
+}
+echo "check-tasks: every check passed"

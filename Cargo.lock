@@ -2760,6 +2760,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "yard-scripted"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "libc",
+ "sha2",
+]
+
+[[package]]
 name = "yard-server"
 version = "0.1.0"
 dependencies = [

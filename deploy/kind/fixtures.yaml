@@ -1,6 +1,8 @@
 # The conformance suite's templates, for the kind cluster only, named as the suite's
-# Fixtures::example names them. Each runs Rex (the yard-base image) under runc, with short idle
-# times so the timing cases take minutes rather than hours:
+# Fixtures::example names them. Each runs Rex under runc, with short idle times so the timing
+# cases take minutes rather than hours, and the agent `scripted` (in the yard-fixture image, a
+# test-only stand-in the suite moves from step to step through yard-kind-hooks). waiting_after
+# is well past after, so a case can tell which one applied.
 #
 #   basic, small (max 1), no-tasks, files (a required file seed): ready in seconds
 #   stuck: Rex never starts, so it's starting until its start_timeout (5m)
@@ -9,6 +11,9 @@
 #     start_timeout (20s), without a volume
 #   elsewhere: only the other tenant may use it
 #   services: may reach the echo service below directly, and example.com through yard-egress
+#   basic-gvisor: basic, under gVisor
+#   idle-rules: idle after 1m; Rex clients named `rex` (the rex CLI) don't count, and a probe
+#     on port 7400 in the pod is asked (deploy/kind/check-tasks starts one when it needs it)
 #
 # The templates are one List, so they can share one spec (YAML anchors stay within a document).
 # Also here, for checking egress: the namespace yard-fixtures, with an echo server.
@@ -20,17 +25,17 @@ items:
     metadata: { name: basic }
     spec: &fixture
       description: A conformance fixture.
-      capabilities: { os: linux, arch: arm64, agents: [claude], tools: [git] }
+      capabilities: { os: linux, arch: arm64, agents: [scripted], tools: [git] }
       isolation: runc
       max: 50
       start_timeout: 2m
       stop_grace: 10s
-      idle: { after: 2m, waiting_after: 2m, release_after: 1m }
+      idle: { after: 2m, waiting_after: 4m, release_after: 1m }
       files:
         - { key: token, containers: [rex] }
       containers:
         - name: rex
-          image: yard-base:dev
+          image: yard-fixture:dev
           image_pull_policy: Never
           resources:
             requests: { cpu: 10m, memory: 64Mi }
@@ -92,6 +97,23 @@ items:
       volume: { size: 64Mi, storage_class: yard-none }
   - apiVersion: yard.dev/v1alpha1
     kind: YardTemplate
+    metadata: { name: basic-gvisor }
+    spec:
+      <<: *fixture
+      isolation: gvisor
+  - apiVersion: yard.dev/v1alpha1
+    kind: YardTemplate
+    metadata: { name: idle-rules }
+    spec:
+      <<: *fixture
+      idle:
+        after: 1m
+        waiting_after: 4m
+        release_after: 1m
+        ignore_clients: [rex]
+        probes: [{ port: 7400, path: /busy }]
+  - apiVersion: yard.dev/v1alpha1
+    kind: YardTemplate
     metadata: { name: elsewhere }
     spec: *fixture
   - apiVersion: yard.dev/v1alpha1
@@ -101,7 +123,7 @@ items:
       <<: *fixture
       containers:
         - name: rex
-          image: yard-base:dev
+          image: yard-fixture:dev
           image_pull_policy: Never
           env:
             # Straight to the service, not through yard-egress.

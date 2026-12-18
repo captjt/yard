@@ -8,7 +8,8 @@
 #   1. the kind cluster `yard`, from cluster.yaml, with its kubeconfig in .kube/config
 #   2. gVisor in the node: runsc, its containerd shim and gvisor-bin/, from a pinned release
 #   3. agent-sandbox, from the manifest kept here
-#   4. the images yard-system:dev and yard-base:dev, built if missing (--build: always), loaded
+#   4. the images yard-system:dev, yard-base:dev and yard-fixture:dev (the base with the
+#      test-only scripted agent, for the fixtures), built if missing (--build: always), loaded
 #   5. Yard: its CRDs, yard-system (the controller and the egress proxy), the templates
 #      (rex-claude, and the conformance suite's fixtures), and two tenants, yard and yard-other
 #   6. waits until the API answers on 127.0.0.1:7300
@@ -31,7 +32,7 @@ API=http://127.0.0.1:7300
 OUT="$ROOT/.tmp/kind"
 # Tenants: a namespace each, and the templates it may use.
 TENANTS=(
-	"yard basic,small,no-tasks,files,stuck,broken,broken-no-volume,services,rex-claude"
+	"yard basic,small,no-tasks,files,stuck,broken,broken-no-volume,services,basic-gvisor,idle-rules,rex-claude"
 	"yard-other basic,small,elsewhere"
 )
 export KUBECONFIG="$ROOT/.kube/config"
@@ -135,15 +136,19 @@ if $build || ! image yard-base:dev; then
 	say "building yard-base:dev"
 	docker build -q -t yard-base:dev -f "$ROOT/images/Dockerfile" "$ROOT" >/dev/null
 fi
+if $build || ! image yard-fixture:dev; then
+	say "building yard-fixture:dev"
+	docker build -q -t yard-fixture:dev -f "$ROOT/images/fixture.Dockerfile" "$ROOT" >/dev/null
+fi
 say "loading the images into the node"
-out=$("$KIND" load docker-image yard-system:dev yard-base:dev --name "$CLUSTER" 2>&1) || die "loading the images failed: $out"
+out=$("$KIND" load docker-image yard-system:dev yard-base:dev yard-fixture:dev --name "$CLUSTER" 2>&1) || die "loading the images failed: $out"
 
 # ---------------------------------------------------------------- 5. Yard
 say "applying Yard's manifests"
 kubectl apply -f "$HERE/gvisor.yaml" >/dev/null
 kubectl apply --server-side --force-conflicts -f "$ROOT/deploy/crds.json" >/dev/null
 kubectl wait --for=condition=Established --timeout=60s \
-	crd/yardtemplates.yard.dev crd/yardtenants.yard.dev crd/yardsandboxes.yard.dev >/dev/null
+	crd/yardtemplates.yard.dev crd/yardtenants.yard.dev crd/yardsandboxes.yard.dev crd/yardtasks.yard.dev >/dev/null
 kubectl apply -f "$HERE/system.yaml" >/dev/null
 kubectl apply -f "$ROOT/deploy/templates/rex-claude.yaml" -f "$HERE/fixtures.yaml" >/dev/null
 for t in "${TENANTS[@]}"; do
@@ -200,9 +205,11 @@ cat >"$OUT/target.json" <<JSON
   "other_tenant": "yard-other",
   "token_files": {"full": "tokens/full", "read": "tokens/read", "manage": "tokens/manage", "attach": "tokens/attach", "other": "tokens/other"},
   "control_url": "http://127.0.0.1:7399",
+  "fixtures": {"agent": "scripted"},
   "ready_timeout_secs": 180,
   "wake_timeout_secs": 120,
   "event_retention_secs": 600,
+  "task_retention_secs": 600,
   "margin_secs": 15
 }
 JSON
