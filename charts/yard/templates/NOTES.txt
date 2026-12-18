@@ -28,6 +28,9 @@ gVisor is off: templates that need it, rex-claude among them, are left out.
 {{- end }}
 {{- if .Values.rexClaude.enabled }}
 
-rex-claude's sandboxes run {{ include "yard.baseImage" . }} on {{ .Values.rexClaude.arch }} nodes. If your
-release didn't publish yard-base, build it (images/Dockerfile) and set images.base to where you pushed it.
+rex-claude's sandboxes run {{ include "yard.baseImage" . }} on {{ .Values.rexClaude.arch }} nodes.
+{{- if and (ne .Values.registry "ghcr.io/captjt") (not .Values.images.base.repository) }}
+Yard's releases publish yard-base to ghcr.io/captjt: copy it to {{ .Values.registry }}, build it
+(images/Dockerfile) and push it there, or set images.base to where it is.
+{{- end }}
 {{- end }}

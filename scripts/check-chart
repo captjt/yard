@@ -6,7 +6,8 @@
 # 3. it renders with both, with an ingress, and with DNS on the node; installed into a namespace
 #    not called yard-system nothing it renders says yard-system; what an uninstall must leave
 #    (each tenant's namespace, YardTenant and sandbox policies) is kept; bad values, and a Kubernetes
-#    older than the chart's kubeVersion, are refused
+#    older than the chart's kubeVersion, are refused; its notes ask for yard-base to be put in the
+#    registry only when that isn't the one Yard's releases publish it to
 # 4. the CRDs it renders are the ones yard-controller's types generate
 # 5. Artifact Hub's annotations say what it holds: the images are the registry's yard-system and
 #    yard-base at this version, and the CRDs are crds/'s, by name, kind and version
@@ -64,6 +65,16 @@ done
 # The floor, Kubernetes 1.33: the oldest the client library (kube 5.3) is tested against.
 render --kube-version 1.33.0 >/dev/null || fail "Kubernetes 1.33 is refused; it's the chart's floor"
 if render --kube-version 1.32.0 >/dev/null 2>&1; then fail "Kubernetes 1.32 renders; the chart's floor is 1.33"; fi
+# The notes. A release publishes yard-base to values.yaml's registry, so with it they only say which
+# image rex-claude runs; with another registry, and images.base unset, they say where to put it.
+: >"$out/no-cluster"
+notes() { KUBECONFIG="$out/no-cluster" "$HELM" install yard "$CHART" --namespace yard-system --dry-run=client "$@" | sed -n '/^NOTES:$/,$p'; }
+registry=$(awk '/^registry:/ { print $2; exit }' "$CHART/values.yaml")
+told=$(notes)
+[[ $told == *"rex-claude's sandboxes run $registry/yard-base:$version "* ]] || fail "the notes don't name rex-claude's image, $registry/yard-base:$version"
+[[ $told != *"copy it to"* ]] || fail "with the default registry, $registry, the notes still say to put yard-base there: it's published there"
+[[ $(notes --set registry=registry.example.com) == *"copy it to registry.example.com"* ]] || fail "with another registry, the notes don't say to put yard-base there"
+[[ $(notes --set registry=registry.example.com,images.base.repository=registry.example.com/sandbox) != *"copy it to"* ]] || fail "with images.base set, the notes still say to put yard-base in the registry"
 
 # 4. the CRDs: each document the chart's crds/ gives, against yard-controller crds
 awk '/^# Source: yard\/crds\// { p = 1; next } /^---/ { p = 0 } p' "$out/default.yaml" | jq -S -s 'sort_by(.metadata.name)' >"$out/rendered-crds.json"
@@ -73,7 +84,6 @@ diff -u "$out/types-crds.json" "$out/rendered-crds.json" >&2 || fail "the chart'
 
 # 5. Artifact Hub's annotations: each a block under its key, one entry's fields a line each
 annotation() { awk -v k="  artifacthub.io/$1: |" '$0 == k { p = 1; next } p && /^  [^ ]/ { exit } p' "$CHART/Chart.yaml"; }
-registry=$(awk '/^registry:/ { print $2; exit }' "$CHART/values.yaml")
 images=$(annotation images | awk '$1 == "image:" { print $2 }')
 want=$(printf '%s\n' "$registry/yard-system:$version" "$registry/yard-base:$version")
 [[ "$images" == "$want" ]] || fail "Chart.yaml's artifacthub.io/images says '${images//$'\n'/ }', not $registry/yard-system:$version and $registry/yard-base:$version"
@@ -84,4 +94,4 @@ $listed
 but crds/ holds
 $held"
 
-echo "check-chart: version $version; lint, renders (default, kind, ingress, DNS on the node, another namespace), what's kept, refusals, CRDs and Artifact Hub's annotations pass"
+echo "check-chart: version $version; lint, renders (default, kind, ingress, DNS on the node, another namespace), what's kept, refusals, notes, CRDs and Artifact Hub's annotations pass"
