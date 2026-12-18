@@ -133,7 +133,7 @@ yard attach sb1 --port 7310
 and in another terminal, point `rex` at it:
 
 ```sh
-REX_SERVER=ws://127.0.0.1:7310 rex ls
+rex -S 127.0.0.1:7310 ls
 ```
 
 `rex run`, `rex capture` and `rex send` start a program in the sandbox, read a terminal's screen,
