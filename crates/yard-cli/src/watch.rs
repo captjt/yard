@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::Method;
 use serde_json::Value;
-use yard_types::{Phase, Sandbox, SandboxName, Task, TaskId, TaskPhase};
+use yard_types::{Phase, Sandbox, SandboxName, Task, TaskId, TaskPhase, Time};
 
 use crate::{
     api::{Api, Got},
@@ -175,8 +175,14 @@ pub fn task_exit(p: TaskPhase) -> i32 {
     }
 }
 
-/// What a task is doing, in a line.
-pub fn task_line(out: &Out, t: &Task, started: Instant) -> String {
+/// When a task ended: `finished_at`, else when it took its last phase.
+pub fn ended_at(t: &Task) -> Time {
+    t.finished_at.unwrap_or(t.phase_at)
+}
+
+/// What a task is doing, in a line. How long a done one took is the task's own record, from when
+/// it was made to when it ended, whenever it's followed.
+pub fn task_line(out: &Out, t: &Task) -> String {
     let id = &t.id;
     let phase = out.paint_err(t.phase.as_str(), crate::out::task_style(t.phase));
     let why = [t.reason.as_deref(), t.message.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(": ");
@@ -201,7 +207,7 @@ pub fn task_line(out: &Out, t: &Task, started: Instant) -> String {
         TaskPhase::Delivered => format!("{id}: {phase} to {} in {}", t.agent, t.sandbox),
         TaskPhase::Working => format!("{id}: {phase}"),
         TaskPhase::Waiting => format!("{id}: {phase} on a person (see it: yard screen {} --task {id})", t.sandbox),
-        TaskPhase::Done => format!("{id}: {phase} in {}", took(started.elapsed())),
+        TaskPhase::Done => format!("{id}: {phase} in {}", took(ended_at(t).0.duration_since(t.created_at.0).unsigned_abs())),
         TaskPhase::Failed | TaskPhase::Canceled if !why.is_empty() => format!("{id}: {phase}: {why}"),
         TaskPhase::Failed | TaskPhase::Canceled => format!("{id}: {phase}"),
     }
@@ -220,7 +226,7 @@ fn shown(t: &Task) -> Shown {
 
 /// Follows a task to its end, printing a line as [`shown`] says. Answers the task as it ended.
 pub async fn task(api: &Api, out: &Out, id: &TaskId, deadline: Option<Instant>) -> R<Got<Task>> {
-    let t0 = Instant::now();
+    let mut first = true;
     let mut cursor = cursor_now(api).await?;
     let mut last: Option<Shown> = None;
     let mut patience = Patience::new();
@@ -238,8 +244,14 @@ pub async fn task(api: &Api, out: &Out, id: &TaskId, deadline: Option<Instant>) 
         let now = Some(shown(t));
         if last != now {
             last = now;
-            out.progress(task_line(out, t, t0));
+            let mut line = task_line(out, t);
+            // Ended before this follow began: it says when.
+            if first && t.phase.is_finished() {
+                line.push_str(&format!(" ({} ago)", crate::out::ago(ended_at(t))));
+            }
+            out.progress(line);
         }
+        first = false;
         if t.phase.is_finished() {
             return Ok(got);
         }
@@ -273,9 +285,9 @@ mod tests {
     fn a_starting_task_says_why_it_isnt_delivered_and_says_it_again_when_that_changes() {
         let out = Out::new(Format::Table);
         let why = "not delivered yet, and asked again: deckhand answered 502 Bad Gateway";
-        let line = task_line(&out, &task("starting", Some("ready"), Some(why)), Instant::now());
+        let line = task_line(&out, &task("starting", Some("ready"), Some(why)));
         assert!(line.starts_with("t1: ") && line.contains("starting") && line.ends_with(&format!("(sandbox sb1 is ready): {why}")), "{line}");
-        let line = task_line(&out, &task("starting", Some("ready"), None), Instant::now());
+        let line = task_line(&out, &task("starting", Some("ready"), None));
         assert!(line.ends_with("(sandbox sb1 is ready)"), "{line}");
 
         // A new word is a new line; the sandbox going from starting to ready isn't.
@@ -285,5 +297,17 @@ mod tests {
         assert_ne!(shown(&task("starting", Some("ready"), None)), shown(&task("starting", Some("paused"), None)));
         // Past starting, the message isn't what moves a follow: its phase is.
         assert_eq!(shown(&task("working", None, None)), shown(&task("working", None, Some("anything"))));
+    }
+
+    #[test]
+    fn how_long_a_done_task_took_is_its_own_record_not_how_long_it_was_followed() {
+        let out = Out::new(Format::Table);
+        let mut t = task("done", None, None);
+        t.finished_at = Some(Time("2026-12-18T00:00:07.5Z".parse().unwrap()));
+        assert_eq!(task_line(&out, &t), "t1: done in 7.5s");
+        // Without finished_at, when it took its last phase.
+        t.finished_at = None;
+        t.phase_at = Time("2026-12-18T00:02:03Z".parse().unwrap());
+        assert_eq!(task_line(&out, &t), "t1: done in 2m03s");
     }
 }

@@ -81,15 +81,25 @@ pub struct Branches {
 
 /// Puts the clone at `path` in sandbox `name` as `repo` (default: its directory's name), as one
 /// bundle: its checked-out commit and branch, and the branches `branches` names.
-pub async fn push(api: &Api, out: &Out, name: &SandboxName, path: Option<&Path>, repo: Option<RepoName>, branches: &Branches) -> R<RepoName> {
-    let top = toplevel(path).await?;
-    let repo = match repo {
-        Some(r) => r,
+/// The name a clone goes in as: `--as`, else its directory's name.
+fn name_of(top: &Path, given: Option<RepoName>) -> R<RepoName> {
+    match given {
+        Some(r) => Ok(r),
         None => {
             let base = top.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-            base.parse().map_err(|e| Fail::new(format!("the clone's directory name {base:?} can't name a repository in the sandbox ({e}): give --as NAME")))?
+            base.parse().map_err(|e| Fail::new(format!("the clone's directory name {base:?} can't name a repository in the sandbox ({e}): give --as NAME")))
         }
-    };
+    }
+}
+
+/// The name [`push`] would send the clone at `path` as, without sending it.
+pub async fn repo_name(path: Option<&Path>, given: Option<RepoName>) -> R<RepoName> {
+    name_of(&toplevel(path).await?, given)
+}
+
+pub async fn push(api: &Api, out: &Out, name: &SandboxName, path: Option<&Path>, repo: Option<RepoName>, branches: &Branches) -> R<RepoName> {
+    let top = toplevel(path).await?;
+    let repo = name_of(&top, repo)?;
     if git(&top, &["rev-parse", "--verify", "--quiet", "HEAD"]).await.is_err() {
         return Err(Fail::new(format!("{} has no commits to push", top.display())));
     }

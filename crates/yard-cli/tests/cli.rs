@@ -525,11 +525,14 @@ async fn run_queues_starts_and_finishes() {
         "{r:?}"
     );
 
-    // The same --id again answers the task as it is: a retry is safe.
+    // The same --id again answers the task as it is, and makes nothing: a retry is safe.
     let r = h.yard(&["run", "Write the tests", "--template", "small", "--id", "t1", "--label", "kind=test"]).await.ok();
-    assert!(r.stderr.contains("already there (done)"), "{r:?}");
+    assert!(r.stderr.contains("t1: done") && r.stderr.contains("ago, in an earlier run, so nothing is made or pushed"), "{r:?}");
+    assert!(r.stderr.contains("another --id runs the prompt again"), "{r:?}");
+    assert!(!r.stderr.contains("made, for") && !r.stderr.contains("made from"), "{r:?}");
     let r = h.yard(&["run", "Something else", "--template", "small", "--id", "t1"]).await;
-    assert!(r.stderr.contains("(spec_mismatch)") && r.stderr.contains("another --id"), "{r:?}");
+    assert_eq!(r.code, 1, "{r:?}");
+    assert!(r.stderr.contains("with a different prompt, labels: give another --id (spec_mismatch)"), "{r:?}");
 
     let r = h.yard(&["tasks", "--label", "kind=test"]).await.ok();
     assert!(r.stdout.contains("t1"), "{r:?}");
@@ -699,6 +702,50 @@ async fn run_with_a_repository_and_fetch_end_to_end() {
     // A task with nothing new: 204.
     let r = h.yard(&["fetch", "t1-none", &app.to_string_lossy()]).await;
     assert!(r.stderr.contains("(not_found)"), "{r:?}");
+}
+
+/// What docs met in the quickstart (#249): step 3 again, with its task done and its sandbox
+/// deleted. The run used to make the sandbox again and push before learning the task was there,
+/// then fail on the fetch and leave that sandbox without a word, with "done in 0.0s".
+#[tokio::test(flavor = "multi_thread")]
+async fn run_with_a_used_id_makes_and_pushes_nothing() {
+    let h = setup().await;
+    let app = repo(&h.dir);
+    let args = ["run", "Make a commit.", "--template", "small", "--sandbox", "second", "--repo", &app.to_string_lossy(), "--id", "hello", "--fetch"];
+    let child = h.command(&args).spawn().unwrap();
+    h.agent_when_ready("hello", AgentStep::Working).await;
+    h.fake.control().agent_commits("yard", &"hello".parse().unwrap(), task_bundle(&h.dir, &app, "hello")).unwrap();
+    h.agent("hello", AgentStep::Idle).unwrap();
+    let r = finish(child).await;
+    assert_eq!(r.code, 0, "{r:?}");
+    h.yard(&["rm", "second", "--delete"]).await.ok();
+
+    let r = h.yard(&args).await;
+    assert!(r.stderr.contains("hello: done") && r.stderr.contains("in an earlier run, so nothing is made or pushed"), "{r:?}");
+    assert!(!r.stderr.contains("made from") && !r.stderr.contains("pushing"), "{r:?}");
+    // How long it took is the task's own, and the follow says it ended before.
+    assert!(r.stderr.lines().any(|l| l.starts_with("hello: done in ") && l.ends_with(" ago)")), "{r:?}");
+    // Its sandbox is gone, so its commits can't come back: the run says so, and leaves nothing.
+    assert_eq!(r.code, 1, "{r:?}");
+    assert!(r.stderr.contains("(wrong_phase)"), "{r:?}");
+    let j = h.yard(&["get", "second", "-o", "json"]).await.ok().json();
+    assert_eq!(j["phase"], "deleted", "{j}");
+    let j = h.yard(&["ls", "-o", "json"]).await.ok().json();
+    assert!(j["sandboxes"].as_array().unwrap().iter().all(|s| s["phase"] == "deleted"), "{j}");
+}
+
+/// A run that stops after making its sandbox, before the task, says what's left.
+#[tokio::test(flavor = "multi_thread")]
+async fn run_that_fails_after_making_its_sandbox_says_what_is_left() {
+    let h = setup().await;
+    let empty = h.dir.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    git(&empty, &["init", "--quiet", "--initial-branch=main"]);
+    let r = h.yard(&["run", "p", "--template", "basic", "--sandbox", "sb-e", "--repo", &empty.to_string_lossy(), "--id", "t-e"]).await;
+    assert_eq!(r.code, 1, "{r:?}");
+    assert!(r.stderr.contains("sb-e: made from basic"), "{r:?}");
+    assert!(r.stderr.contains("has no commits to push; no task was made. sb-e is "), "{r:?}");
+    assert!(r.stderr.trim_end().ends_with("Remove it: yard rm sb-e --delete"), "{r:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
