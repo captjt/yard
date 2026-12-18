@@ -35,6 +35,8 @@ pub const JSON_LIMIT: usize = 1024 * 1024;
 pub const FILE_LIMIT: usize = yard_types::MAX_FILES_TOTAL_BYTES;
 /// The most a repository's bundle may be.
 pub const BUNDLE_LIMIT: usize = 256 * 1024 * 1024;
+/// The most of a bundle read before its refs are known: the header, and the pack's first bytes.
+pub const BUNDLE_HEADER_LIMIT: usize = 1024 * 1024;
 /// The name of a cookie Yard would set, were it to set one: the gateway drops any it's sent.
 pub const COOKIE_PREFIX: &str = "yard";
 /// How much of a refused body is read and thrown away, so the 413 reaches the client: closing
@@ -170,8 +172,10 @@ pub trait Backend: Send + Sync + 'static {
     /// with nothing of the caller's token left on it.
     fn gateway(&self, who: &Principal, name: SandboxName, to: Upstream, req: Request) -> impl Future<Output = Response> + Send;
 
-    fn put_repo(&self, who: &Principal, name: &SandboxName, repo: &RepoName, bundle: Bytes, heads: Vec<BundleHead>) -> impl Future<Output = Result<RepoReceipt>> + Send {
-        let _ = (who, name, repo, bundle, heads);
+    /// A repository coming in as a git bundle, streamed: its refs are read from the header first,
+    /// and the rest passes through as it arrives.
+    fn put_repo(&self, who: &Principal, name: &SandboxName, repo: &RepoName, bundle: BundleIn) -> impl Future<Output = Result<RepoReceipt>> + Send {
+        let _ = (who, name, repo, bundle);
         async { Err(no_such("repository route")) }
     }
     fn put_task(&self, who: &Principal, id: &TaskId, spec: TaskSpec) -> impl Future<Output = Result<(bool, Task)>> + Send {
@@ -190,8 +194,9 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (who, id);
         async { Err(no_such("task route")) }
     }
-    /// The task's commits as a git bundle; `None` when there's nothing new (204).
-    fn bundle(&self, who: &Principal, id: &TaskId) -> impl Future<Output = Result<Option<Bytes>>> + Send {
+    /// The task's commits as a git bundle, streamed; `None` when there's nothing new (204). Pass
+    /// a body through [`BundleOut::capped`]: one that runs past [`BUNDLE_LIMIT`] breaks off.
+    fn bundle(&self, who: &Principal, id: &TaskId) -> impl Future<Output = Result<Option<BundleOut>>> + Send {
         let _ = (who, id);
         async { Err(no_such("bundle route")) }
     }
@@ -432,9 +437,112 @@ async fn put_repo<T: Backend>(State(b): B<T>, Extension(who): Who, Path((name, r
     need(&who, Scope::Manage)?;
     let name: SandboxName = parse(&name)?;
     let repo: RepoName = parse(&repo)?;
-    let bytes = read_body(&headers, body, BUNDLE_LIMIT).await?;
-    let heads = bundle_heads(&bytes)?;
-    ok(200, b.put_repo(&who, &name, &repo, bytes, heads).await?)
+    let bundle = BundleIn::read(&headers, body).await?;
+    ok(200, b.put_repo(&who, &name, &repo, bundle).await?)
+}
+
+/// A git bundle on its way in. Its refs come from the header, read before anything else; `body`
+/// is the whole bundle, header included, as it arrives. Past [`BUNDLE_LIMIT`] the body breaks off
+/// with an error, so a backend that streams it on fails part way, and the connection may close.
+pub struct BundleIn {
+    pub heads: Vec<BundleHead>,
+    pub body: Body,
+    /// Its length, when the client said.
+    pub length: Option<u64>,
+}
+
+impl BundleIn {
+    /// Reads the header and checks it's a bundle (400 when it isn't, 413 when the client says
+    /// it's over the cap), keeping the rest of the body unread.
+    pub async fn read(headers: &HeaderMap, mut body: Body) -> Result<BundleIn> {
+        use http_body_util::BodyExt as _;
+        let length = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+        if length.is_some_and(|n| n > BUNDLE_LIMIT as u64) {
+            drain(body).await;
+            return Err(err(ErrorCode::TooLarge, format!("a bundle is at most {BUNDLE_LIMIT} bytes")));
+        }
+        let mut head = Vec::new();
+        while !header_read(&head) {
+            if head.len() > BUNDLE_HEADER_LIMIT {
+                drain(body).await;
+                return Err(err(ErrorCode::InvalidRequest, format!("not a git bundle: no pack within its first {BUNDLE_HEADER_LIMIT} bytes")));
+            }
+            match body.frame().await {
+                None => break,
+                Some(Err(_)) => return Err(err(ErrorCode::InvalidRequest, "the body broke off")),
+                Some(Ok(frame)) => {
+                    if let Ok(data) = frame.into_data() {
+                        head.extend_from_slice(&data);
+                    }
+                }
+            }
+        }
+        let heads = match bundle_heads(&head) {
+            Ok(h) => h,
+            Err(e) => {
+                drain(body).await;
+                return Err(e);
+            }
+        };
+        Ok(BundleIn { heads, body: Body::new(Capped::new(Bytes::from(head), body, BUNDLE_LIMIT)), length })
+    }
+
+    /// The whole bundle in memory, for a backend that keeps it (as `yard-fake` does).
+    pub async fn collect(self) -> Result<Bytes> {
+        read_body(&HeaderMap::new(), self.body, BUNDLE_LIMIT).await
+    }
+}
+
+/// Whether `b` holds a bundle's whole header and the start of its pack.
+fn header_read(b: &[u8]) -> bool {
+    b.windows(2).position(|w| w == b"\n\n").is_some_and(|end| b.len() >= end + 2 + 4)
+}
+
+/// A bundle on its way out: its body, which [`BundleOut::capped`] cuts off past [`BUNDLE_LIMIT`].
+pub struct BundleOut(pub Body);
+
+impl BundleOut {
+    pub fn capped(body: Body) -> BundleOut {
+        BundleOut(Body::new(Capped::new(Bytes::new(), body, BUNDLE_LIMIT)))
+    }
+}
+
+/// A body that yields `head` first, then `rest`, and breaks off with an error once the two pass
+/// `limit`.
+struct Capped {
+    head: Option<Bytes>,
+    rest: Body,
+    seen: usize,
+    limit: usize,
+}
+
+impl Capped {
+    fn new(head: Bytes, rest: Body, limit: usize) -> Capped {
+        let seen = head.len();
+        Capped { head: (!head.is_empty()).then_some(head), rest, seen, limit }
+    }
+}
+
+impl axum::body::HttpBody for Capped {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<std::result::Result<http_body::Frame<Bytes>, axum::Error>>> {
+        use std::task::Poll;
+        if let Some(head) = self.head.take() {
+            return Poll::Ready(Some(Ok(http_body::Frame::data(head))));
+        }
+        match std::pin::Pin::new(&mut self.rest).poll_frame(cx) {
+            Poll::Ready(Some(Ok(frame))) => {
+                self.seen += frame.data_ref().map_or(0, |d| d.len());
+                if self.seen > self.limit {
+                    return Poll::Ready(Some(Err(axum::Error::new(format!("a bundle is at most {} bytes", self.limit)))));
+                }
+                Poll::Ready(Some(Ok(frame)))
+            }
+            other => other,
+        }
+    }
 }
 
 /// The refs a git bundle carries, from its header; 400 for anything that isn't one.
@@ -506,7 +614,7 @@ async fn get_bundle<T: Backend>(State(b): B<T>, Extension(who): Who, Path(id): P
     let id: TaskId = parse(&id)?;
     match b.bundle(&who, &id).await? {
         None => Ok(StatusCode::NO_CONTENT.into_response()),
-        Some(bytes) => Ok(([(header::CONTENT_TYPE, GIT_BUNDLE)], bytes).into_response()),
+        Some(BundleOut(body)) => Ok(([(header::CONTENT_TYPE, GIT_BUNDLE)], body).into_response()),
     }
 }
 
@@ -607,6 +715,52 @@ mod tests {
         assert!(h.get(header::AUTHORIZATION).is_none() && h.get(header::PROXY_AUTHORIZATION).is_none());
         assert_eq!(h.get_all(header::COOKIE).iter().map(|v| v.to_str().unwrap()).collect::<Vec<_>>(), vec!["theme=dark"]);
         assert_eq!(h.get(header::USER_AGENT).unwrap(), "rex");
+    }
+
+    fn bundle(body: &[u8]) -> Vec<u8> {
+        let mut b = b"# v2 git bundle\n0123456789012345678901234567890123456789 refs/heads/main\n\nPACK".to_vec();
+        b.extend_from_slice(body);
+        b
+    }
+
+    async fn all(body: Body) -> std::result::Result<Vec<u8>, String> {
+        use http_body_util::BodyExt as _;
+        body.collect().await.map(|c| c.to_bytes().to_vec()).map_err(|e| e.to_string())
+    }
+
+    #[tokio::test]
+    async fn a_bundle_streams_through_whole_with_its_refs_read_first() {
+        // In small pieces, so the header comes over several frames.
+        let whole = bundle(&[7u8; 5000]);
+        let pieces: Vec<std::result::Result<Bytes, std::io::Error>> = whole.chunks(13).map(|c| Ok(Bytes::copy_from_slice(c))).collect();
+        let b = BundleIn::read(&HeaderMap::new(), Body::from_stream(tokio_stream_iter(pieces))).await.unwrap();
+        assert_eq!(b.heads, vec![BundleHead { name: "refs/heads/main".into(), commit: "0123456789012345678901234567890123456789".into() }]);
+        assert_eq!(all(b.body).await.unwrap(), whole);
+    }
+
+    #[tokio::test]
+    async fn what_isnt_a_bundle_or_is_too_big_is_refused() {
+        let e = BundleIn::read(&HeaderMap::new(), Body::from("not a bundle")).await.err().unwrap();
+        assert_eq!(e.code(), ErrorCode::InvalidRequest);
+        let mut h = HeaderMap::new();
+        h.insert(header::CONTENT_LENGTH, HeaderValue::from(BUNDLE_LIMIT as u64 + 1));
+        assert_eq!(BundleIn::read(&h, Body::from(bundle(b""))).await.err().unwrap().code(), ErrorCode::TooLarge);
+        // A body that runs past the cap, with no length given, breaks off; the cap itself passes.
+        let capped = |head: &[u8], rest: &[u8]| Body::new(Capped::new(Bytes::copy_from_slice(head), Body::from(rest.to_vec()), 10));
+        assert_eq!(all(capped(b"abcd", b"efghij")).await.unwrap(), b"abcdefghij");
+        assert!(all(capped(b"abcd", b"efghijk")).await.is_err());
+        assert!(all(capped(b"", b"abcdefghijk")).await.is_err());
+    }
+
+    fn tokio_stream_iter<T: Send + Unpin + 'static>(items: Vec<T>) -> impl futures_core::Stream<Item = T> + Send + 'static {
+        struct Iter<T>(std::vec::IntoIter<T>);
+        impl<T: Unpin> futures_core::Stream for Iter<T> {
+            type Item = T;
+            fn poll_next(mut self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<Option<T>> {
+                std::task::Poll::Ready(self.0.next())
+            }
+        }
+        Iter(items.into_iter())
     }
 
     #[test]

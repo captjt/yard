@@ -12,10 +12,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::json;
-use yard_server::{ApiError, Backend, CursorPos, Principal, Upstream, cursor_expired, err};
+use yard_server::{ApiError, Backend, BundleIn, BundleOut, CursorPos, Principal, Upstream, cursor_expired, err};
 use yard_types::{
-    BundleHead, ErrorCode, EventPage, FileKey, LabelSelector, RepoName, RepoReceipt, Revision, Sandbox, SandboxList, SandboxName, SandboxPatch, SandboxSpec, Task, TaskId,
-    TaskList, TaskSpec, Template, TemplateName, VolumeChoice,
+    ErrorCode, EventPage, FileKey, LabelSelector, RepoName, RepoReceipt, Revision, Sandbox, SandboxList, SandboxName, SandboxPatch, SandboxSpec, Task, TaskId, TaskList, TaskSpec,
+    Template, TemplateName, VolumeChoice,
 };
 
 use crate::{Shared, clock::plus, state::Poll};
@@ -182,10 +182,12 @@ impl Backend for Shared {
         }
     }
 
-    async fn put_repo(&self, who: &Principal, name: &SandboxName, repo: &RepoName, bundle: Bytes, heads: Vec<BundleHead>) -> Result<RepoReceipt> {
+    async fn put_repo(&self, who: &Principal, name: &SandboxName, repo: &RepoName, bundle: BundleIn) -> Result<RepoReceipt> {
         self.with(|st, _| st.tenant(&who.tenant).sandbox(name))?;
         self.wake_and_hold(&who.tenant, name, ErrorCode::WrongPhase, "put a repository in").await?;
-        self.with(|st, _| st.tenant(&who.tenant).put_repo(name, repo, heads, bundle.len() as u64))
+        let heads = bundle.heads.clone();
+        let size = bundle.collect().await?.len() as u64;
+        self.with(|st, _| st.tenant(&who.tenant).put_repo(name, repo, heads, size))
     }
 
     async fn put_task(&self, who: &Principal, id: &TaskId, spec: TaskSpec) -> Result<(bool, Task)> {
@@ -208,9 +210,9 @@ impl Backend for Shared {
         self.with(|st, now| st.tenant(&who.tenant).cancel_task(id, now))
     }
 
-    async fn bundle(&self, who: &Principal, id: &TaskId) -> Result<Option<Bytes>> {
+    async fn bundle(&self, who: &Principal, id: &TaskId) -> Result<Option<BundleOut>> {
         let (sandbox, _) = self.with(|st, _| st.tenant(&who.tenant).bundle_target(id))?;
         self.wake_and_hold(&who.tenant, &sandbox, ErrorCode::WrongPhase, "read a bundle from").await?;
-        Ok(self.with(|st, _| st.tenant(&who.tenant).bundle(id)).map(Bytes::from))
+        Ok(self.with(|st, _| st.tenant(&who.tenant).bundle(id)).map(|b| BundleOut::capped(axum::body::Body::from(b))))
     }
 }
