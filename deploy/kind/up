@@ -13,9 +13,10 @@
 #      --images released: Yard's released images instead, at the version in Cargo.toml, pulled by
 #      the node from the chart's registry; yard-base is built here if that release didn't publish
 #      it, and the fixture image always is. Nothing then needs Rust on this machine: only Docker
-#   5. Yard, through its chart (charts/yard, with values.yaml here): the CRDs, yard-system (the
-#      controller, the egress proxy), rex-claude, and two tenants, yard and yard-other; then the
-#      conformance suite's fixtures, which aren't the chart's
+#   5. Yard, through its chart (charts/yard; --images released: the release's, from the chart's
+#      registry), with values.yaml here: the CRDs, yard-system (the controller, the egress proxy),
+#      rex-claude, and two tenants, yard and yard-other; then the conformance suite's fixtures,
+#      which aren't the chart's
 #   6. waits until the API answers on 127.0.0.1:7300
 #   7. tokens for the conformance suite, minted once per cluster into .tmp/kind/tokens/ (0600),
 #      and .tmp/kind/target.json, which `yard-conformance --target` reads. yard-controller mints
@@ -135,10 +136,12 @@ kubectl -n agent-sandbox-system rollout status deploy/agent-sandbox-controller -
 # ---------------------------------------------------------------- 4. images
 image() { docker image inspect "$1" >/dev/null 2>&1; }
 chart_images=()
+chart=("$ROOT/charts/yard")
 if [[ $images == released ]]; then
 	version=$(awk '/^\[workspace.package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^version *=/ { gsub(/[" ]/, ""); sub(/^version=/, ""); print; exit }' "$ROOT/Cargo.toml")
 	registry=$(awk '/^registry:/ { print $2; exit }' "$ROOT/charts/yard/values.yaml")
 	system_image="$registry/yard-system:$version"
+	chart=("oci://$registry/charts/yard" --version "$version")
 	# The node pulls the released images itself, from the registry, as a cluster's nodes would: kind
 	# can't load a multi-platform image of which Docker holds only this machine's platform, which is
 	# what Docker's containerd image store keeps of one it pulled. Docker here has them for what's
@@ -189,17 +192,18 @@ else
 fi
 
 # ---------------------------------------------------------------- 5. Yard
-say "installing Yard's chart"
+say "installing Yard's chart, ${chart[*]#"$ROOT/"}"
 kubectl apply -f "$HERE/gvisor.yaml" >/dev/null
 # On a new cluster the chart's crds/ makes the CRDs. Helm never changes them after, so on one that
-# has them, they're brought up to date first: the upgrade step a release's notes give.
+# has them, they're brought up to date first, from the same chart: the upgrade step a release's
+# notes give.
 if kubectl get crd yardtemplates.yard.dev >/dev/null 2>&1; then
-	kubectl apply --server-side --force-conflicts -f "$ROOT/charts/yard/crds/" >/dev/null
+	"$HELM" show crds "${chart[@]}" | kubectl apply --server-side --force-conflicts -f - >/dev/null
 fi
 # The node's CPU: rex-claude and the fixtures run on it. --take-ownership: a cluster made before the
 # chart has the same objects, applied by kubectl.
 case $(docker exec "$NODE" uname -m) in aarch64 | arm64) arch=arm64 ;; *) arch=amd64 ;; esac
-"$HELM" upgrade --install yard "$ROOT/charts/yard" --namespace "$NS" --create-namespace --take-ownership \
+"$HELM" upgrade --install yard "${chart[@]}" --namespace "$NS" --create-namespace --take-ownership \
 	--values "$HERE/values.yaml" --set "rexClaude.arch=$arch" "${chart_images[@]}" --wait --timeout 5m >/dev/null
 kubectl wait --for=condition=Established --timeout=60s \
 	crd/yardtemplates.yard.dev crd/yardtenants.yard.dev crd/yardsandboxes.yard.dev crd/yardtasks.yard.dev >/dev/null
