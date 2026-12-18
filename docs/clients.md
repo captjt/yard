@@ -168,7 +168,7 @@ cluster has:
 | --- | --- | --- |
 | A sandbox becomes ready | Its template's `start` time after it starts | When its pod passes its readiness probe: seconds, or minutes for a new image |
 | A failed start | Keeps its volume as `start` says | Keeps its volume only if it was ever bound |
-| `message` | The fake's words | Kubernetes' words, as they come |
+| A sandbox's `message` | The fake's words | Kubernetes' words, as they come |
 | Deadlines (idle, `release_after`, `ttl`, `start_timeout`) | At the exact instant, on its clock | When the controller's timer runs: a few seconds late |
 | The gateway | Answers itself, with JSON saying what reached it | Passes the request to Rex or deckhand |
 | Repositories | Reads a bundle's header and gives a receipt; nothing is fetched | deckhand checks the bundle and fetches it with git |

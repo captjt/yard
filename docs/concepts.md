@@ -85,9 +85,9 @@ A **token** belongs to one tenant and holds one or more **scopes**:
 
 | Scope | Allows |
 | --- | --- |
-| `read` | Listing and reading templates, sandboxes, tasks and events |
+| `read` | Listing and reading templates, sandboxes, tasks and events, and where a sandbox reached |
 | `manage` | Making, pausing, resuming, changing and deleting sandboxes; files; putting repositories in; tasks and their bundles |
-| `attach` | The [gateway](#the-gateway): full control of a sandbox's Rex, and its deckhand |
+| `attach` | The [gateway](#the-gateway): full control of a sandbox's Rex, and its deckhand; its containers' logs |
 
 No scope implies another. A token for a script that only starts tasks needs `read` and `manage`,
 not `attach`.
@@ -112,7 +112,7 @@ A sandbox is always in one **phase**:
 
 | Phase | Pod | Volume | Counts against `max` | A connection wakes it | Ends by itself |
 | --- | --- | --- | --- | --- | --- |
-| `queued` | No | No | No | | When a place comes free |
+| `queued` | No | No, or kept if it was resumed from `released` or `failed` | No | | When a place comes free |
 | `starting` | Yes | Yes | Yes | | `failed` after `start_timeout` |
 | `ready` | Yes | Yes | Yes | | `paused` when [idle](#idle) |
 | `paused` | No | Kept | **Yes**: it keeps its place | Yes | `released` after `idle.release_after` |
@@ -209,8 +209,9 @@ What counts as something happening, and so keeps a sandbox up:
 - a deckhand that doesn't answer. A sandbox Yard can't read is never paused for being idle.
 
 Reading isn't activity: polling the API, reading a screen through deckhand's routes or reading a
-task's bundle keeps nothing up. A bundle on its way in or out does hold off a pause until it's
-through (15 minutes at most), so a pause never cuts one off.
+task's bundle keeps nothing up. A bundle on its way in or out does hold off an idle pause until
+it's through (15 minutes at most), so idle never cuts one off; a pause, release or delete someone
+asks for doesn't wait.
 
 ## Admission and the queue
 
@@ -257,8 +258,8 @@ A sandbox reaches nothing but what its template's **egress** names:
 
 - `hosts`: names it may reach by HTTPS, through **yard-egress**, Yard's proxy. `api.anthropic.com`
   is that host on port 443; `.github.com` is `github.com` and every name under it. Plain HTTP, IP
-  addresses and anything inside the cluster are refused, even when an allowed name resolves to an
-  address inside it.
+  addresses (unless listed) and anything inside the cluster are refused, even when an allowed name
+  resolves to an address inside it.
 - `services`: pods in the cluster it may reach directly, each a namespace, a label selector and a
   port.
 

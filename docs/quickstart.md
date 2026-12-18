@@ -41,13 +41,13 @@ From the clone:
 deploy/kind/up
 ```
 
-It makes the kind cluster `yard` with gVisor and agent-sandbox, builds Yard's images, and
-installs Yard through its chart, with test templates beside Yard's own and tokens for two tenants
-in `.tmp/kind/tokens/`. It builds the images only when they're missing (`--build` rebuilds them).
-`deploy/kind/up --build` took a little over three minutes (188 s) with Docker's build cache
-warm; the first time, every image is built from nothing, and it takes longer. It's safe to run
-again: each step skips what's done. The API is on `http://127.0.0.1:7300`, on this machine only. The
-cluster's kubeconfig is `.kube/config`, never `~/.kube/config`.
+It makes the kind cluster `yard` with gVisor and agent-sandbox, builds Yard's images, and installs
+Yard through its chart, with test templates beside Yard's own and tokens for two tenants, `yard` and
+`yard-other`, in `.tmp/kind/tokens/`. It builds the images only when they're missing (`--build`
+rebuilds them). `deploy/kind/up --build` took a little over three minutes (188 s) with Docker's
+build cache warm; the first time, every image is built from nothing, and it takes longer. It's safe
+to run again: each step skips what's done. The API is on `http://127.0.0.1:7300`, on this machine
+only. The cluster's kubeconfig is `.kube/config`, never `~/.kube/config`.
 
 ## 2. The command line
 
@@ -95,8 +95,9 @@ first  ready  -       small     1    0s
 ```
 
 A small repository, and a task in a sandbox of its own, `second`. `--fetch` brings the task's
-commits back onto the branch `yard/<id>`. An ID names one task until seven days after it ends, so
-to go through this again, use another one: with the same ID, `yard run` makes and pushes
+commits back onto the branch `yard/<id>`. An ID names one task until its record goes: seven days
+after it ends by default, ten minutes on this local cluster. So to go through this again sooner,
+use another one: with the same ID, `yard run` makes and pushes
 nothing, and shows the finished task as `yard task hello` would. It exits by the task's outcome,
 except that with `--fetch` it exits 1 when the commits can't come back, as here once `second` is
 deleted (they're on `yard/hello` from the first run).
@@ -185,7 +186,9 @@ sb1   ready  -       rex-claude  1    0s
 ```
 
 That's from a run without `--file`: the sandbox starts all the same, with Claude Code in it signed
-out, and a task there waits at its sign-in screen until someone signs in. Signing in with a Claude
+out, and a task there waits at its sign-in screen until someone signs in. A token given later
+(`yard file sb1 token $HOME/.secrets/model-token`) takes effect after `yard pause` and
+`yard resume`. Signing in with a Claude
 account worked in the proof of concept before Yard, through Rex's app, but hasn't been tried with
 this version: run `claude` in one of the sandbox's terminals, choose to sign in with your account,
 open the address it shows in your browser, and type back the code you get. It needs a terminal you

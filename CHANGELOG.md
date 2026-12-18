@@ -12,7 +12,7 @@ Yard's first version.
 - Templates, read only, for the tenants an operator allowed them.
 - Sandboxes: `PUT` to make one or get it again, `PATCH` with `If-Match` on a revision, pause,
   resume, and delete keeping or deleting the volume. Phases `queued`, `starting`, `ready`,
-  `paused`, `released`, `failed` and `deleted`, each with a reason.
+  `paused`, `released`, `failed` and `deleted`, each but `ready` with a reason.
 - Admission: a template's `max` per tenant, and a queue past it.
 - Files, into a template's slots, changed without a restart.
 - Idle: a `ready` sandbox nothing uses is paused, and a paused one released, by the template's

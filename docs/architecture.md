@@ -76,7 +76,8 @@ controller's `Backend` is `crates/yard-controller/src/api.rs`; the fake's is
 3. The commit writes the `YardSandbox`, whole, compared on `resourceVersion`; then puts it in
    memory; then sends the event. The lock is let go, and the API answers 201.
 4. `reconcile.rs`, outside the lock, sees a `starting` record and makes what it needs: the volume
-   `home-sb1`, the Secret `yard-files.sb1`, and the `Sandbox` `sb1`, from the template as it is now.
+   `home-sb1` and the `Sandbox` `sb1`, from the template as it is now (the API wrote the Secret
+   `yard-files.sb1` during the `PUT`).
    agent-sandbox makes the pod.
 5. `watch.rs` sees the pod become ready, and asks for a decision: `become_ready`, under the lock,
    only if the record is still `starting` at that generation. Its commit sends `ready`.

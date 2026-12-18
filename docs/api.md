@@ -596,7 +596,7 @@ curl -sS -H @.tmp/auth -X PUT $Y/v1/sandboxes/sb7 -d '{"template": "basic", "lab
 | `wait` on `GET /v1/events` | 30 s | Taken as 30 |
 | How long events are kept | At least 10 minutes | 410 |
 | How long the gateway, the repos route and the bundle route hold a request for a sandbox to wake | 120 s (the operator's setting) | 504 |
-| How long a finished task's record is kept | 7 days | 404 |
+| How long a finished task's record is kept | 7 days (the operator's setting) | 404 |
 
 A body is refused on its `Content-Length` before any of it is read, or as soon as it passes the
 limit when it doesn't say.

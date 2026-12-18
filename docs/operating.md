@@ -78,7 +78,7 @@ What each field does:
 | Field | Required | Means |
 | --- | --- | --- |
 | `description` | | One line, shown to clients |
-| `capabilities` | yes | What a client can count on: `os`, `arch`, `agents` (the agents deckhand may start for a task; a task names one of these), `tools`. Shown to clients; Yard checks only `agents` |
+| `capabilities` | yes | What a client can count on: `os`, `arch`, `agents` (the agents deckhand may start for a task; a task names one of these), `tools`. Shown to clients. Yard uses `agents`, and `arch`: the pods run only on nodes of that CPU |
 | `isolation` | yes | `gvisor` (the pod runs on gVisor's kernel: the cluster needs a `gvisor` RuntimeClass) or `runc` (the node's kernel). `microvm` is in the API for later, and refused |
 | `max` | yes | How many of a tenant's sandboxes of this template may be `starting`, `ready` or `paused` at once. More queue |
 | `start_timeout` | | How long a start may take before the sandbox is `failed`. Default `5m` |
@@ -124,7 +124,8 @@ See [tasks](tasks.md#a-tasks-life).
 
 **When a template is wrong**, the controller leaves it out: clients don't see it, a `PUT` naming
 it answers 400 `unknown_template`, and the controller logs `template left out` with why. It
-checks that there's a `rex` container and no `deckhand` one, that `isolation` isn't `microvm`,
+checks that there's a `rex` container and no `deckhand` one, that `arch` is `amd64` or `arm64`,
+that `isolation` isn't `microvm`, nor `gvisor` on a cluster without its RuntimeClass,
 that the idle rules are within their limits, that each file slot names containers the template
 has, and that no shared folder takes one of Yard's names. Kubernetes checks the rest against
 the custom resources' schemas (`charts/yard/crds/`) when you apply it.
@@ -174,7 +175,9 @@ the values, or `helm uninstall`, leaves them, with every sandbox, volume and rec
 in still, and able to start again under a later install.
 
 Deleting a `YardTenant` takes every template from it: its running sandboxes carry on, its tokens
-still read, pause and delete them, and none of them starts again. To remove a tenant for good,
+still read, pause and delete them, and none of them starts again. That lasts until the controller
+restarts: it loads only the tenants that exist, so from then on the tenant's tokens answer 401 and
+its sandboxes are no one's to manage. To remove a tenant for good,
 delete its sandboxes through the API (`?volume=delete`), its tokens' Secrets, and then:
 
 ```sh
@@ -306,6 +309,8 @@ most 512 KiB.
 `rex-claude`'s slot `token` is the model token: Claude Code reads it through `YARD_LLM_TOKEN_FILE`
 and its `apiKeyHelper`, set up in `yard-base`. Without it, Claude Code in the sandbox is signed out:
 a task there stays `starting` at its sign-in screen until someone signs in by hand through Rex.
+The image sets `apiKeyHelper` only when the `rex` container starts with the file there, so a token
+given to a running sandbox takes effect after a pause and resume.
 
 Every program in a slot's containers can read the file, the agent included. Give a sandbox only
 what its agent may hold, and see [security](security.md#what-isnt-protected).

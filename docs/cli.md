@@ -118,13 +118,13 @@ back onto `yard/<id>` in the clone:
 yard run 'Fix the failing test in src/lib.rs' --repo . --template rex-claude --fetch
 ```
 
-Without `--sandbox`, the task gets a sandbox of its own, named after it (`--ttl` says how long
-it's kept once released). `--branch` and `--all-branches` send more of the clone's branches. With
-`--detach`, `yard` makes the task and stops; `yard task ID --follow` follows it later, and exits
-as `run` does. Give `--id` to make a retry safe: the same ID is the same task, until seven days
-after it ends. A retry makes and pushes nothing: it follows the task as it is, or, once it has
-ended, shows that result and exits by it. With `--fetch`, 0 means its commits are in your
-repository: when they can't come back, the exit is 1. To run the prompt again, use another ID.
+Without `--sandbox`, the task gets a sandbox of its own, named after it (`--ttl` says how long it's
+kept once released). `--branch` and `--all-branches` send more of the clone's branches. With
+`--detach`, `yard` makes the task and stops; `yard task ID --follow` follows it later, and exits as
+`run` does. Give `--id` to make a retry safe: the same ID is the same task, until its record goes (7
+days after it ends, by default). A retry makes and pushes nothing: it follows the task as it is, or,
+once it has ended, shows that result and exits by it. With `--fetch`, 0 means its commits are in
+your repository: when they can't come back, the exit is 1. To run the prompt again, use another ID.
 
 On the fake, a task's agent does what its control surface says, so here it's moved by hand:
 
@@ -172,8 +172,9 @@ alone; the commits arrive on `yard/<id>`. [Tasks](tasks.md) says what a task pro
 | `yard logs NAME [--container C]` | A container's log |
 | `yard egress NAME` | What the sandbox reached through the egress proxy, and what it was refused |
 
-`attach`, `rex`, `screen`, `say` and `logs` need the `attach` scope; `egress` needs `read`. The
-first four go through the gateway, which wakes a paused sandbox; `logs` reads the pod there is,
+`attach`, `rex`, `screen`, `say` and `logs` need the `attach` scope; `egress` needs `read`. `attach`
+and `rex` go through the gateway to Rex, which wakes a paused sandbox. `screen` and `say` go to
+deckhand, which answers only a `ready` sandbox (409 otherwise), and `logs` reads the pod there is,
 and says so when there's none.
 
 ## Output and exit codes

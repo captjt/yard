@@ -1,11 +1,11 @@
 # Yard POC (local)
 
-Rex servers as Kubernetes sandboxes, on this Mac, in a throwaway kind cluster. Built 10 Dec 2026
-to prove the plan (a planning page kept out of the repository) locally.
+Rex servers as Kubernetes sandboxes, on one Mac, in a throwaway kind cluster. Built 10 Dec 2026
+to prove the plan locally.
 
 Its gateway, idle controller, warm pool and command line have since been replaced by
-`yard-controller`, which serves Yard's API (v0) on the same kind cluster: the README's "Yard on
-Kubernetes" and "A local cluster" describe what runs now. This page is the record of what the
+`yard-controller`, which serves Yard's API (v0) on the same kind cluster: [the README](../README.md)
+and [the quickstart](quickstart.md) describe what runs now. This page is the record of what the
 proof of concept proved and taught; names below (`sb1`, `yard-gw`, `scripts/yard repo-in`, the
 warm pool) are of the POC, and are gone.
 
@@ -38,7 +38,8 @@ warm pool) are of the POC, and are gone.
   must read the screen or the program status before typing, and the image should pre-seed Claude
   Code's settings so first-run and promo screens don't appear.
 - **First run needs onboarding**: theme, login method, the sign-in code, security notes, folder
-  trust. Each sandbox signed in separately; Phase 1's LLM gateway token removes all of it.
+  trust. Each sandbox signed in separately. In Yard, the image settles the first-run screens, and a
+  model token in the sandbox's `token` slot takes the place of signing in.
 - **gVisor's newer releases ship a `gvisor-bin/` folder** (the sentry and helpers) that must sit
   next to `runsc`; installing `runsc` alone fails with `gvisor_sentry not usable`.
 - **gVisor overhead is real for file-heavy work**: 4,000 small files plus a 200-file git commit

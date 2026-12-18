@@ -344,13 +344,15 @@ The rules:
   `too_large`. Going in, a `Content-Length` over the cap is refused before the body is read; a
   bundle sent without one is cut off at the cap. Coming out, it's refused before its first byte.
 - **Activity.** Putting a repository in is activity: it keeps a sandbox up. Reading a bundle isn't.
-  A pause waits for a bundle on its way in or out, for 15 minutes at most.
+  An idle pause waits for a bundle on its way in or out, for 15 minutes at most; a pause someone
+  asks for doesn't.
 - **An ID used again** (once the earlier task's record is gone) gets a fresh `yard/<id>` and
   worktree: the earlier commits on them are gone. Take a task's commits while its record is kept.
 
 ## How long a task is kept
 
-A finished task's record is kept **7 days** after it finished, then removed; its ID is free again,
+A finished task's record is kept **7 days** after it finished (the operator's
+`YARD_TASK_RETENTION`; 10 minutes on the local kind cluster), then removed; its ID is free again,
 and its bundle route answers 404. A task that hasn't finished is kept as long as it takes. The
 branch stays in the sandbox until a new task with the same ID replaces it, or the sandbox is
 deleted.

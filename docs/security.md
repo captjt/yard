@@ -14,6 +14,7 @@ To report a problem in Yard's security, see [`SECURITY.md`](../SECURITY.md).
 - [The gateway](#the-gateway)
 - [deckhand](#deckhand)
 - [Repositories and bundles](#repositories-and-bundles)
+- [What `yard` prints](#what-yard-prints)
 - [What Yard keeps, and where](#what-yard-keeps-and-where)
 - [What isn't protected](#what-isnt-protected)
 - [What hasn't been tested](#what-hasnt-been-tested)
@@ -83,7 +84,8 @@ that tenant's. Another tenant's sandbox or task answers 404, as one that doesn't
 through the API and the gateway. Each tenant's network policies keep its sandboxes from reaching
 any other pod.
 
-The controller's only access across the cluster is reading `YardTemplate`s and `YardTenant`s; the
+The controller's only access across the cluster is reading `YardTemplate`s and `YardTenant`s, and
+its own four CRDs by name, to tell they're its version's; the
 egress proxy's, reading `YardTenant`s. Each tenant's namespace gives them a Role of its own: the
 controller manages its records, `Sandbox` objects, volumes, Secrets and network policies there,
 and reads its pods and their logs; the proxy only reads its pods. In Yard's own namespace the
