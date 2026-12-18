@@ -2,6 +2,9 @@
   "apiVersion": "apiextensions.k8s.io/v1",
   "kind": "CustomResourceDefinition",
   "metadata": {
+    "annotations": {
+      "yard.dev/schema": "e4e753d1372c5a7bd80f58516b2a769af37316cf8e14fc1545386979b80524a0"
+    },
     "name": "yardsandboxes.yard.dev"
   },
   "spec": {

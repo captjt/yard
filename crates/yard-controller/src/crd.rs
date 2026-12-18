@@ -578,16 +578,40 @@ fn task_crd() -> CustomResourceDefinition {
     )
 }
 
+/// On each definition: the SHA-256 of its spec, so the controller can tell its own from another
+/// version's.
+pub const SCHEMA_ANNOTATION: &str = "yard.dev/schema";
+
 /// Every definition, as a `List`: the chart's `crds/` folder holds each in a file of its own.
 pub fn crds() -> serde_json::Value {
+    use sha2::{Digest as _, Sha256};
     let items = [YardTemplate::crd(), YardTenant::crd(), sandbox_crd(), task_crd()];
     let mut list = serde_json::json!({"apiVersion": "v1", "kind": "List", "items": items});
     for crd in list["items"].as_array_mut().into_iter().flatten() {
         for version in crd["spec"]["versions"].as_array_mut().into_iter().flatten() {
             for_kubernetes(&mut version["schema"]);
         }
+        let hash: String = Sha256::digest(serde_json::to_vec(&crd["spec"]).expect("a spec serializes")).iter().map(|b| format!("{b:02x}")).collect();
+        crd["metadata"]["annotations"] = serde_json::json!({ SCHEMA_ANNOTATION: hash });
     }
     list
+}
+
+/// What's wrong with the definitions installed, for this controller: each one missing, or
+/// another version's. Empty when they're all its own.
+pub async fn stale(client: &kube::Client) -> kube::Result<Vec<String>> {
+    let api: kube::Api<CustomResourceDefinition> = kube::Api::all(client.clone());
+    let mut out = vec![];
+    for crd in crds()["items"].as_array().into_iter().flatten() {
+        let name = crd["metadata"]["name"].as_str().unwrap_or_default();
+        let want = crd["metadata"]["annotations"][SCHEMA_ANNOTATION].as_str();
+        match api.get_opt(name).await? {
+            None => out.push(format!("{name} isn't installed")),
+            Some(have) if have.metadata.annotations.as_ref().and_then(|a| a.get(SCHEMA_ANNOTATION)).map(String::as_str) != want => out.push(format!("{name} is another version's")),
+            Some(_) => {}
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -621,6 +645,17 @@ mod tests {
             })
             .collect();
         assert!(have == want, "charts/yard/crds/ differs from the types: run UPDATE_CRDS=1 cargo test -p yard-controller crds");
+    }
+
+    #[test]
+    fn each_definition_carries_its_specs_hash() {
+        let list = crds();
+        let items = list["items"].as_array().unwrap();
+        let hashes: std::collections::BTreeSet<&str> = items.iter().map(|c| c["metadata"]["annotations"][SCHEMA_ANNOTATION].as_str().unwrap()).collect();
+        assert_eq!(hashes.len(), items.len(), "one each, all different");
+        assert!(hashes.iter().all(|h| h.len() == 64));
+        // The same types, the same hashes: a controller rebuilt from one version knows its own.
+        assert_eq!(crds(), list);
     }
 
     #[test]

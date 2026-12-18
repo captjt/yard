@@ -38,7 +38,7 @@ mod timers;
 mod token;
 mod watch;
 
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context as _, bail};
 use axum::{Router, routing::get};
@@ -92,10 +92,57 @@ async fn stopped() {
     tokio::select! { _ = term.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
 }
 
+/// Waits until the CRDs installed are this controller's own. Until then it isn't ready: every
+/// request, `/healthz` among them, answers 503 saying what's wrong and how to put it right. A
+/// controller that can't read them says so, and goes on.
+async fn crds_current(client: &kube::Client, listen: std::net::SocketAddr) -> anyhow::Result<()> {
+    let version = env!("CARGO_PKG_VERSION");
+    let stale = match crd::stale(client).await {
+        Ok(s) if s.is_empty() => return Ok(()),
+        Ok(s) => s,
+        Err(e) => {
+            log("crds not checked", json!({"error": e.to_string()}));
+            return Ok(());
+        }
+    };
+    let why = |stale: &[String]| {
+        format!(
+            "the CRDs installed aren't yard-controller {version}'s ({}): apply crds.yaml from Yard {version}'s release with kubectl apply --server-side -f crds.yaml",
+            stale.join("; ")
+        )
+    };
+    let said = Arc::new(std::sync::Mutex::new(why(&stale)));
+    log("crds out of date", json!({"why": *said.lock().expect("why")}));
+    let listener = tokio::net::TcpListener::bind(listen).await.with_context(|| format!("listening on {listen}"))?;
+    let answer = said.clone();
+    let not_ready = Router::new().fallback(move || {
+        let why = answer.lock().expect("why").clone();
+        async move { (axum::http::StatusCode::SERVICE_UNAVAILABLE, format!("{why}\n")) }
+    });
+    let (stop, stopping) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move { axum::serve(listener, not_ready).with_graceful_shutdown(async { _ = stopping.await }).await });
+    loop {
+        tokio::select! {
+            _ = stopped() => std::process::exit(0),
+            _ = tokio::time::sleep(Duration::from_secs(15)) => {}
+        }
+        match crd::stale(client).await {
+            Ok(s) if s.is_empty() => break,
+            Ok(s) => *said.lock().expect("why") = why(&s),
+            Err(e) => log("crds not checked", json!({"error": e.to_string()})),
+        }
+    }
+    _ = stop.send(());
+    _ = server.await;
+    log("crds current", json!({"version": version}));
+    Ok(())
+}
+
 async fn serve() -> anyhow::Result<()> {
     let cfg = config()?;
     objects::offer_gvisor(Some(env("YARD_GVISOR_RUNTIME_CLASS", "gvisor")).filter(|c| !c.is_empty()));
     let client = kube::Client::try_default().await.context("reaching Kubernetes")?;
+    crds_current(&client, cfg.listen).await?;
     lease::hold(client.clone(), &cfg.namespace, &cfg.holder).await?;
     let listen = cfg.listen;
     let ctl = watch::load(client, cfg).await?;
