@@ -1,0 +1,150 @@
+<!doctype html>
+<!-- The GitHub social preview card. Render it to social-preview.png (1280x640) with a headless
+     Chromium:
+       chrome-headless-shell --screenshot=docs/assets/social-preview.png \
+         --window-size=1280,640 --hide-scrollbars docs/assets/social-preview.html
+     The terminal shows the README's first task, as that run printed it. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root {
+    --bg: #0a0c10;
+    --text: #f0f3f6;
+    --muted: #9198a1;
+    --line: rgba(255, 255, 255, 0.09);
+    --teal: #2dd4bf;
+    --blue: #4493f8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1280px; height: 640px; overflow: hidden; }
+  body {
+    background:
+      radial-gradient(640px 520px at 1000px 360px, rgba(45, 212, 191, 0.14), transparent 70%),
+      radial-gradient(560px 420px at 120px 40px, rgba(68, 147, 248, 0.12), transparent 70%),
+      var(--bg);
+    color: var(--text);
+    font-family: -apple-system, system-ui, "Helvetica Neue", sans-serif;
+    position: relative;
+  }
+  /* A faint dot grid, fading out toward the terminal. */
+  body::before {
+    content: "";
+    position: absolute; inset: 0;
+    background-image: radial-gradient(rgba(255, 255, 255, 0.07) 1px, transparent 1px);
+    background-size: 24px 24px;
+    -webkit-mask-image: linear-gradient(90deg, #000 0%, rgba(0, 0, 0, 0.5) 50%, transparent 75%);
+    mask-image: linear-gradient(90deg, #000 0%, rgba(0, 0, 0, 0.5) 50%, transparent 75%);
+  }
+  .copy {
+    position: absolute; left: 76px; top: 0; bottom: 0; width: 600px;
+    display: flex; flex-direction: column; justify-content: center; gap: 26px;
+  }
+  .eyebrow {
+    align-self: flex-start;
+    font: 600 15px/1 ui-monospace, "SF Mono", Menlo, monospace;
+    letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--teal);
+    padding: 8px 12px; border-radius: 999px;
+    border: 1px solid rgba(45, 212, 191, 0.35);
+    background: rgba(45, 212, 191, 0.08);
+  }
+  h1 {
+    display: flex; align-items: center; gap: 22px;
+    font-size: 96px; line-height: 0.95; font-weight: 750; letter-spacing: -0.035em;
+  }
+  h1 svg { flex: none; }
+  .tagline {
+    font-size: 28px; line-height: 1.32; color: #c5ccd4; letter-spacing: -0.01em;
+    max-width: 580px; text-wrap: balance;
+  }
+  .flow { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+  .step {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 16px; font-weight: 550; color: var(--text);
+    padding: 9px 12px 9px 10px; border-radius: 10px;
+    border: 1px solid var(--line); background: rgba(255, 255, 255, 0.04);
+    white-space: nowrap;
+  }
+  .step b {
+    display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%;
+    font: 700 12px/1 ui-monospace, "SF Mono", Menlo, monospace;
+    background: rgba(255, 255, 255, 0.1); color: var(--muted);
+  }
+  .step.out b { background: var(--teal); color: #03201c; }
+  .arrow { color: #4d545c; font-size: 16px; }
+  .url {
+    position: absolute; left: 76px; bottom: 44px;
+    font: 500 17px/1 ui-monospace, "SF Mono", Menlo, monospace; color: var(--muted);
+  }
+  /* The terminal runs off the right edge, as a window would. */
+  .term {
+    position: absolute; left: 740px; top: 92px; width: 760px;
+    border-radius: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: #0d1117;
+    box-shadow:
+      0 0 0 1px rgba(0, 0, 0, 0.6),
+      0 30px 80px rgba(0, 0, 0, 0.65),
+      0 8px 24px rgba(0, 0, 0, 0.4);
+    overflow: hidden;
+  }
+  .bar {
+    display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px;
+    border-bottom: 1px solid var(--line); background: rgba(255, 255, 255, 0.03);
+  }
+  .bar i { width: 11px; height: 11px; border-radius: 50%; background: #30363d; }
+  .bar span {
+    margin-left: 10px;
+    font: 500 13px/1 ui-monospace, "SF Mono", Menlo, monospace; color: var(--muted);
+  }
+  pre {
+    padding: 20px 22px 24px;
+    font: 500 15.5px/1.72 ui-monospace, "SF Mono", Menlo, monospace;
+    color: #c9d1d9; white-space: pre;
+  }
+  .p { color: #6e7681; }      /* the prompt */
+  .c { color: var(--text); }  /* what was typed */
+  .s { color: #79a8f2; }      /* the sandbox's lines */
+  .t { color: var(--teal); }  /* the task's lines */
+  .ok { color: #56d364; font-weight: 650; }
+  .dim { color: #6e7681; }
+</style>
+</head>
+<body>
+  <div class="copy">
+    <span class="eyebrow">Sandboxes for coding agents</span>
+    <h1>
+      <svg width="78" height="78" viewBox="0 0 32 32" aria-hidden="true"><rect x="4" y="4" width="24" height="24" rx="6" fill="none" stroke="#2dd4bf" stroke-width="3"/><rect x="10.5" y="10.5" width="4.6" height="4.6" rx="1.2" fill="#2dd4bf"/><rect x="16.9" y="10.5" width="4.6" height="4.6" rx="1.2" fill="#2dd4bf" opacity="0.4"/><rect x="10.5" y="16.9" width="4.6" height="4.6" rx="1.2" fill="#2dd4bf" opacity="0.4"/><rect x="16.9" y="16.9" width="4.6" height="4.6" rx="1.2" fill="#2dd4bf" opacity="0.4"/></svg>
+      Yard
+    </h1>
+    <p class="tagline">Give an agent a prompt and a repository. It works in a sandbox of its own on Kubernetes, and its commits come back as a branch.</p>
+    <div class="flow">
+      <span class="step"><b>1</b>A prompt and a repo</span>
+      <span class="arrow">→</span>
+      <span class="step"><b>2</b>Its own pod, in Rex</span>
+      <span class="arrow">→</span>
+      <span class="step out"><b>✓</b>A branch back</span>
+    </div>
+  </div>
+  <div class="url">github.com/captjt/yard</div>
+  <div class="term">
+    <div class="bar"><i></i><i></i><i></i><span>yard run</span></div>
+<pre><span class="p">$</span> <span class="c">yard run 'Make a commit.' --template small \</span>
+<span class="c">    --sandbox second --repo . --id hello --fetch</span>
+<span class="s">second:</span> made from small
+<span class="s">second:</span> queued (position 1 in line for small): the repository goes in once it has a place
+<span class="s">second:</span> starting
+<span class="s">second:</span> pushing ~/src/yard/.tmp/demo as demo: main (1 KiB)
+<span class="s">second:</span> cloned ~/work/demo (1 KiB, 2 refs)
+<span class="t">hello:</span> made, for scripted in second
+<span class="t">hello:</span> starting (sandbox second is ready)
+<span class="t">hello:</span> delivered to scripted in second
+<span class="t">hello:</span> working
+<span class="t">hello:</span> <span class="ok">done in 11.5s</span>
+<span class="t">hello:</span> its commits are on yard/hello in ~/src/yard/.tmp/demo
+<span class="p">$</span> <span class="c">git log --oneline yard/hello</span>
+<span class="dim">aa6ee7d</span> scripted: an empty commit</pre>
+  </div>
+</body>
+</html>
