@@ -93,7 +93,7 @@ wait_for() {
 	return 1
 }
 
-phase() { "$YARD" get "$1" -o json 2>/dev/null | jq -r .phase; } # SANDBOX
+phase() { "$YARD" get "$1" -o json 2>"$(err phase)" | jq -r .phase; } # SANDBOX: its errors in phase.err
 
 # The check's own Rex session in a sandbox, made once, for the commands it runs there.
 session() { # SANDBOX
@@ -102,27 +102,65 @@ session() { # SANDBOX
 	"$YARD" rex "$1" new yard-check >"$SCRATCH/in_rex.out" 2>&1 && SESSIONS="$SESSIONS $1"
 }
 # in_rex SANDBOX COMMAND…: COMMAND in a new block of the sandbox's Rex, through yard rex; its
-# exit status returned. Its output stays in that block.
+# exit status returned. A block's output stays in the sandbox, and the block closes with its
+# command: so COMMAND's output goes to a file of its own there, and when COMMAND fails, the file is
+# read back into in_rex.out (said), which a failed step shows.
+IN_REX=0
 in_rex() {
-	local sb=$1
+	local sb=$1 f code
 	shift
-	session "$sb" && "$YARD" rex "$sb" run -s yard-check --focus=false --wait -- "$@" >"$SCRATCH/in_rex.out" 2>&1
+	IN_REX=$((IN_REX + 1))
+	f=".yard-check-$RUN-$IN_REX.out" # under the sandbox's HOME
+	session "$sb" || return
+	# shellcheck disable=SC2016 # $HOME and $1 are the sandbox shell's
+	"$YARD" rex "$sb" run -s yard-check --focus=false --wait -- sh -c 'f="$HOME/$1"; shift; "$@" >"$f" 2>&1' sh "$f" "$@" >"$SCRATCH/in_rex.out" 2>&1 && return 0
+	code=$?
+	said "$sb" "$f"
+	return "$code"
+}
+# said SANDBOX FILE: FILE (under the sandbox's HOME) added to in_rex.out. It's printed in a block
+# that stays 20 s, and that block's screen is read with rex capture: as text, the screen as
+# rendered, so no escape sequence comes through.
+said() {
+	local block i
+	echo "-- what it said in the sandbox:" >>"$SCRATCH/in_rex.out"
+	# shellcheck disable=SC2016 # $HOME and $1 are the sandbox shell's
+	block=$("$YARD" rex "$1" run -s yard-check --focus=false -- sh -c 'echo "-- said --"; cat "$HOME/$1"; echo "-- end --"; sleep 20' sh "$2" 2>"$(err said)" |
+		grep -oE 'block:[0-9a-f-]+' | head -1)
+	for ((i = 0; i < 20 && ${#block} > 0; i++)); do
+		"$YARD" rex "$1" capture -b "$block" --trim >"$(out said)" 2>"$(err said)" && grep -qx -- '-- end --' "$(out said)" && break
+		sleep 0.5
+	done
+	if [[ -n $block && $i -lt 20 ]]; then
+		sed -n '/^-- said --$/,/^-- end --$/p' "$(out said)" | sed '1d;$d' >>"$SCRATCH/in_rex.out"
+	else
+		echo "   (it couldn't be read back)" >>"$SCRATCH/in_rex.out"
+		cat "$(err said)" >>"$SCRATCH/in_rex.out"
+	fi
 }
 # agent SANDBOX TASK STEP: the task's scripted agent takes STEP (working, idle, error, commit).
 agent() {
 	if [[ -n $FAKE ]]; then
 		[[ $3 == commit ]] && return 0 # the fake's agent makes no commits
-		curl -fsS -o /dev/null -X POST -H 'Content-Type: application/json' -d "{\"step\":\"$3\"}" "$FAKE/control/tenants/yard/tasks/$2/agent"
+		curl -sS --fail-with-body -X POST -H 'Content-Type: application/json' -d "{\"step\":\"$3\"}" "$FAKE/control/tenants/yard/tasks/$2/agent" >"$SCRATCH/in_rex.out" 2>&1
 		return
 	fi
 	in_rex "$1" scripted ctl "$2" "$3"
 }
 
+# Deletes what the check made. One it can't delete is named, with what yard said, and the check
+# fails: it would be left on the cluster. One never made (the run stopped before) is fine.
 cleanup() {
-	local p s
+	local p s left=0
 	for p in ${PIDS[@]+"${PIDS[@]}"}; do kill -INT "$p" 2>/dev/null; done
-	for s in ${MADE[@]+"${MADE[@]}"}; do "$YARD" rm "$s" --delete >/dev/null 2>&1; done
+	for s in ${MADE[@]+"${MADE[@]}"}; do
+		"$YARD" rm "$s" --delete >"$SCRATCH/cleanup.out" 2>&1 || grep -qF "(not_found)" "$SCRATCH/cleanup.out" && continue
+		echo "check-cli: $s may be left behind; yard rm $s --delete said:"
+		sed 's/^/      | /' "$SCRATCH/cleanup.out"
+		left=1
+	done
 	rm -rf "$SCRATCH"
+	[[ $left == 0 ]] || exit 1
 }
 
 # ---------------------------------------------------------------- steps
@@ -150,7 +188,7 @@ step_up() {
 	# basic pauses a sandbox after 2m idle, and this one waits untouched while the queued run goes
 	# through two other sandboxes: a longer idle keeps its pod for the steps after (logs needs one).
 	yo up up "$SB" --template basic --idle 30m --timeout 3m || fail up "exit $?" "$(err up)"
-	[[ $(phase "$SB") == ready ]] || fail up "$SB isn't ready" "$(err up)"
+	[[ $(phase "$SB") == ready ]] || fail up "$SB isn't ready" "$(err up)" "$(err phase)"
 	pass up "$SB from basic, $(grep -o 'ready in .*' "$(err up)")"
 }
 
@@ -180,9 +218,9 @@ step_queue() {
 step_repo() {
 	local p code tip
 	REPO="$SCRATCH/app"
-	mkdir -p "$REPO" && git -C "$REPO" init -q -b main && git -C "$REPO" config user.email check@example.com &&
+	{ mkdir -p "$REPO" && git -C "$REPO" init -q -b main && git -C "$REPO" config user.email check@example.com &&
 		git -C "$REPO" config user.name check && echo hello >"$REPO/a.txt" && git -C "$REPO" add a.txt &&
-		git -C "$REPO" commit -q -m first && git -C "$REPO" branch kept-here || fail push "can't make a repository to push"
+		git -C "$REPO" commit -q -m first && git -C "$REPO" branch kept-here; } 2>"$(err git)" || fail push "can't make a repository to push" "$(err git)"
 	bg run2 run "Make a commit." --sandbox "$SB" --repo "$REPO" --id "$T2" --fetch --timeout 5m
 	p=$LAST
 	wait_for "$(err run2)" "$T2: delivered" 120 "$p" || fail push "never saw $T2 delivered" "$(err run2)"
@@ -306,13 +344,13 @@ step_attach_rex() {
 }
 
 step_lifecycle() {
-	yo pause pause "$SB" && [[ $(phase "$SB") == paused ]] || fail pause "$SB isn't paused" "$(err pause)" "$(out pause)"
+	yo pause pause "$SB" && [[ $(phase "$SB") == paused ]] || fail pause "$SB isn't paused" "$(err pause)" "$(out pause)" "$(err phase)"
 	pass pause "$SB"
-	yo resume resume "$SB" --wait --timeout 3m && [[ $(phase "$SB") == ready ]] || fail resume "$SB isn't ready again" "$(err resume)"
+	yo resume resume "$SB" --wait --timeout 3m && [[ $(phase "$SB") == ready ]] || fail resume "$SB isn't ready again" "$(err resume)" "$(err phase)"
 	pass resume "$SB, $(grep -o 'ready in .*' "$(err resume)")"
-	yo keep rm "$SB" --keep && [[ $(phase "$SB") == released ]] || fail rm "--keep: $SB isn't released" "$(err keep)"
+	yo keep rm "$SB" --keep && [[ $(phase "$SB") == released ]] || fail rm "--keep: $SB isn't released" "$(err keep)" "$(err phase)"
 	local gone
-	yo delete rm "$SB" --delete && gone=$(phase "$SB") && [[ -z $gone || $gone == deleted ]] || fail rm "--delete: $SB isn't deleted" "$(err delete)"
+	yo delete rm "$SB" --delete && gone=$(phase "$SB") && [[ -z $gone || $gone == deleted ]] || fail rm "--delete: $SB isn't deleted" "$(err delete)" "$(err phase)"
 	pass rm "$SB released, then deleted"
 }
 
