@@ -18,6 +18,10 @@
 //! | `YARD_DECKHAND_IMAGE` | `yard-base:dev` | deckhand's image, added to every sandbox |
 //! | `YARD_DECKHAND_PULL_POLICY` | (Kubernetes') | |
 //! | `YARD_EGRESS_PROXY` | `http://yard-egress.<namespace>.svc.cluster.local:3128` | Every container's way out; empty for none |
+//! | `YARD_GVISOR_RUNTIME_CLASS` | `gvisor` | The `RuntimeClass` for gVisor; empty when the cluster has none, and templates that need it are left out |
+//! | `YARD_SANDBOX_NODE_SELECTOR` | `{}` | Node labels every sandbox's pod must match, as a JSON object, beside the CPU its template names |
+//! | `YARD_SANDBOX_TOLERATIONS` | `[]` | Taints sandboxes tolerate, as a JSON list of Kubernetes tolerations |
+//! | `YARD_SANDBOX_IMAGE_PULL_SECRETS` | (none) | Secrets, by name and comma separated, each tenant's namespace holds for pulling sandbox images |
 //! | `POD_NAME` | the host name | Who holds the Lease |
 
 mod api;
@@ -74,6 +78,9 @@ fn config() -> anyhow::Result<Config> {
             deckhand_image: env("YARD_DECKHAND_IMAGE", "yard-base:dev"),
             deckhand_pull_policy: std::env::var("YARD_DECKHAND_PULL_POLICY").ok().filter(|v| !v.is_empty()),
             egress_proxy: env("YARD_EGRESS_PROXY", &format!("http://yard-egress.{namespace}.svc.cluster.local:3128")),
+            node_selector: serde_json::from_str(&env("YARD_SANDBOX_NODE_SELECTOR", "{}")).context("YARD_SANDBOX_NODE_SELECTOR: a JSON object of label values")?,
+            tolerations: serde_json::from_str(&env("YARD_SANDBOX_TOLERATIONS", "[]")).context("YARD_SANDBOX_TOLERATIONS: a JSON list of tolerations")?,
+            image_pull_secrets: env("YARD_SANDBOX_IMAGE_PULL_SECRETS", "").split(',').map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).collect(),
         },
         holder: std::env::var("POD_NAME").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| env("HOSTNAME", "yard-controller")),
         namespace,
@@ -87,6 +94,7 @@ async fn stopped() {
 
 async fn serve() -> anyhow::Result<()> {
     let cfg = config()?;
+    objects::offer_gvisor(Some(env("YARD_GVISOR_RUNTIME_CLASS", "gvisor")).filter(|c| !c.is_empty()));
     let client = kube::Client::try_default().await.context("reaching Kubernetes")?;
     lease::hold(client.clone(), &cfg.namespace, &cfg.holder).await?;
     let listen = cfg.listen;

@@ -214,6 +214,12 @@ impl YardTemplateSpec {
         if self.isolation == Isolation::Microvm {
             return Some("isolation microvm isn't offered on this cluster".into());
         }
+        if self.isolation == Isolation::Gvisor && crate::objects::gvisor_runtime_class().is_none() {
+            return Some("isolation gvisor isn't offered on this cluster".into());
+        }
+        if !["amd64", "arm64"].contains(&self.capabilities.arch.as_str()) {
+            return Some(format!("arch {} isn't amd64 or arm64", self.capabilities.arch));
+        }
         if !self.containers.iter().any(|c| c.name == "rex") {
             return Some("it has no container named rex".into());
         }
@@ -630,5 +636,8 @@ mod tests {
         assert!(with(serde_json::json!({"containers": [{"name": "agent", "image": "x"}]})).unwrap().contains("rex"));
         assert!(with(serde_json::json!({"containers": [{"name": "rex", "image": "x"}, {"name": "deckhand", "image": "x"}]})).is_some());
         assert!(with(serde_json::json!({"containers": [{"name": "rex", "image": "x"}], "files": [{"key": "k", "containers": ["nope"]}]})).is_some());
+        let rex = serde_json::json!([{"name": "rex", "image": "x"}]);
+        assert!(with(serde_json::json!({"containers": rex, "capabilities": {"os": "linux", "arch": "x86_64"}})).unwrap().contains("arch x86_64"));
+        assert_eq!(with(serde_json::json!({"containers": rex, "capabilities": {"os": "linux", "arch": "amd64"}})), None);
     }
 }
