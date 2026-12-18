@@ -183,15 +183,18 @@ What it doesn't clean: `-o json` (the API's bytes as they came), `yard logs --ra
 | A token | Only the file it was minted into; Yard keeps its SHA-256, in a Secret in Yard's namespace | The file's owner |
 | A sandbox's files | A Secret in the tenant's namespace (`yard-files.<name>`), and the pod's mount | Whoever can read Secrets there; the containers the slots name |
 | Labels, annotations, env, the spec | The `YardSandbox` in the tenant's namespace | Whoever can read it in Kubernetes; `read` tokens |
-| A task's prompt | The `YardTask` in the tenant's namespace, until 7 days after it finished | The same |
+| A task's prompt | The `YardTask` in the tenant's namespace, until 7 days after it finished, or until an operator deletes it | The same |
 | Conversations, code, Rex's sessions | The sandbox's volume | Anyone with `attach` or `manage` on the sandbox, and whoever can read the volume |
-| What Rex and deckhand log | The pod's log, while the pod is there | `attach` tokens; whoever can read pod logs there |
+| What Rex logs: failed requests and warnings; at `info` or `debug`, which only a template sets, each request's method, session and block, outcome and time, and a session's label (a task's ID). Never a request's arguments: nothing typed, pasted, or sent through `attach` | The `rex` container's log, while the pod is there | `attach` tokens (`yard logs`); whoever can read pod logs there |
+| What deckhand logs: tasks, repositories by name and size, the Rex it found; when something goes wrong, git's or Rex's own words, and a dialog's title from the agent's screen. Never a prompt | The `deckhand` container's log, while the pod is there | The same |
 | Where a sandbox reached, and was refused | The egress proxy's log: host, port, bytes, never a path | `read` tokens; whoever can read pod logs in Yard's namespace |
 
 Yard encrypts none of this itself: at rest it's as safe as the cluster's etcd and storage. Yard
 puts no tokens, no file contents and no prompts in its logs. That was checked on the local cluster
 by searching the controller's and the proxy's logs, every `YardSandbox`, and every Kubernetes event
-for the tokens, their secrets, the files' contents and `Bearer`.
+for the tokens, their secrets, the files' contents and `Bearer`; and by searching every `rex`
+container's log from a full run with Rex at `info` for the prompts the tests typed, which aren't
+there.
 
 ## What isn't protected
 
