@@ -644,7 +644,7 @@ impl Tenant {
                 }
                 Phase::Ready => {
                     let tasks: Vec<&Tsk> = self.tasks.values().filter(|t| t.spec.sandbox == s.name && t.sandbox_uid == s.uid).collect();
-                    let held = tasks.iter().any(|t| matches!(t.phase, TaskPhase::Delivered | TaskPhase::Working));
+                    let held = tasks.iter().any(|t| matches!(t.phase, TaskPhase::Queued | TaskPhase::Starting | TaskPhase::Delivered | TaskPhase::Working));
                     let waiting = tasks.iter().any(|t| t.phase == TaskPhase::Waiting);
                     let after = if waiting { idle.waiting_after } else { idle.after };
                     if !held && let Some(d) = after.duration() {
@@ -968,6 +968,9 @@ impl Tenant {
             bundle: None,
         };
         self.tasks.insert(id.clone(), task);
+        // Work given to it: activity.
+        let name = self.tasks[id].spec.sandbox.clone();
+        self.sbx(&name).last_activity = now;
         self.emit_task(id, now);
         Ok((true, self.task(id)?))
     }

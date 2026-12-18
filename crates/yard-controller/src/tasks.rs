@@ -90,11 +90,13 @@ impl TenantState {
             .collect()
     }
 
-    /// Whether a task holds the sandbox awake (one `delivered` or `working`), and whether one waits.
+    /// Whether a task holds the sandbox awake (one not yet delivered, `delivered` or `working`),
+    /// and whether one waits.
     pub fn task_hold(&self, name: &SandboxName) -> (bool, bool) {
         let Some(uid) = self.records.get(name).map(|r| &r.status.uid) else { return (false, false) };
         let mine = || self.tasks.values().filter(|t| &t.spec.sandbox == name && &t.status.sandbox_uid == uid);
-        (mine().any(|t| matches!(t.status.phase, TaskPhase::Delivered | TaskPhase::Working)), mine().any(|t| t.status.phase == TaskPhase::Waiting))
+        let held = |t: &YardTask| matches!(t.status.phase, TaskPhase::Queued | TaskPhase::Starting | TaskPhase::Delivered | TaskPhase::Working);
+        (mine().any(held), mine().any(|t| t.status.phase == TaskPhase::Waiting))
     }
 }
 
@@ -265,8 +267,10 @@ impl Tx<'_> {
             Phase::Released | Phase::Failed => self.admit_or_queue(name, SandboxEventType::Resumed, SandboxEventType::Resumed, reasons::RESUMED),
             _ => {}
         }
-        let s = &self.get(name).expect("there").status;
         let now = self.now;
+        // Work given to it: activity, as an agent's move is.
+        self.saw_activity(name, now);
+        let s = &self.get(name).expect("there").status;
         let (phase, reason) = match s.phase {
             Phase::Queued => (TaskPhase::Queued, None),
             // A resume its template refused: the task fails with it.
@@ -405,6 +409,50 @@ impl Tx<'_> {
             // Not through the API (which marks it before deckhand hears): canceled in the sandbox.
             State::Canceled => self.finish_task(id, TaskPhase::Canceled, task_reasons::EXTERNAL, message.or_else(|| Some("canceled in its sandbox, not through the API".into()))),
         }
+    }
+
+    /// Puts right what a commit stopped part way can leave (it writes one record at a time, and
+    /// stops at the first it can't): each tick, under the lock, so at load too. What it did.
+    /// - An unfinished task whose sandbox is gone (deleted, or another by its name) fails with
+    ///   it; one whose sandbox failed, likewise.
+    /// - One `delivered` or `working` where there's no pod was cut off.
+    /// - One `waiting` from an earlier pod, in a sandbox ready since without settling it, was cut
+    ///   off: nothing asked whether its agent came back.
+    /// - One not yet delivered, in a sandbox paused for idleness, resumes it.
+    pub fn repair_tasks(&mut self) -> Vec<(TaskId, &'static str)> {
+        let mut done = vec![];
+        let ids: Vec<TaskId> = self.st.tasks.keys().cloned().collect();
+        for id in ids {
+            let Some(t) = self.task_get(&id).filter(|t| !t.status.phase.is_finished()) else { continue };
+            let (name, phase, generation) = (t.spec.sandbox.clone(), t.status.phase, t.status.generation);
+            let Some(s) = self.get(&name).filter(|s| s.status.uid == t.status.sandbox_uid && s.status.phase != Phase::Deleted) else {
+                self.finish_task(&id, TaskPhase::Failed, task_reasons::SANDBOX_DELETED, None);
+                done.push((id, "its sandbox is gone"));
+                continue;
+            };
+            let s = &s.status;
+            match phase {
+                _ if s.phase == Phase::Failed => {
+                    self.finish_task(&id, TaskPhase::Failed, task_reasons::SANDBOX_FAILED, None);
+                    done.push((id, "its sandbox failed"));
+                }
+                TaskPhase::Delivered | TaskPhase::Working if !s.phase.has_pod() => {
+                    self.finish_task(&id, TaskPhase::Failed, task_reasons::INTERRUPTED, None);
+                    done.push((id, "its sandbox has no pod"));
+                }
+                TaskPhase::Waiting if s.phase == Phase::Ready && generation != Some(s.generation) => {
+                    let why = "it was waiting in an earlier pod, and nothing asked whether its agent came back".to_string();
+                    self.finish_task(&id, TaskPhase::Failed, task_reasons::INTERRUPTED, Some(why));
+                    done.push((id, "it wasn't settled in its sandbox's new pod"));
+                }
+                TaskPhase::Queued | TaskPhase::Starting if s.phase == Phase::Paused && s.reason.as_deref() == Some(reasons::IDLE) => {
+                    self.start(&name, SandboxEventType::Resumed, reasons::RESUMED);
+                    done.push((id, "its sandbox was paused for idleness before it was delivered"));
+                }
+                _ => {}
+            }
+        }
+        done
     }
 
     /// A finished task whose retention is over.
@@ -834,6 +882,96 @@ mod tests {
         assert_eq!(w.phase("a"), Phase::Failed);
         assert_eq!(phase(&w, "t1"), (TaskPhase::Failed, Some(task_reasons::INTERRUPTED.into())), "its agent had it");
         assert_eq!(phase(&w, "t2"), (TaskPhase::Failed, Some(task_reasons::SANDBOX_FAILED.into())), "never delivered");
+    }
+
+    /// The repair, decided and written: what it did.
+    async fn repair(w: &mut World) -> Vec<&'static str> {
+        w.act(|tx| Ok(tx.repair_tasks().into_iter().map(|(_, what)| what).collect())).await.unwrap()
+    }
+
+    /// Runs `f` with every write of task `t` failing, as Kubernetes might: its sandbox's goes in.
+    async fn task_write_fails(w: &mut World, t: &str, f: impl FnOnce(&mut Tx)) {
+        *w.w.fail.lock().unwrap() = Some(t.into());
+        let r = w
+            .act(|tx| {
+                f(tx);
+                Ok(())
+            })
+            .await;
+        *w.w.fail.lock().unwrap() = None;
+        assert!(r.is_err(), "the commit stopped at the task");
+    }
+
+    #[tokio::test]
+    async fn the_repair_fails_an_unfinished_task_whose_sandbox_is_gone() {
+        let mut w = World::new();
+        delivered(&mut w, "a", "t1").await;
+        task_write_fails(&mut w, "t1", |tx| tx.delete_sandbox(&n("a"), yard_types::VolumeChoice::Delete).map(|_| ()).unwrap()).await;
+        assert_eq!((w.phase("a"), phase(&w, "t1").0), (Phase::Deleted, TaskPhase::Delivered), "left part way");
+        assert_eq!(repair(&mut w).await, ["its sandbox is gone"]);
+        assert_eq!(phase(&w, "t1"), (TaskPhase::Failed, Some(task_reasons::SANDBOX_DELETED.into())));
+        assert!(repair(&mut w).await.is_empty(), "once");
+    }
+
+    #[tokio::test]
+    async fn the_repair_interrupts_a_task_at_work_where_theres_no_pod() {
+        let mut w = World::new();
+        let (uid, generation) = delivered(&mut w, "a", "t1").await;
+        says(&mut w, "t1", &uid, generation, State::Working).await;
+        task_write_fails(&mut w, "t1", |tx| tx.stop_pod(&n("a"), Phase::Paused, "requested")).await;
+        assert_eq!((w.phase("a"), phase(&w, "t1").0), (Phase::Paused, TaskPhase::Working), "left part way");
+        assert_eq!(repair(&mut w).await, ["its sandbox has no pod"]);
+        assert_eq!(phase(&w, "t1"), (TaskPhase::Failed, Some(task_reasons::INTERRUPTED.into())));
+    }
+
+    #[tokio::test]
+    async fn the_repair_interrupts_a_waiting_task_its_new_pod_never_settled() {
+        let mut w = World::new();
+        let (uid, generation) = delivered(&mut w, "a", "t1").await;
+        says(&mut w, "t1", &uid, generation, State::Waiting).await;
+        w.act(|tx| {
+            tx.restart(&n("a"));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let g2 = w.st.records[&n("a")].status.generation;
+        task_write_fails(&mut w, "t1", |tx| {
+            assert!(tx.become_ready(&n("a"), g2, "pod2"));
+            tx.settle_tasks(&n("a"), &Settled::default());
+        })
+        .await;
+        assert_eq!((w.phase("a"), phase(&w, "t1").0), (Phase::Ready, TaskPhase::Waiting), "left part way");
+        assert_eq!(repair(&mut w).await, ["it wasn't settled in its sandbox's new pod"]);
+        let r = task(&w, "t1");
+        assert_eq!((r.status.phase, r.status.reason.as_deref()), (TaskPhase::Failed, Some(task_reasons::INTERRUPTED)));
+        assert!(r.status.message.is_some_and(|m| m.contains("earlier pod")));
+    }
+
+    #[tokio::test]
+    async fn an_undelivered_task_is_activity_holds_a_pause_off_and_resumes_one_that_came_anyway() {
+        let mut w = World::new();
+        make(&mut w, "a", "t").await;
+        ready(&mut w, "a").await;
+        w.act(|tx| {
+            tx.create_task(&id("t1"), &spec("a"))?;
+            assert_eq!(tx.active_at(&n("a")), Some(tx.now), "a task given to it is activity");
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(w.st.task_hold(&n("a")), (true, false), "not yet delivered: held awake");
+        // Paused for idleness all the same (as before this was so): the repair resumes it.
+        w.act(|tx| {
+            tx.stop_pod(&n("a"), Phase::Paused, reasons::IDLE);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(phase(&w, "t1").0, TaskPhase::Starting);
+        assert_eq!(repair(&mut w).await, ["its sandbox was paused for idleness before it was delivered"]);
+        let r = &w.st.records[&n("a")].status;
+        assert_eq!((r.phase, r.reason.as_deref()), (Phase::Starting, Some(reasons::RESUMED)));
     }
 
     #[tokio::test]
