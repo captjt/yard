@@ -40,7 +40,7 @@ agent() { curl -sS -X POST "$C/control/tenants/yard/tasks/$1/agent" -H 'content-
 | `agent` | One of the template's agents (its `capabilities.agents`) |
 | `prompt` | What to type, at most 64 KiB |
 | `repo` | Optional: a repository already put in the sandbox; the task works on a branch of its own |
-| `ref` | Optional, with `repo`: the branch to start from; left out, the repository's default |
+| `ref` | Optional, with `repo`: the branch to start from. Left out, the repository's default branch, or its only branch if it has no default; with neither, the task fails `unknown_ref` |
 | `labels` | Optional, for finding it |
 
 It's create-or-get, as a sandbox's `PUT` is: 201 when it made the task, 200 when one is there with
@@ -82,7 +82,7 @@ no room, every session being an unfinished task's or a person's, fails at once (
 | `interrupted` | Its sandbox's pod went while the agent was on it, or a delivery was cut off part way |
 | `sandbox_failed` | Its sandbox couldn't start |
 | `sandbox_deleted` | Its sandbox was deleted under it |
-| `unknown_ref` | Its `ref` isn't a branch of its repository |
+| `unknown_ref` | Its `ref` isn't a branch of its repository; or it has none, and the repository has no default branch and not exactly one branch |
 | `agent_failed` | The agent stopped with an error |
 | `sandbox_full` | Its sandbox had no Rex session free: each was an unfinished task's or a person's. Its `message` says how many there are |
 | `undeliverable` | Its sandbox's Rex refused it a session, for a reason asking again won't change |
@@ -345,7 +345,9 @@ The rules:
   `-`, with no `..`. A branch is the same with `/` too, and no part may start with `.` or `-` or
   end in `.lock`. git gets them as arguments, after `--`, never through a shell.
 - **An unknown `ref`** fails the task at delivery (`unknown_ref`), not at the `PUT`: the sandbox
-  may be paused, and its repository can't be read until it's up.
+  may be paused, and its repository can't be read until it's up. So does a task with no `ref` on
+  a repository that has no default branch (a bundle made without `HEAD`) and more than one
+  branch: its `message` says "demo has no default branch: name one as its ref".
 - **An unknown `repo`** is refused at the `PUT` (409 `unknown_repo`): Yard knows what went in.
 - **The bundle route** answers 409 `no_branch` for a task with no repository, and 409
   `wrong_phase` for one not delivered yet, or whose sandbox is queued, released, failed or
