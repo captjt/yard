@@ -1,8 +1,8 @@
 # Quickstart
 
-From nothing to a sandbox on your own machine, then a task in it and its commits back. It makes
-a local Kubernetes cluster with kind and gVisor, builds Yard's images, and installs Yard; the
-first time, most of it is building images.
+From nothing to a task on your own machine: a local Kubernetes cluster with Yard on it, a task
+that queues, starts, works and brings a commit back, then Claude Code in a sandbox of its own.
+Steps 1 to 3 need no model token and no Rex.
 
 These steps haven't yet been run in this form on a cluster made from nothing, so this page shows
 no output. It will, once they have.
@@ -10,32 +10,41 @@ no output. It will, once they have.
 - [What you need](#what-you-need)
 - [1. The cluster](#1-the-cluster)
 - [2. The command line](#2-the-command-line)
-- [3. A sandbox](#3-a-sandbox)
-- [4. Its Rex](#4-its-rex)
-- [5. A task](#5-a-task)
-- [6. Pause, resume, delete](#6-pause-resume-delete)
+- [3. A first task, with a stand-in agent](#3-a-first-task-with-a-stand-in-agent)
+- [4. A sandbox for Claude Code](#4-a-sandbox-for-claude-code)
+- [5. Its Rex](#5-its-rex)
+- [6. A task for Claude Code](#6-a-task-for-claude-code)
+- [7. Pause, resume, delete](#7-pause-resume-delete)
 - [Cleaning up](#cleaning-up)
 
 ## What you need
 
-- Docker, on an amd64 or arm64 machine.
-- `kubectl`, `git`, and Go (once, to install kind).
-- Rust, as `rust-toolchain.toml` pins it (rustup picks it up).
-- For step 4: Rex's own `rex` command on this machine, which `yard rex` runs.
-- For the task in step 5: a model token for Claude Code (an Anthropic API key) in a file only you
-  can read. Without one, everything up to step 5 works, and Claude Code in the sandbox waits for
-  someone to sign in through Rex.
+An amd64 or arm64 machine, and a clone of this repository. Then, by step:
+
+| Step | Needs |
+| --- | --- |
+| 1. The cluster | Docker, `kubectl`, Rust as `rust-toolchain.toml` pins it (rustup picks it up), and Go, once, to install kind |
+| 2. The command line | Rust |
+| 3. A first task | git and `kubectl` |
+| 5. Its Rex | Rex's `rex` command. Rex is free, from [its download page](https://www.superlogical.com/rex/download): on a Mac, the Rex app, whose terminals have `rex` on their `PATH` ([Rex's CLI page](https://www.superlogical.com/rex/docs/automate/cli) says how to have it in others); on Linux, the server, which is the `rex` command |
+| 6. A task for Claude Code | A model token for Claude Code (an Anthropic API key), in a file only you can read |
+
+So you can stop after step 3 with Docker, `kubectl`, Rust and git. Everything stays in this
+repository's `.bin/`, `.kube/` and `.tmp/`, and in Docker.
 
 ## 1. The cluster
 
-From a clone of this repository:
+From the clone:
 
 ```sh
 deploy/kind/up
 ```
 
-It's safe to run again: each step skips what's done. The API is on `http://127.0.0.1:7300`, on
-this machine only, and tokens for two tenants are in `.tmp/kind/tokens/`.
+It makes the kind cluster `yard` with gVisor and agent-sandbox, builds Yard's images, and
+installs Yard through its chart, with test templates beside Yard's own and tokens for two tenants
+in `.tmp/kind/tokens/`. The first time, most of it is building images. It's safe to run again:
+each step skips what's done. The API is on `http://127.0.0.1:7300`, on this machine only. The
+cluster's kubeconfig is `.kube/config`, never `~/.kube/config`.
 
 ## 2. The command line
 
@@ -45,16 +54,64 @@ yard context add kind --api http://127.0.0.1:7300 --token-file .tmp/kind/tokens/
 yard templates
 ```
 
-## 3. A sandbox
+## 3. A first task, with a stand-in agent
 
-A sandbox from Yard's template `rex-claude`, with the model token in its slot `token`:
+Among the test templates, `small` runs `scripted`: a test agent that does what it's told, and
+nothing until it's told. `small` takes one sandbox at a time, so a sandbox holding its place
+makes the next one wait:
+
+```sh
+yard up first --template small
+```
+
+A small repository, and a task in a sandbox of its own, `second`. `--fetch` brings the task's
+commits back onto the branch `yard/<id>`:
+
+```sh
+mkdir -p .tmp/demo && cd .tmp/demo
+git init -q -b main && echo 'print("hello")' > hello.py && git add . && git commit -qm hello
+yard run 'Make a commit.' --template small --sandbox second --repo . --id hello --fetch
+```
+
+`yard run` says what it's waiting for as it goes: `second` waits `queued`, behind `first`. In a
+second terminal, from the clone, give up `first`'s place:
+
+```sh
+yard rm first --delete
+```
+
+`second` starts, the repository goes in, and the task is `delivered`: the agent has the prompt.
+Tell it to work, make a commit and finish its turn, as a real agent would by itself. `scripted
+ctl` is how the test agent is told, run in the sandbox's pod with `kubectl exec`:
+
+```sh
+export KUBECONFIG=$PWD/.kube/config
+for step in working commit idle; do kubectl -n yard exec second -c rex -- scripted ctl hello $step; done
+```
+
+In the first terminal, the task goes `working`, then `done`, and its commit comes back:
+
+```sh
+git log --oneline yard/hello
+cd -
+yard rm second --delete
+```
+
+## 4. A sandbox for Claude Code
+
+A sandbox from Yard's own template `rex-claude`, with your model token in its slot `token`:
 
 ```sh
 yard up sb1 --template rex-claude --file token=$HOME/.secrets/model-token
-yard ls
 ```
 
-## 4. Its Rex
+Without `--file`, the sandbox starts all the same, and Claude Code in it waits for someone to
+sign in. Signing in with a Claude account worked in the proof of concept before Yard, but hasn't
+been tried with this version: attach to the sandbox's Rex (step 5), run `claude` in one of its
+terminals, and choose to sign in with your account; it shows an address to open in your browser,
+and asks for the code you get back.
+
+## 5. Its Rex
 
 One `rex` command against the sandbox's Rex:
 
@@ -68,20 +125,20 @@ Or serve it on this machine, for Rex's app or `rex` itself, until Ctrl-C:
 yard attach sb1
 ```
 
-## 5. A task
+## 6. A task for Claude Code
 
-A small repository, and a task for Claude Code in it. `--fetch` brings the task's commits back
-onto `yard/<id>` once it's done:
+This step is written from the code, and hasn't yet been run end to end with a real model token.
+
+The same as step 3, with Claude Code doing the work:
 
 ```sh
-mkdir -p .tmp/demo && cd .tmp/demo
-git init -q && echo 'print("hello")' > hello.py && git add . && git commit -qm 'hello'
+cd .tmp/demo
 yard run 'Add a README.md that says what hello.py does.' --sandbox sb1 --repo . --id readme --fetch
 git log --oneline yard/readme
 cd -
 ```
 
-## 6. Pause, resume, delete
+## 7. Pause, resume, delete
 
 ```sh
 yard pause sb1

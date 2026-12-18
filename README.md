@@ -19,6 +19,8 @@ What you need:
 - **To run it on a cluster:** Kubernetes 1.30 or later, with
   [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox), a network plugin that enforces
   NetworkPolicy, and gVisor for Yard's own template. See [installing](docs/install.md).
+- **To open a sandbox's terminals:** Rex's app or its `rex` command, free from
+  [Rex's download page](https://www.superlogical.com/rex/download).
 - **For an agent to work:** a model token for Claude Code (an Anthropic API key), or someone to
   sign it in through Rex.
 

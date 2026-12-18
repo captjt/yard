@@ -17,7 +17,8 @@ no other cluster has been tried yet. See [security](security.md#what-hasnt-been-
 
 ## What the cluster needs
 
-- **Kubernetes 1.30 or later**, on linux/amd64 or linux/arm64 nodes.
+- **Kubernetes 1.30 or later**, as the chart requires, on linux/amd64 or linux/arm64 nodes. Yard
+  has been run only on Kubernetes 1.37, the version kind v0.33 ships.
 - **agent-sandbox** v1.0.13, which runs each sandbox's pod. Install it first; the chart stops if
   it's missing:
 
