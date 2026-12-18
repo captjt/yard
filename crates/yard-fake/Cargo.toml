@@ -2,6 +2,7 @@
 name = "yard-fake"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 description = "Yard API v0 over HTTP, in memory: for clients' tests, and for the conformance suite to hold to the contract"
 

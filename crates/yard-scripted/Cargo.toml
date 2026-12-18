@@ -2,6 +2,7 @@
 name = "yard-scripted"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 description = "Test only: a stand-in agent the conformance suite drives on the local kind cluster"
 

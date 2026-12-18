@@ -16,6 +16,9 @@
 # 9. the documents: links, paths, commands and quotes, and their examples run against yard-fake
 #    (scripts/check-docs)
 #
+# The licence is checked after the chart: LICENSE, and that every crate, the chart and the images
+# say it (scripts/check-license).
+#
 # Each step's time is shown; the first failure stops it.
 set -euo pipefail
 cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
@@ -51,6 +54,7 @@ step "formatting" cargo fmt --all --check
 step "lints" cargo clippy --workspace --all-targets --locked -- -D warnings
 step "OpenAPI is what the types generate" cargo test -q -p yard-types --locked --test openapi
 step "the chart" scripts/check-chart
+step "the licence" scripts/check-license
 step "conformance, against the fake" cargo test -q -p yard-fake --locked --test conformance -- --nocapture
 step "the rest of the tests" cargo test -q --workspace --locked -- --skip openapi_json_is_what_the_types_generate --skip the_fake_passes_the_conformance_suite
 step "the Rust API docs" env RUSTDOCFLAGS="-D warnings" cargo doc -q --workspace --no-deps --locked

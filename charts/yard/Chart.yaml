@@ -10,3 +10,7 @@ appVersion: "0.1.0"
 kubeVersion: ">=1.33.0-0"
 sources:
   - https://github.com/captjt/yard
+# Helm has no licence field: Artifact Hub reads this annotation. It's the workspace's license
+# (scripts/check-license), and scripts/release packages the chart with LICENSE.
+annotations:
+  artifacthub.io/license: Apache-2.0

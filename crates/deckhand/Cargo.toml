@@ -2,6 +2,7 @@
 name = "deckhand"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "The supervisor beside Rex in a Yard sandbox (POC)"
 publish.workspace = true
 

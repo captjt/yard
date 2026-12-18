@@ -23,6 +23,7 @@ FROM debian:trixie-slim AS system
 ARG VERSION=dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="yard-system" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.description="Yard's controller, egress proxy and deckhand" \
       org.opencontainers.image.source="https://github.com/captjt/yard" \
       org.opencontainers.image.version="${VERSION}" \
@@ -38,6 +39,7 @@ FROM gcr.io/distroless/cc-debian13:nonroot AS fake
 ARG VERSION=dev
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="yard-fake" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.description="Yard API v0, in memory, for clients' tests" \
       org.opencontainers.image.source="https://github.com/captjt/yard" \
       org.opencontainers.image.version="${VERSION}" \
