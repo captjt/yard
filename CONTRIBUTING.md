@@ -1,7 +1,8 @@
 # Contributing
 
 How to build Yard, test a change, and keep its documents true. How the code is laid out is in
-[architecture](docs/architecture.md).
+[architecture](docs/architecture.md). A change you send is taken under the Apache License 2.0, as
+section 5 of [`LICENSE`](LICENSE) provides.
 
 - [Building and testing](#building-and-testing)
 - [The rules every change keeps](#the-rules-every-change-keeps)

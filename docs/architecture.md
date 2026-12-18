@@ -231,7 +231,7 @@ And beside them:
 | `charts/yard/` | The Helm chart: the controller, the egress proxy, `rex-claude`, and each tenant. Its `crds/` hold Yard's four custom resources, generated from the controller's types (`UPDATE_CRDS=1 cargo test -p yard-controller crds`) |
 | `deploy/kind/` | The local cluster: `up`, which installs the chart with `values.yaml`; the fixtures the conformance suite needs; and `check-tasks` and `check-cli` |
 | `images/` | The images, from one Dockerfile, for amd64 and arm64: `yard-system` (the controller, the proxy and deckhand), `yard-base` (a sandbox: Rex, Claude Code) and `yard-fake`; and, test only, `yard-fixture` (`yard-base` with `scripted`) |
-| `scripts/` | `ci` (every gate), `check-words`, `check-docs`, `check-chart`, `release` and `install.sh`; and `yard`, the command line pointed at the local cluster |
+| `scripts/` | `ci` (every gate), `check-words`, `check-docs`, `check-chart`, `check-license`, `release` and `install.sh`; and `yard`, the command line pointed at the local cluster |
 | `bench/` | A build benchmark under runc and gVisor |
 
 ## Images

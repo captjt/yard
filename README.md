@@ -103,3 +103,8 @@ scripted stand-in). [Security](docs/security.md) says what is and isn't protecte
 | Report a security problem | [`SECURITY.md`](SECURITY.md) |
 
 [`docs/poc.md`](docs/poc.md) records what the proof of concept before Yard proved and taught.
+
+## Licence
+
+Yard is under the Apache License 2.0: see [`LICENSE`](LICENSE). Rex and Claude Code, in the
+sandbox image, come under their own terms ([installing](docs/install.md#the-sandbox-image)).

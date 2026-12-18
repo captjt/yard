@@ -49,9 +49,10 @@ Without gVisor, set `gvisor.enabled: false`: templates that need it are left out
 
 ## The sandbox image
 
-`rex-claude`'s sandboxes run `yard-base`: Rex, Claude Code, git and the usual tools. A release
-publishes it only when it says so, since it carries Rex and Claude Code. If yours didn't, build
-it for your nodes' CPU and push it where your cluster can pull it:
+`rex-claude`'s sandboxes run `yard-base`: Rex, Claude Code, git and the usual tools. Rex and
+Claude Code come under their own terms, which Yard's licence doesn't cover, so a release publishes
+the image only when it says so. If yours didn't, build it for your nodes' CPU and push it where
+your cluster can pull it:
 
 ```sh
 docker build --platform linux/amd64 -t registry.example.com/yard-base:0.1.0 -f images/Dockerfile .
