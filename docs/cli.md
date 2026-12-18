@@ -123,7 +123,8 @@ it's kept once released). `--branch` and `--all-branches` send more of the clone
 `--detach`, `yard` makes the task and stops; `yard task ID --follow` follows it later, and exits
 as `run` does. Give `--id` to make a retry safe: the same ID is the same task, until seven days
 after it ends. A retry makes and pushes nothing: it follows the task as it is, or, once it has
-ended, shows that result and exits by it. To run the prompt again, use another ID.
+ended, shows that result and exits by it. With `--fetch`, 0 means its commits are in your
+repository: when they can't come back, the exit is 1. To run the prompt again, use another ID.
 
 On the fake, a task's agent does what its control surface says, so here it's moved by hand:
 
