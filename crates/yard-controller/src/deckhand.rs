@@ -204,8 +204,10 @@ pub async fn look(ctl: &Ctl, at: &At, uid: &str, after: Option<State>, wait: Std
 }
 
 /// Interrupts the task's agent, with the keys a person would press, and marks it canceled.
-pub async fn cancel(ctl: &Ctl, at: &At, uid: &str) -> Result<Seen, String> {
-    let r = ctl.http.delete(at.url(&format!("/v1/tasks/{uid}"))).header(SANDBOX_HEADER, &at.sandbox).timeout(StdDuration::from_secs(20)).send().await;
+/// deckhand waits up to 30 s for an agent from an earlier pod to come back before it interrupts
+/// it, so an interrupt left pending at a pause needs `limit` past that.
+pub async fn cancel(ctl: &Ctl, at: &At, uid: &str, limit: StdDuration) -> Result<Seen, String> {
+    let r = ctl.http.delete(at.url(&format!("/v1/tasks/{uid}"))).header(SANDBOX_HEADER, &at.sandbox).timeout(limit).send().await;
     seen(r, uid).await
 }
 

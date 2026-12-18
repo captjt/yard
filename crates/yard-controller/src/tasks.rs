@@ -530,7 +530,7 @@ async fn work(ctl: &Arc<Ctl>, t: &Arc<Tenant>, id: &TaskId, uid: &str) {
                     }
                 }
             }
-            Next::Interrupt => match deckhand::cancel(ctl, &job.at, uid).await {
+            Next::Interrupt => match deckhand::cancel(ctl, &job.at, uid, SETTLE + StdDuration::from_secs(15)).await {
                 Ok(_) => {
                     log("interrupted", json!({"tenant": t.namespace, "task": id}));
                     decide(ctl, t, |tx| tx.interrupted(id, uid)).await;

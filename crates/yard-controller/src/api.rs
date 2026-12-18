@@ -211,7 +211,8 @@ impl Ctl {
         let reached = match ip.flatten().map(|(name, sandbox)| t.pod(&name).and_then(|p| p.ip).map(|ip| deckhand::At { ip, sandbox })) {
             None => None,
             Some(None) => Some(false),
-            Some(Some(at)) => match deckhand::cancel(self, &at, &uid).await {
+            // A client waits 20 s at most: past that, the interrupt is left to the task work.
+            Some(Some(at)) => match deckhand::cancel(self, &at, &uid, Duration::from_secs(20)).await {
                 Ok(_) => Some(true),
                 Err(e) => {
                     log("canceling", json!({"tenant": t.namespace, "task": id, "error": e}));

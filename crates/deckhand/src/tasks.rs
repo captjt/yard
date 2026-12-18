@@ -44,6 +44,9 @@ const INPUT_WAIT: Duration = Duration::from_secs(90);
 /// At a new pod's start, how long a waiting task's terminal may be missing, or show a shell, before
 /// that's taken as what came back.
 const GRACE: Duration = Duration::from_secs(5);
+/// How long a cancel waits for an agent from an earlier pod to come back, to interrupt it: as long
+/// as a new pod's `ready` waits for one (the controller's SETTLE).
+const RESTORE_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -528,16 +531,19 @@ impl Tasks {
                     continue;
                 }
                 Some(Journaled::Typing | Journaled::Delivered) => {
-                    let mut j = j.expect("there");
+                    // Its terminal, as it is once its agent is back (the lock isn't held while it
+                    // waits); then, under the lock, the journal again.
+                    drop(held);
                     let c = d.rex().await?;
-                    if let (Some(s), Some(b)) = (j.session_id.clone(), j.block_id.clone()) {
-                        let (_, state, input) = read(&c, &BlockRef::new(&s, &b)).await.unwrap_or((vec![], None, Input::Unknown));
-                        let at_work = matches!(state.as_deref(), Some("working" | "blocked")) || matches!(input, Input::Busy | Input::Dialog { .. });
-                        if at_work {
-                            Terminal::new(c.clone(), BlockRef::new(&s, &b)).write("\u{1b}").await?;
-                        }
-                        log("task canceled", json!({ "uid": uid, "delivered": true, "interrupted": at_work }));
+                    let seen = self.current(d, &c, j.as_ref().expect("there"), RESTORE_WAIT).await?;
+                    let lock = self.lock(uid);
+                    let _held = lock.lock().await;
+                    let Some(mut j) = self.journal(uid).filter(|j| matches!(j.state, Journaled::Typing | Journaled::Delivered)) else { continue };
+                    let at_work = seen.there && (matches!(seen.state.as_deref(), Some("working" | "blocked")) || matches!(seen.input, Input::Busy | Input::Dialog { .. }));
+                    if let (true, Some(s), Some(b)) = (at_work, j.session_id.clone(), j.block_id.clone()) {
+                        Terminal::new(c.clone(), BlockRef::new(&s, &b)).write("\u{1b}").await?;
                     }
+                    log("task canceled", json!({ "uid": uid, "delivered": true, "interrupted": at_work, "terminal": seen.there }));
                     j.state = Journaled::Canceled;
                     self.write(&j)?;
                     if let Some(l) = self.latches.lock().expect("latches").get_mut(uid) {
@@ -549,6 +555,36 @@ impl Tasks {
                     return Ok(answer(uid, if j.as_ref().is_some_and(|j| j.state == Journaled::Canceled) { Said::Canceled } else { Said::Interrupted }, None, j.as_ref()));
                 }
             }
+        }
+    }
+
+    /// The task's terminal now. For one typed in an earlier boot of Rex (a pod since replaced),
+    /// once its agent has said something in this boot, or it's clear it won't: its terminal isn't
+    /// there, or a shell is in front, for GRACE; or `cap` is up.
+    async fn current(&self, d: &Shared, c: &Client, j: &Journal, cap: Duration) -> anyhow::Result<Look> {
+        let (rex, started) = boot(c).await?;
+        if j.rex.is_none() || j.rex.as_deref() == Some(&rex) {
+            return look(d, c, j).await;
+        }
+        let deadline = Instant::now() + cap;
+        let (mut shell_since, mut missing_since): (Option<Instant>, Option<Instant>) = (None, None);
+        loop {
+            let seen = look(d, c, j).await?;
+            if Instant::now() >= deadline || (seen.there && seen.updated.is_some_and(|u| u >= started)) {
+                return Ok(seen);
+            }
+            if !seen.there {
+                if missing_since.get_or_insert_with(Instant::now).elapsed() >= GRACE {
+                    return Ok(seen);
+                }
+            } else if !is_agent(&seen.foreground, &j.agent) && !seen.foreground.is_empty() {
+                if shell_since.get_or_insert_with(Instant::now).elapsed() >= GRACE {
+                    return Ok(seen);
+                }
+            } else {
+                shell_since = None;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
     }
 
