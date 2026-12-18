@@ -547,6 +547,8 @@ pub async fn run(ctl: Arc<Ctl>) {
                 let (ctl, t, busy) = (ctl.clone(), t.clone(), busy.clone());
                 tokio::spawn(async move {
                     work(&ctl, &t, &id, &uid).await;
+                    // A tenant Kubernetes is refusing: its task isn't tried again before its wait.
+                    tokio::time::sleep(t.refused_wait()).await;
                     busy.lock().expect("busy").remove(&key);
                 });
             }

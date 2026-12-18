@@ -79,9 +79,19 @@ impl Queue {
                 let again = match ctl.tenant(&key.0) {
                     Some(t) => match reconcile(&ctl, &t, &key.1).await {
                         Ok(later) => later,
-                        Err(e) => {
-                            log("reconcile", json!({"tenant": key.0, "sandbox": key.1, "error": e}));
-                            Some(StdDuration::from_secs(5))
+                        Err(f) => {
+                            // Refused: the tenant's wait, and its log line, not one a sandbox.
+                            let rest = if f.refused {
+                                t.refused(&f.text).max(StdDuration::from_secs(5))
+                            } else {
+                                log("reconcile", json!({"tenant": key.0, "sandbox": key.1, "error": f.text}));
+                                StdDuration::from_secs(5)
+                            };
+                            // It rests holding its place: a push meanwhile (a decision, a watch)
+                            // only asks for one more look after, never one at once.
+                            tokio::time::sleep(rest).await;
+                            inner.running.lock().expect("queue").insert(key.clone(), Run::Running);
+                            continue;
                         }
                     },
                     None => None,
@@ -108,17 +118,33 @@ impl Queue {
     }
 }
 
-type R = Result<Option<StdDuration>, String>;
+type R = Result<Option<StdDuration>, Failure>;
+
+/// Why a look at a sandbox stopped short, and whether it was Kubernetes refusing the tenant.
+pub struct Failure {
+    text: String,
+    refused: bool,
+}
+
+impl From<String> for Failure {
+    fn from(text: String) -> Self {
+        Failure { text, refused: false }
+    }
+}
+
+fn refused(err: &kube::Error) -> bool {
+    matches!(err, kube::Error::Api(s) if s.is_forbidden())
+}
 
 const SOON: Option<StdDuration> = Some(StdDuration::from_millis(500));
 
-fn e(what: &str, err: kube::Error) -> String {
-    format!("{what}: {err}")
+fn e(what: &str, err: kube::Error) -> Failure {
+    Failure { refused: refused(&err), text: format!("{what}: {err}") }
 }
 
 /// Deletes it, ignoring one that's gone already; only the object with this Kubernetes uid, so a
 /// newer one made meanwhile is left alone.
-async fn delete<K>(api: &Api<K>, name: &str, k8s_uid: Option<&str>) -> Result<(), String>
+async fn delete<K>(api: &Api<K>, name: &str, k8s_uid: Option<&str>) -> Result<(), Failure>
 where
     K: kube::Resource + Clone + serde::de::DeserializeOwned + std::fmt::Debug,
 {
@@ -126,18 +152,18 @@ where
     match api.delete(name, &dp).await {
         Ok(_) => Ok(()),
         Err(kube::Error::Api(s)) if s.is_not_found() || s.is_conflict() => Ok(()),
-        Err(err) => Err(format!("deleting {name}: {}", crate::ctl::kube_said(&err))),
+        Err(err) => Err(Failure { refused: refused(&err), text: format!("deleting {name}: {}", crate::ctl::kube_said(&err)) }),
     }
 }
 
 /// Deletes a sandbox's Secret as it was read: a request that wrote it meanwhile (a takeover
 /// replaces it in place, keeping its uid) changed its resourceVersion, so it's left alone.
-async fn delete_secret(api: &Api<Secret>, name: &SandboxName, read: &Secret) -> Result<(), String> {
+async fn delete_secret(api: &Api<Secret>, name: &SandboxName, read: &Secret) -> Result<(), Failure> {
     let preconditions = Preconditions { uid: read.metadata.uid.clone(), resource_version: read.metadata.resource_version.clone() };
     match api.delete(&secret_name(name), &DeleteParams { preconditions: Some(preconditions), ..DeleteParams::background() }).await {
         Ok(_) => Ok(()),
         Err(kube::Error::Api(s)) if s.is_not_found() || s.is_conflict() => Ok(()),
-        Err(err) => Err(format!("deleting its Secret: {}", crate::ctl::kube_said(&err))),
+        Err(err) => Err(Failure { refused: refused(&err), text: format!("deleting its Secret: {}", crate::ctl::kube_said(&err)) }),
     }
 }
 

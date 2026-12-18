@@ -84,6 +84,72 @@ pub struct Tenant {
     next_transfer: AtomicU64,
     /// Tasks an API cancel is on, by uid (how many at once): it marks them itself.
     cancels: Mutex<HashMap<String, usize>>,
+    /// Kubernetes refusing this tenant's changes, and how long its own work waits between tries.
+    refusals: Mutex<Refusals>,
+}
+
+/// The first wait after Kubernetes refuses a tenant's change, and the longest.
+const REFUSED_FIRST: StdDuration = StdDuration::from_secs(5);
+const REFUSED_MOST: StdDuration = StdDuration::from_secs(60);
+
+/// A tenant whose changes Kubernetes refuses (its Role taken away, a webhook saying no): its own
+/// work (timers, idle checks, the look at each sandbox) waits 5 s between tries, doubling to a
+/// minute each time a try after a whole wait is refused again. One tenant's never slows another's,
+/// and a client's request is never held back by it: it's tried at once and gets its error.
+#[derive(Default)]
+struct Refusals {
+    since: Option<Instant>,
+    /// When the last refusal came, and when the log last said so.
+    last: Option<Instant>,
+    told: Option<Instant>,
+    wait: StdDuration,
+    count: u64,
+}
+
+/// What a refusal or an acceptance has the log say, if anything.
+#[derive(Debug, PartialEq)]
+enum Say {
+    Refused,
+    StillRefused,
+    Accepted { refused_for: StdDuration, count: u64 },
+}
+
+impl Refusals {
+    /// One more refusal at `now`: the log says when it starts, at each longer wait, and at most
+    /// once a minute after, never once a refusal.
+    fn refused(&mut self, now: Instant) -> Option<Say> {
+        self.count += 1;
+        let Some(last) = self.last.replace(now) else {
+            self.since = Some(now);
+            self.wait = REFUSED_FIRST;
+            self.told = Some(now);
+            return Some(Say::Refused);
+        };
+        // Only a try made after a whole wait counts as a step: refusals that come together (each
+        // sandbox, the timers) are one.
+        if now.duration_since(last) >= self.wait && self.wait < REFUSED_MOST {
+            self.wait = (self.wait * 2).min(REFUSED_MOST);
+            self.told = Some(now);
+            return Some(Say::StillRefused);
+        }
+        if self.told.is_none_or(|t| now.duration_since(t) >= REFUSED_MOST) {
+            self.told = Some(now);
+            return Some(Say::StillRefused);
+        }
+        None
+    }
+
+    /// A change Kubernetes took: the waits end.
+    fn accepted(&mut self, now: Instant) -> Option<Say> {
+        let since = self.since?;
+        let count = self.count;
+        *self = Refusals::default();
+        Some(Say::Accepted { refused_for: now.duration_since(since), count })
+    }
+
+    fn wait(&self) -> StdDuration {
+        if self.since.is_some() { self.wait } else { StdDuration::ZERO }
+    }
 }
 
 /// The longest a bundle on its way holds its sandbox up, and the longest deckhand has to take
@@ -197,7 +263,33 @@ impl Tenant {
             transfers: Mutex::new(HashMap::new()),
             next_transfer: AtomicU64::new(0),
             cancels: Mutex::new(HashMap::new()),
+            refusals: Mutex::new(Refusals::default()),
         }
+    }
+
+    /// Kubernetes refused one of this tenant's changes, or a look at one of its sandboxes: how long
+    /// its own work waits before trying again.
+    pub fn refused(&self, error: &str) -> StdDuration {
+        let mut r = self.refusals.lock().expect("refusals");
+        match r.refused(Instant::now()) {
+            Some(Say::Refused) => log("tenant refused", json!({"tenant": self.namespace, "error": error, "next_try_in_secs": r.wait().as_secs()})),
+            Some(_) => log("tenant still refused", json!({"tenant": self.namespace, "error": error, "refusals": r.count, "next_try_in_secs": r.wait().as_secs()})),
+            None => {}
+        }
+        r.wait()
+    }
+
+    /// One of this tenant's changes went through.
+    pub fn accepted(&self) {
+        let said = self.refusals.lock().expect("refusals").accepted(Instant::now());
+        if let Some(Say::Accepted { refused_for, count }) = said {
+            log("tenant accepted again", json!({"tenant": self.namespace, "refused_for_secs": refused_for.as_secs(), "refusals": count}));
+        }
+    }
+
+    /// How long this tenant's own work waits between tries: none unless Kubernetes is refusing it.
+    pub fn refused_wait(&self) -> StdDuration {
+        self.refusals.lock().expect("refusals").wait()
     }
 
     /// Notes an API cancel of the task by that uid, until it's marked (or given up).
@@ -300,20 +392,31 @@ impl Ctl {
             }
         }
         let result = commit(&mut st, &self.writer(), at, steps).await;
+        let refused = result.is_err() && st.refused;
         let after = {
             let templates = self.templates.read().expect("templates");
             let allowed = t.allowed.read().expect("allowed");
             after(&st, &Rules { templates: &templates, allowed: &allowed, retention: self.cfg.event_retention })
         };
         drop(st);
-        if let Err(e) = &result {
-            log("a change wasn't written", json!({"tenant": t.namespace, "error": e.body.error.message}));
+        match &result {
+            Ok(_) => t.accepted(),
+            // The tenant's refusal is logged once, not each change.
+            Err(e) if refused => {
+                t.refused(&e.body.error.message);
+            }
+            Err(e) => log("a change wasn't written", json!({"tenant": t.namespace, "error": e.body.error.message})),
         }
         t.changed.send_modify(|n| *n += 1);
-        t.tick.notify_one();
-        self.tasks_wake.notify_one();
-        for name in touched {
-            self.work.push(&t.namespace, &name);
+        // Refused: nothing's woken, or the timers, the tasks and the look at each sandbox would try
+        // the same change again at once, and be refused again, thousands of times a second. They
+        // come back to it after the tenant's wait (the timers' resync looks at every sandbox).
+        if !refused {
+            t.tick.notify_one();
+            self.tasks_wake.notify_one();
+            for name in touched {
+                self.work.push(&t.namespace, &name);
+            }
         }
         result.map(|_| (out, after))
     }
@@ -346,5 +449,40 @@ impl Ctl {
                 })
                 .await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: StdDuration = StdDuration::from_secs(1);
+
+    #[test]
+    fn a_tenants_refusals_are_told_when_they_start_at_each_longer_wait_and_when_they_end() {
+        let t0 = Instant::now();
+        let mut r = Refusals::default();
+        assert_eq!(r.wait(), StdDuration::ZERO, "nothing refused: no wait");
+        assert_eq!(r.refused(t0), Some(Say::Refused));
+        assert_eq!(r.wait(), 5 * S);
+        // Refusals that come together (each sandbox, the timers) are one step, and told once.
+        for _ in 0..1000 {
+            assert_eq!(r.refused(t0 + S), None);
+        }
+        assert_eq!(r.wait(), 5 * S);
+        // Each try after a whole wait that's refused again: a longer wait, told.
+        let mut at = t0 + S;
+        let mut waits = vec![];
+        for _ in 0..6 {
+            at += r.wait();
+            let said = r.refused(at);
+            waits.push((r.wait().as_secs(), said.is_some()));
+        }
+        assert_eq!(waits, [(10, true), (20, true), (40, true), (60, true), (60, true), (60, true)], "at the cap, told at most once a minute");
+        assert_eq!(r.refused(at + 10 * S), None, "not again within the minute");
+        let said = r.accepted(at + 20 * S);
+        assert_eq!(said, Some(Say::Accepted { refused_for: at + 20 * S - t0, count: 1008 }));
+        assert_eq!(r.wait(), StdDuration::ZERO);
+        assert_eq!(r.accepted(at + 30 * S), None, "a change taken when nothing was refused says nothing");
     }
 }
