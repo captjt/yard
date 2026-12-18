@@ -14,9 +14,9 @@ templates sandboxes start from, and the hosts each may reach. Programs drive Yar
 What you need:
 
 - **To try the API:** Rust, `curl` and `jq`. [Try it](#try-it) runs it in memory, with no cluster.
-- **To run Yard on your machine:** Docker, `kubectl`, git, Go and Rust. The
+- **To run Yard on your machine:** Docker, `kubectl`, git and Rust. The
   [quickstart](docs/quickstart.md) makes a local cluster with everything below.
-- **To run it on a cluster:** Kubernetes 1.30 or later, with
+- **To run it on a cluster:** Kubernetes 1.33 or later, with
   [agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox), a network plugin that enforces
   NetworkPolicy, and gVisor for Yard's own template. See [installing](docs/install.md).
 - **To open a sandbox's terminals:** Rex's app or its `rex` command, free from

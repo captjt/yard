@@ -94,7 +94,8 @@ there first.
 
 ## A local cluster
 
-Docker, `kubectl`, and Go (once, to install kind into `.bin/`). From the repository root:
+Docker, `kubectl` and Rust. `up` downloads kind and helm into `.bin/`, each a pinned release
+checked against its checksum (`scripts/tools`). From the repository root:
 
 ```sh
 deploy/kind/up

@@ -23,7 +23,7 @@ An amd64 or arm64 machine, and a clone of this repository. Then, by step:
 
 | Step | Needs |
 | --- | --- |
-| 1. The cluster | Docker, `kubectl`, Rust as `rust-toolchain.toml` pins it (rustup picks it up), and Go, once, to install kind |
+| 1. The cluster | Docker, `kubectl`, and Rust as `rust-toolchain.toml` pins it (rustup picks it up). kind and helm are downloaded into `.bin/`, each checked against its checksum |
 | 2. The command line | Rust |
 | 3. A first task | git and `kubectl` |
 | 5. Its Rex | Rex's `rex` command. Rex is free, from [its download page](https://www.superlogical.com/rex/download): on a Mac, the Rex app, whose terminals have `rex` on their `PATH` ([Rex's CLI page](https://www.superlogical.com/rex/docs/automate/cli) says how to have it in others); on Linux, the server, which is the `rex` command |
