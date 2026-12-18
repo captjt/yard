@@ -202,7 +202,9 @@ async fn handle(p: Arc<Proxy>, mut client: TcpStream, peer: SocketAddr) -> anyho
     let source = p.who(peer.ip());
     let sandbox = source.as_ref().map(Source::who).unwrap_or_default();
     if method != "CONNECT" {
-        log("denied", json!({ "sandbox": sandbox, "src": peer.ip(), "method": method, "target": target, "reason": "only HTTPS through CONNECT" }));
+        // The host and port, never the whole target: a URL's path or query can carry a secret.
+        let (host, port) = host_of(target);
+        log("denied", json!({ "sandbox": sandbox, "src": peer.ip(), "method": method, "host": host, "port": port, "reason": "only HTTPS through CONNECT" }));
         reply(&mut client, "403 Forbidden", "yard-egress: only HTTPS (CONNECT) leaves a sandbox\n").await;
         return Ok(());
     }
@@ -309,6 +311,18 @@ async fn watch_pods(p: Arc<Proxy>, client: kube::Client, namespace: String) {
     }
 }
 
+/// A request target's host and port, and nothing else of it: no user, path or query. A target
+/// that names no host (`/path`, as a server is asked rather than a proxy) gives none.
+fn host_of(target: &str) -> (&str, Option<u16>) {
+    let rest = target.split_once("://").map_or(target, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
+    match authority.rsplit_once(':').filter(|(h, p)| !h.ends_with(':') && p.parse::<u16>().is_ok()) {
+        Some((h, p)) => (h.trim_matches(['[', ']']), p.parse().ok()),
+        None => (authority.trim_matches(['[', ']']), None),
+    }
+}
+
 fn log(msg: &str, fields: Value) {
     let mut v = json!({ "time": jiff::Timestamp::now().to_string(), "msg": msg, "component": "yard-egress" });
     if let (Some(o), Some(f)) = (v.as_object_mut(), fields.as_object()) {
@@ -359,6 +373,14 @@ mod tests {
         assert!(!allowed(&rules, "notgithub.com", 443));
         assert!(allowed(&rules, "registry.example", 8443));
         assert!(!allowed(&rules, "registry.example", 443));
+    }
+
+    #[test]
+    fn a_refused_request_is_logged_by_its_host_alone() {
+        assert_eq!(host_of("http://user:pw@example.com:8080/a/b?key=secret#x"), ("example.com", Some(8080)));
+        assert_eq!(host_of("http://example.com?token=secret"), ("example.com", None));
+        assert_eq!(host_of("http://[::1]:80/x"), ("::1", Some(80)));
+        assert_eq!(host_of("/path?token=secret"), ("", None));
     }
 
     #[test]
