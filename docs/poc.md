@@ -1,86 +1,13 @@
 # Yard POC (local)
 
 Rex servers as Kubernetes sandboxes, on this Mac, in a throwaway kind cluster. Built 10 Dec 2026
-to prove the plan (a planning page kept out of the repository) locally. The code has since moved
-from `poc/` into the workspace; the paths below are where each piece lives now.
+to prove the plan (a planning page kept out of the repository) locally.
 
-Nothing here touches your own Rex server, `rex hosts` (which anything that follows a Rex host reads),
-`~/.kube/config`, Homebrew or your tailnet. Everything lives in this repository and in the `kind-yard` cluster.
-
-## The pieces
-
-| Piece | Where |
-| --- | --- |
-| kind v0.33.0 | `.bin/kind` (installed with `go install`, not Homebrew) |
-| Cluster `kind-yard` (Kubernetes 1.37, containerd 2.3) | kubeconfig in `.kube/config` |
-| agent-sandbox v1.0.13 (`v1beta1`) | `deploy/kind/agent-sandbox-v1.0.13.yaml`, namespace `agent-sandbox-system` |
-| Image `yard-base:dev` (Debian trixie, Rex 1.0.1, Claude Code 2.1.341, uid 1000) | `images/` |
-| Gateway `yard-gw` (Rust, `yard-controller gateway`): `/s/<sandbox>/api/*` and `/deckhand/*`, wakes paused sandboxes | `crates/yard-controller/`, `deploy/kind/system.yaml`, published on `127.0.0.1:7300` only (nginx version kept in `deploy/kind/gw-nginx.yaml`) |
-| Idle controller (`yard-controller idle`): pauses sandboxes idle past `yard.dev/idle-after` (default 15m) | `crates/yard-controller/`, `deploy/kind/system.yaml` |
-| Egress proxy `yard-egress`: the only way out, HTTPS to an allowlist, every decision logged | `crates/yard-egress/`, `deploy/kind/system.yaml` (allowlist in ConfigMap `yard-egress`) |
-| NetworkPolicies: in, only the gateway (and the controller to deckhand); out, only DNS and the proxy | `deploy/kind/base.yaml` |
-| gVisor release-20261130 in the kind node, RuntimeClass `gvisor` | `deploy/kind/gvisor.yaml`; `deploy/kind/up` puts the binaries in the node, and `deploy/kind/cluster.yaml` has containerd pass `dev.gvisor.*` pod annotations (both were done by hand in the POC) |
-| SandboxTemplate + SandboxWarmPool `rex-claude` (1 warm) | `deploy/kind/warmpool.yaml` |
-| deckhand: a second container in each sandbox, on Rex's socket, HTTP on :7298 | `crates/deckhand/` (Rust, rex-rs 0.1.1), routed at `/s/<name>/deckhand/` |
-| Image `yard-system:dev` (183 MB): `yard-controller` and `yard-egress` | `images/Dockerfile --target system` |
-| Build benchmark: rex-rs under runc and gVisor | `bench/` |
-| Sandboxes the POC ran, which the record below refers to: `sb1` (Claude Code signed in, rex-rs in `~/work`), `sb2`, `sb3` (gVisor), `sb4` (dummy model token), claim `c1` | Gone with that cluster |
-
-The Rust is one workspace (`Cargo.toml` at the root): `crates/deckhand`, `crates/yard-controller`, `crates/yard-egress`.
-`cargo test --workspace` runs the unit tests, including a git bundle round trip.
-
-## Driving it
-
-```sh
-cd yard                                       # the repository root
-export KUBECONFIG=$PWD/.kube/config           # the kind cluster's, never ~/.kube/config
-deploy/kind/up                                # the cluster, from nothing; safe to run again
-scripts/yard ls                               # sandboxes, mode, sessions
-scripts/yard up sb4 [--gvisor]                # a new sandbox, ready in ~6 s
-scripts/yard rex sb1 ls                       # any rex command, against that sandbox
-scripts/yard rex sb1 capture -s SESSION -b BLOCK --trim
-scripts/yard pause sb1 && scripts/yard resume sb1 # pod deleted, volume kept; Claude Code resumes
-scripts/yard up sb5 --idle 10m                # paused after 10 idle minutes (default 15m; never: --idle never)
-scripts/yard idle                             # the idle controller's view: busy or idle, for how long, why
-scripts/yard logs sb1
-scripts/yard rm sb4
-
-# a paused sandbox wakes when something connects to its Rex: any rex command just works, ~1 s later
-scripts/yard rex sb2 ls
-
-# repositories in and out as git bundles: no credentials in the sandbox
-scripts/yard repo-in sb1 ~/some/clone rex-rs                 # clones ~/work/rex-rs (or fetches into it)
-scripts/yard task sb1 t5 "fix the typo in …, then commit" --repo rex-rs # own worktree, branch yard/t5
-scripts/yard repos sb1                                       # branches and commits ahead of what came in
-scripts/yard repo-out sb1 rex-rs ~/some/clone                # fetched as refs/remotes/yard-sb1/yard/t5
-scripts/yard repo-out sb1 rex-rs out.bundle                  # or kept as a file
-
-# deckhand: types into an agent only after reading its screen and status
-scripts/yard agents sb1                           # each agent: state, and input ready/busy/dialog/draft/sign_in
-scripts/yard task sb1 t3 "Summarize ~/work/demo" /home/agent/work/demo # start Claude Code, deliver once per id
-scripts/yard say sb1 SESSION BLOCK "next instruction" 30             # waits up to 30 s for the agent to take input
-scripts/yard screen sb1 SESSION BLOCK
-scripts/yard activity sb1                         # what the idle controller sees
-
-# egress: what left, what was refused
-scripts/yard egress sb1 20
-kubectl -n yard edit configmap yard-egress        # the allowlist; picked up within a minute
-
-# after changing the Rust or the manifests
-docker build -t yard-system:dev --target system -f images/Dockerfile .   # from the repository root
-docker build -t yard-base:dev -f images/Dockerfile .
-scripts/yard deploy                               # load into kind, apply, restart the system pods
-
-# a model token instead of signing in (Phase 1: a per-sandbox gateway token)
-kubectl -n yard create secret generic yard-llm-sb5 --from-file=token=FILE   # then up, or pause/resume
-```
-
-`scripts/yard rex` runs `rex -S http://127.0.0.1:7300/s/<name>` without this pane's `REX_*`
-variables, and refuses if the server that answers has this Mac's `host_id`.
-
-`sb1`'s Claude Code was in session `agents`, window `claude`. To see it in Rex.app you would add
-`http://127.0.0.1:7300/s/sb1` as a remote host, but anything that follows Rex hosts would then follow
-it too and keep it awake, so that is deliberately not done.
+Its gateway, idle controller, warm pool and command line have since been replaced by
+`yard-controller`, which serves Yard's API (v0) on the same kind cluster: the README's "Yard on
+Kubernetes" and "A local cluster" describe what runs now. This page is the record of what the
+proof of concept proved and taught; names below (`sb1`, `yard-gw`, `scripts/yard repo-in`, the
+warm pool) are of the POC, and are gone.
 
 ## What it proved
 
@@ -161,32 +88,3 @@ it too and keep it awake, so that is deliberately not done.
   triggers an immediate pod list (at most twice a second) instead of waiting up to 10 s.
 - **gVisor roughly doubles compile time** on a real Rust build. Fine for agents that edit and
   test; a build-heavy template may want runc on dedicated nodes, or a microVM.
-
-## Next: a sandbox on the tailnet
-
-`scripts/yard up NAME --tailnet` gives the sandbox Rex's built-in Tailscale: it joins as
-`yard-NAME`, tagged `tag:yard-sandbox`, and Rex checks each caller's Tailscale identity. It needs:
-
-1. In the tailnet policy, a tag owner for `tag:yard-sandbox` (and, if your policy isn't allow-all,
-   a rule letting your devices reach it on 443).
-2. An auth key: tagged `tag:yard-sandbox`, pre-approved, ephemeral, single use, saved to a file only
-   you can read. Then `scripts/yard tailnet-key NAME FILE` and `scripts/yard up NAME --tailnet`.
-
-It's reached with `rex -S https://yard-NAME.<tailnet>.ts.net`, never added to `rex hosts`.
-
-With egress locked down, the sandbox can't reach Tailscale directly. The allowlist includes
-`.tailscale.com`, and Rex has `HTTPS_PROXY`, so the node should reach its control plane and DERP
-relays through `yard-egress` (no direct UDP: every connection relayed). That's untested until
-the key exists; if it fails, the fallback is a narrow egress rule for tailnet sandboxes, or the
-gateway as the single tailnet node (Phase 3).
-
-## Removing it
-
-```sh
-cd yard
-.bin/kind delete cluster --name yard --kubeconfig .kube/config   # cluster, sandboxes, volumes, gVisor
-docker image rm yard-base:dev yard-system:dev yard-bench:dev
-rm -rf .bin .kube                                                # kind binary and kubeconfig
-```
-
-Docker Desktop was started for this; quit it if you don't otherwise need it.
