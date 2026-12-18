@@ -434,9 +434,10 @@ logged by its method and host alone.
 
 Each of these happened while Yard was built.
 
-**A template isn't in `GET /v1/templates`, and a `PUT` naming it answers 400
-`unknown_template`.** Either the tenant's `YardTenant` doesn't list it, or the controller left it
-out: look for `template left out` in its log, which says why.
+**A template isn't in `GET /v1/templates`.** If a `PUT` naming it answers 403
+`template_not_allowed`, the tenant's `YardTenant` doesn't list it. If it answers 400
+`unknown_template`, the controller left it out: look for `template left out` in its log, which
+says why.
 
 **A new token answers 401.** The token's tenant has no `YardTenant` ("this token's tenant isn't
 on this cluster"), or the token file was changed: the checksum refuses a token with a character

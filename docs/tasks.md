@@ -179,8 +179,9 @@ runs. The controller asks it about one task at a time, by the task's uid, in the
 takes its answer only about that task. Nothing a sandbox says can move another task, sandbox or
 tenant. See [security](security.md#deckhand).
 
-**A task keeps its sandbox awake** while it's `delivered` or `working`: idle never pauses under
-it. While it's `waiting`, the sandbox's `idle.waiting_after` applies in place of `idle.after`.
+**A task keeps its sandbox awake** until it's delivered, and while it's `delivered` or
+`working`: idle never pauses under it. A pause someone asks for still stands. While it's
+`waiting`, the sandbox's `idle.waiting_after` applies in place of `idle.after`.
 
 ## Pauses and lost pods
 

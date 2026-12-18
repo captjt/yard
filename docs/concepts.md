@@ -200,7 +200,8 @@ What counts as something happening, and so keeps a sandbox up:
 - an agent at work, or a program other than a shell in front of a terminal (a build someone left
   running). Under gVisor, Rex can't see a terminal's foreground program, so a program left running
   in a shell doesn't hold a gVisor sandbox up;
-- a task `delivered` or `working` in it;
+- a task in it that isn't finished or `waiting`: one not yet delivered, `delivered` or
+  `working`;
 - a repository being put in;
 - a template's **probe** that says it's busy, or doesn't answer (`idle.probes`: a port and a path
   in the pod that answers `{"busy": true|false}`);
