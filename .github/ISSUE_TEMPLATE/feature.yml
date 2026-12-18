@@ -1,0 +1,21 @@
+name: An idea
+description: Something you'd like Yard to do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you're trying to do
+      description: The work, and where Yard gets in the way or falls short today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you'd like Yard to do
+      description: In the API, the command line, a template or the chart, as you see it.
+  - type: textarea
+    id: meanwhile
+    attributes:
+      label: What you do meanwhile
+      description: How you work around it now, if you do.

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: A security problem
+    url: https://github.com/captjt/yard/security/advisories/new
+    about: Report it privately, never in an issue. SECURITY.md says what to include.
+  - name: A question
+    url: https://github.com/captjt/yard/discussions
+    about: Ask in Discussions.

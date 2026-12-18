@@ -1,0 +1,58 @@
+name: Something's wrong
+description: Yard did something it shouldn't, or didn't do what its documents say
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A security problem? Don't open an issue: report it privately, as SECURITY.md says.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`yard --version`, and on a cluster the chart's version (`helm list -n yard-system`)."
+      placeholder: yard 0.1.0, chart 0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where it ran
+      options:
+        - yard-fake
+        - The local kind cluster (deploy/kind/up)
+        - A cluster of my own
+    validations:
+      required: true
+  - type: input
+    id: cluster
+    attributes:
+      label: The cluster
+      description: On a cluster, its Kubernetes version, where it runs, its network plugin, and the nodes' CPU.
+      placeholder: Kubernetes 1.37, kind, kindnet, arm64
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: The sandbox's runtime
+      description: The template's isolation.
+      options:
+        - gVisor
+        - runc
+        - Both
+        - Doesn't apply
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what happened, and what you expected. Commands and their output help most.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: >
+        Everything here is public. Yard keeps tokens and prompts out of its own logs, but a
+        terminal's output, an agent's screen and git's messages can hold a prompt, code, a host's
+        name or a secret: read what you paste, and take those out first.
+      render: text
