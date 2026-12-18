@@ -328,7 +328,7 @@ conformance suite has a case for every cell (`yard-conformance --list`, the `tab
 | `PUT`, same spec | Same | Same | Same | Same | Same | Same | 201: a new sandbox |
 | `pause` | 409 | → `paused` | → `paused` | Same | Same | Same | 409 |
 | `resume` | Same | Same | Same | → `starting` | → `queued` or `starting` | → `queued` or `starting` | 409 |
-| `DELETE ?volume=keep` | → `deleted` | → `released` | → `released` | → `released` | Same | → `released`, or `deleted` if it never had a volume | Same |
+| `DELETE ?volume=keep` | → `deleted`, or `released` if it has a kept volume | → `released` | → `released` | → `released` | Same | → `released`, or `deleted` if it never had a volume | Same |
 | `DELETE ?volume=delete` | → `deleted` | → `deleted` | → `deleted` | → `deleted` | → `deleted` | → `deleted` | Same |
 | `PATCH`, or a file `PUT` | Yes | Yes | Yes | Yes | Yes | Yes | 409 |
 | The gateway, to Rex | 409 | Held until `ready` | Passed on | Wakes it; held until `ready` | 409 | 409 | 404 |
