@@ -5,8 +5,8 @@ use std::{collections::BTreeMap, io::Read};
 
 use reqwest::{Method, header};
 use yard_types::{
-    AnnotationKey, EnvName, FileContent, FileKey, IdleOverrides, LabelSelector, Labels, Phase, Sandbox, SandboxList, SandboxName, SandboxPatch, SandboxSpec, Template,
-    TemplateList, TemplateName,
+    AnnotationKey, EgressList, EgressVerdict, EnvName, FileContent, FileKey, IdleOverrides, LabelSelector, Labels, LogLines, Phase, Sandbox, SandboxList, SandboxName,
+    SandboxPatch, SandboxSpec, Template, TemplateList, TemplateName,
 };
 
 use crate::{
@@ -348,6 +348,65 @@ pub async fn annotate(api: &Api, out: &Out, name: &SandboxName, changes: &[Strin
         }
     }
     unreachable!("the last try answers")
+}
+
+/// A container a sandbox's log can be read from.
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum Container {
+    Rex,
+    Deckhand,
+}
+
+pub async fn logs(api: &Api, out: &Out, name: &SandboxName, container: Container, tail: Option<u32>) -> R<i32> {
+    let container = match container {
+        Container::Rex => "rex",
+        Container::Deckhand => "deckhand",
+    };
+    let mut q = vec![("container", container.to_string())];
+    if let Some(n) = tail {
+        q.push(("tail", n.to_string()));
+    }
+    let got: Got<LogLines> = api.json(api.get(&format!("/v1/sandboxes/{name}/logs")).query(&q)).await?;
+    if out.json() {
+        out.raw(&got.raw);
+    } else {
+        for l in &got.value.lines {
+            out.line(l);
+        }
+    }
+    Ok(exit::OK)
+}
+
+pub async fn egress(api: &Api, out: &Out, name: &SandboxName, tail: Option<u32>) -> R<i32> {
+    let q: Vec<(&str, String)> = tail.map(|n| ("tail", n.to_string())).into_iter().collect();
+    let got: Got<EgressList> = api.json(api.get(&format!("/v1/sandboxes/{name}/egress")).query(&q)).await?;
+    if out.json() {
+        out.raw(&got.raw);
+        return Ok(exit::OK);
+    }
+    let rows: Vec<Vec<String>> = got
+        .value
+        .decisions
+        .iter()
+        .map(|d| {
+            let (verdict, style) = match d.verdict {
+                EgressVerdict::Allowed => ("allowed", crate::out::Style::Good),
+                EgressVerdict::Denied => ("denied", crate::out::Style::Bad),
+                EgressVerdict::Failed => ("failed", crate::out::Style::Busy),
+            };
+            let target = match d.port {
+                Some(p) => format!("{}:{p}", d.host),
+                None => d.host.clone(),
+            };
+            let detail = match (d.bytes_up, d.bytes_down) {
+                (Some(up), Some(down)) => format!("{up} B up, {down} B down"),
+                _ => d.reason.clone().unwrap_or_default(),
+            };
+            vec![d.at.to_string(), out.paint(verdict, style), target, detail]
+        })
+        .collect();
+    out.table(&["AT", "VERDICT", "HOST", "DETAIL"], &rows);
+    Ok(exit::OK)
 }
 
 #[cfg(test)]

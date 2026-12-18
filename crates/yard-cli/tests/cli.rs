@@ -767,3 +767,69 @@ async fn rex_runs_the_local_cli_against_the_proxy() {
     let r = h.yard_with(c, None).await;
     assert!(r.stderr.contains("isn't on PATH"), "{r:?}");
 }
+
+// ---- Logs and egress ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn logs_need_attach_and_a_pod_and_egress_keeps_to_hosts() {
+    let h = setup().await;
+    h.yard(&["up", "sb1", "--template", "basic"]).await.ok();
+    let sb1: yard_types::SandboxName = "sb1".parse().unwrap();
+    let lines: Vec<String> = (1..=300).map(|i| format!("rex line {i}")).collect();
+    h.fake.control().set_logs("yard", &sb1, yard_types::LogContainer::Rex, lines).unwrap();
+    h.fake.control().set_logs("yard", &sb1, yard_types::LogContainer::Deckhand, vec!["deckhand line".into()]).unwrap();
+
+    let r = h.yard(&["logs", "sb1"]).await.ok();
+    assert_eq!(r.stdout.lines().count(), 200, "200 by default");
+    assert!(r.stdout.ends_with("rex line 300\n"), "{r:?}");
+    let r = h.yard(&["logs", "sb1", "--tail", "2"]).await.ok();
+    assert_eq!(r.stdout, "rex line 299\nrex line 300\n");
+    let j = h.yard(&["logs", "sb1", "--container", "deckhand", "-o", "json"]).await.ok().json();
+    assert_eq!(j["lines"], serde_json::json!(["deckhand line"]));
+    assert_eq!(j["generation"], 1);
+    let j = h.yard(&["logs", "sb1", "--tail", "99999", "-o", "json"]).await.ok().json();
+    assert_eq!(j["lines"].as_array().unwrap().len(), 300, "capped at 5000, and 300 is all there is");
+
+    // A token with read but not attach can't read a log: it can hold what's on a screen.
+    let read = write_token(&h.dir, "read", &token("read0001"));
+    let r = h.yard(&["--token-file", &read.to_string_lossy(), "logs", "sb1"]).await;
+    assert!(r.stderr.contains("(forbidden)") && r.stderr.contains("attach"), "{r:?}");
+    // No pod: 409, as deckhand's routes answer.
+    h.yard(&["pause", "sb1"]).await.ok();
+    let r = h.yard(&["logs", "sb1"]).await;
+    assert!(r.stderr.contains("(wrong_phase)") && r.stderr.contains("paused"), "{r:?}");
+    // Another tenant's sandbox is no sandbox at all.
+    let r = h.yard(&["logs", "nope"]).await;
+    assert!(r.stderr.contains("(not_found)"), "{r:?}");
+
+    let at: yard_types::Time = serde_json::from_value(serde_json::json!("2026-12-18T01:02:03Z")).unwrap();
+    let decisions = vec![
+        yard_types::EgressDecision {
+            at,
+            verdict: yard_types::EgressVerdict::Allowed,
+            host: "api.anthropic.com".into(),
+            port: Some(443),
+            reason: None,
+            bytes_up: Some(10),
+            bytes_down: Some(20),
+            secs: Some(1.0),
+        },
+        yard_types::EgressDecision {
+            at,
+            verdict: yard_types::EgressVerdict::Denied,
+            host: "example.com".into(),
+            port: Some(443),
+            reason: Some("not one of its template's hosts".into()),
+            bytes_up: None,
+            bytes_down: None,
+            secs: None,
+        },
+    ];
+    h.fake.control().set_egress("yard", &sb1, decisions).unwrap();
+    let r = h.yard(&["--token-file", &read.to_string_lossy(), "egress", "sb1"]).await.ok();
+    assert!(r.stdout.contains("allowed") && r.stdout.contains("api.anthropic.com:443") && r.stdout.contains("10 B up, 20 B down"), "{r:?}");
+    assert!(r.stdout.contains("denied") && r.stdout.contains("not one of its template's hosts"), "{r:?}");
+    let j = h.yard(&["egress", "sb1", "--tail", "1", "-o", "json"]).await.ok().json();
+    assert_eq!(j["decisions"].as_array().unwrap().len(), 1);
+    assert_eq!(j["decisions"][0]["host"], "example.com");
+}

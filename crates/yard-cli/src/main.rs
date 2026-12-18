@@ -162,6 +162,24 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
         /// The clone (default: here). Its checked-out branch and working tree are left alone.
         path: Option<PathBuf>,
     },
+    /// A sandbox's container logs.
+    #[command(after_help = "Example:\n  yard logs sb1 --container deckhand --tail 100")]
+    Logs {
+        name: SandboxName,
+        #[arg(long, value_enum, default_value = "rex")]
+        container: sandbox::Container,
+        /// The last N lines (at most 5000).
+        #[arg(long, value_name = "N")]
+        tail: Option<u32>,
+    },
+    /// What a sandbox reached and what it was refused, newest last.
+    #[command(after_help = "Example:\n  yard egress sb1 --tail 20")]
+    Egress {
+        name: SandboxName,
+        /// The last N decisions (at most 5000).
+        #[arg(long, value_name = "N")]
+        tail: Option<u32>,
+    },
     /// Serve a sandbox's Rex on this machine's loopback, with the token added, until Ctrl-C.
     #[command(after_help = "Example:\n  yard attach sb1\n  REX_SERVER=ws://127.0.0.1:PORT rex ls      # in another terminal, with the address it prints")]
     Attach {
@@ -335,6 +353,8 @@ async fn run(cli: Cli, out: &Out) -> R<i32> {
         Cmd::Cancel { id } => task::cancel(api, out, &id).await,
         Cmd::Push { name, path, repo } => git::push(api, out, &name, path.as_deref(), repo).await.map(|_| exit::OK),
         Cmd::Fetch { id, path } => git::fetch(api, out, &id, path.as_deref()).await.map(|_| exit::OK),
+        Cmd::Logs { name, container, tail } => sandbox::logs(api, out, &name, container, tail).await,
+        Cmd::Egress { name, tail } => sandbox::egress(api, out, &name, tail).await,
         Cmd::Attach { name, port } => proxy::attach(api, out, &name, port).await,
         Cmd::Rex { name, args } => proxy::rex(api, out, &name, &args).await,
         Cmd::Version | Cmd::Completions { .. } | Cmd::Context(_) => unreachable!("answered above"),
