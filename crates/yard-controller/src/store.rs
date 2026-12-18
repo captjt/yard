@@ -297,6 +297,7 @@ impl TenantState {
         s.reason = Some(reasons::EXTERNAL.into());
         s.message = None;
         s.pod_uid = None;
+        self.agents_waiting.remove(name);
         self.emit(name, at, SandboxEventType::Deleted);
     }
 
@@ -818,6 +819,10 @@ pub async fn commit<W: Writer>(st: &mut TenantState, w: &W, now: Time, steps: Ve
                 let what = format!("sandbox {name}");
                 let ns = st.namespace.clone();
                 let written = write(w, &ns, &mut st.records, &name, record, &what).await?;
+                // Whether an agent waits is the pod's: a new one's first idle check says it again.
+                if st.records.get(&name).is_none_or(|r| r.status.phase != Phase::Ready) {
+                    st.agents_waiting.remove(&name);
+                }
                 if !written {
                     st.active.remove(&name);
                 } else if let Some(kind) = event {
@@ -1100,6 +1105,27 @@ pub mod tests {
         assert_eq!(w.kinds(), ["a:starting", "b:queued", "c:queued", "a:deleted", "b:starting"]);
         // Kubernetes holds what memory does.
         assert_eq!(w.w.sandbox("b").status, w.st.records[&n("b")].status);
+    }
+
+    #[tokio::test]
+    async fn an_agent_waiting_is_forgotten_when_its_pod_goes() {
+        let mut w = World::new();
+        make(&mut w, "a", "t").await;
+        let generation = w.st.records[&n("a")].status.generation;
+        w.act(|tx| Ok(tx.become_ready(&n("a"), generation, "pod"))).await.unwrap();
+        w.st.agents_waiting.insert(n("a"));
+        // A step that leaves it ready keeps it.
+        w.act(|tx| {
+            tx.saw_activity(&n("a"), now());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(w.st.agents_waiting.contains(&n("a")));
+        // Paused: the next pod's first idle check says again whether one waits, so `after`, not
+        // `waiting_after`, is what it's held to until then.
+        w.act(|tx| tx.pause(&n("a"))).await.unwrap();
+        assert!(!w.st.agents_waiting.contains(&n("a")));
     }
 
     #[tokio::test]
