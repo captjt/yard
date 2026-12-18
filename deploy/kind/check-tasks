@@ -5,9 +5,10 @@
 # hooks alone: a pod cut at each point of a task's life, a delivery cut short by a controller or
 # a deckhand restart, deckhand restarted under a task, a cancel that can't reach its agent, idle's
 # rules for clients and probes, a token without attach, how long a new pod's `ready` waits on
-# the tasks that were waiting in the one before, an agent that dies mid-turn, an agent whose tool
-# has the terminal, a sandbox with more tasks than sessions, and a token revoked by deleting its
-# Secret.
+# the tasks that were waiting in the one before, an agent that dies (in its first pod, and brought
+# back under a shell after a pause), an agent whose tool has the terminal, a sandbox with more
+# tasks than sessions, and a token revoked by deleting its Secret. restored-agent-dies-gvisor
+# takes up to 12 minutes.
 #
 #   deploy/kind/check-tasks [CHECK...]     every check, or the ones named
 #   deploy/kind/check-tasks --list
@@ -39,6 +40,7 @@ CHECKS=(
 	deliver-controller-restart deliver-deckhand-restart deckhand-restart-working deckhand-restart-waiting
 	cancel-unreachable idle-ignored-client idle-probe-busy idle-probe-silent waiting-after-only-while-waiting
 	manage-without-attach settle-times agent-dies-mid-turn agent-runs-a-tool sessions token-revoked
+	restored-agent-dies restored-agent-dies-gvisor
 )
 
 # ---------------------------------------------------------------- helpers
@@ -137,6 +139,10 @@ hold() { in_pod "$1" rex "mkdir -p ~/.yard/scripted/$2 && echo '$3' > ~/.yard/sc
 unhold() { in_pod "$1" rex "rm -f ~/.yard/scripted/$2/hold"; }
 prompts() { in_pod "$1" rex "scripted ctl $2 prompts"; }
 step() { in_pod "$1" rex "scripted ctl $2 $3"; } # SANDBOX TASK STEP: a step the hooks don't offer
+kill_agent() { # SANDBOX: SIGKILL to its scripted agents, as an OOM kill would be
+	# shellcheck disable=SC2016 # expanded in the pod
+	in_pod "$1" rex 'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = scripted ] && kill -KILL "${p#/proc/}"; done; true'
+}
 journal() { in_pod "$1" deckhand "cat ~/.yard/tasks/$2.json 2>/dev/null" | jq -r '.state // "none"'; }
 wait_journal() { # NAME UID STATE SECS
 	local i
@@ -538,8 +544,7 @@ agent-dies-mid-turn() {
 		t=$n-t
 		delivered_task "$n" "$tpl" "$t" && agent "$t" working && wait_task "$t" working 60 || { fail "$c" "setup $tpl"; return; }
 		say "  $c: $tpl before the kill: status $(statuses "$n" "$t"), in front $(in_front "$n" "$t")"
-		# shellcheck disable=SC2016 # expanded in the pod
-		in_pod "$n" rex 'for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = scripted ] && kill -KILL "${p#/proc/}"; done; true' || { fail "$c" "kill $tpl"; return; }
+		kill_agent "$n" || { fail "$c" "kill $tpl"; return; }
 		s=$(date +%s)
 		# Does Rex drop the dead agent's status? (Records go about 2 s after their process exits.)
 		sleep 4
@@ -642,6 +647,41 @@ token-revoked() {
 	[[ $code == 200 ]] || { fail "$c" "the full token after: $code"; return; }
 	pass "$c" "a new read token: 200; its Secret deleted: 401 $ms ms on (request $i); the full token still 200"
 }
+
+# A waiting task's agent brought back after a pause (it said it survives a restart), then killed.
+# Rex brings it back under a shell, which outlives it. Under runc the shell is then in front, so
+# the task ends interrupted at once. Under gVisor, where Rex can't tell what's in front, what the
+# status and the screen say decides: the check waits 11 minutes (deckhand's STALL is 10) and says
+# what the task went through. Its sandbox doesn't pause on its own meanwhile (idle `never`), so
+# what's seen is deckhand's judgment, not a pause's.
+restored_dies() { # CHECK TEMPLATE LIMIT
+	local c=$1 tpl=$2 limit=$3 n t s p last="" seen=()
+	n=$(name "21${tpl: -1}")
+	t=$n-t
+	MADE+=("$n")
+	api PUT "/v1/sandboxes/$n" "{\"template\":\"$tpl\",\"idle\":{\"after\":\"never\",\"waiting_after\":\"never\"}}"
+	[[ $code == 201 ]] && wait_sandbox "$n" ready 180 || { fail "$c" "sandbox: $code $(cat "$BODY")"; return; }
+	task "$t" "$n" && wait_task "$t" delivered 90 && agent "$t" working && agent "$t" waiting && survives "$t" || { fail "$c" "setup: $(phase_of "$t")"; return; }
+	api POST "/v1/sandboxes/$n/pause" && wait_sandbox "$n" paused 120 &&
+		api POST "/v1/sandboxes/$n/resume" && wait_sandbox "$n" ready 240 || { fail "$c" "pause and resume"; return; }
+	[[ $(phase_of "$t") == "waiting -" ]] || { fail "$c" "brought back: $(phase_of "$t")"; return; }
+	say "  $c: brought back: status $(statuses "$n" "$t"), in front $(in_front "$n" "$t")"
+	kill_agent "$n" || { fail "$c" "kill"; return; }
+	s=$(date +%s)
+	sleep 4
+	say "  $c: 4 s after: status $(statuses "$n" "$t"), in front $(in_front "$n" "$t")"
+	while (($(date +%s) - s < limit)); do
+		p=$(phase_of "$t")
+		[[ $p != "$last" ]] && seen+=("$p at $(($(date +%s) - s)) s") && last=$p
+		[[ ${p%% *} =~ ^(done|failed|canceled)$ ]] && break
+		sleep 2
+	done
+	api GET "/v1/tasks/$t"
+	[[ $last == "failed interrupted" ]] || { fail "$c" "$(printf '%s; ' "${seen[@]}")still $last after $limit s ($(field '.message // "-"'))"; return; }
+	pass "$c" "$(printf '%s; ' "${seen[@]}")($(field '.message // "-"'))"
+}
+restored-agent-dies() { restored_dies "${FUNCNAME[0]}" basic 60; }
+restored-agent-dies-gvisor() { restored_dies "${FUNCNAME[0]}" basic-gvisor $((11 * 60)); }
 
 # ---------------------------------------------------------------- main
 
