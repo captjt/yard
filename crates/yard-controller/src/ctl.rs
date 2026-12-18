@@ -99,8 +99,8 @@ const REFUSED_MOST: StdDuration = StdDuration::from_secs(60);
 #[derive(Default)]
 struct Refusals {
     since: Option<Instant>,
-    /// When the last refusal came, and when the log last said so.
-    last: Option<Instant>,
+    /// When the wait last changed, and when the log last said so.
+    stepped: Option<Instant>,
     told: Option<Instant>,
     wait: StdDuration,
     count: u64,
@@ -119,16 +119,18 @@ impl Refusals {
     /// once a minute after, never once a refusal.
     fn refused(&mut self, now: Instant) -> Option<Say> {
         self.count += 1;
-        let Some(last) = self.last.replace(now) else {
+        let Some(stepped) = self.stepped else {
             self.since = Some(now);
+            self.stepped = Some(now);
             self.wait = REFUSED_FIRST;
             self.told = Some(now);
             return Some(Say::Refused);
         };
-        // Only a try made after a whole wait counts as a step: refusals that come together (each
-        // sandbox, the timers) are one.
-        if now.duration_since(last) >= self.wait && self.wait < REFUSED_MOST {
+        // A refusal a whole wait after the last step is the next step. Refusals within a wait (each
+        // sandbox's look, the timers, coming in turn) are one: they never hold the wait back.
+        if now.duration_since(stepped) >= self.wait && self.wait < REFUSED_MOST {
             self.wait = (self.wait * 2).min(REFUSED_MOST);
+            self.stepped = Some(now);
             self.told = Some(now);
             return Some(Say::StillRefused);
         }
@@ -484,5 +486,19 @@ mod tests {
         assert_eq!(said, Some(Say::Accepted { refused_for: at + 20 * S - t0, count: 1008 }));
         assert_eq!(r.wait(), StdDuration::ZERO);
         assert_eq!(r.accepted(at + 30 * S), None, "a change taken when nothing was refused says nothing");
+    }
+
+    /// On kind, two sandboxes' looks and the timers, each refused in turn a few seconds apart, held
+    /// the wait at 20 s when a step needed a whole wait since the last refusal.
+    #[test]
+    fn refusals_coming_in_turn_still_reach_a_minute() {
+        let t0 = Instant::now();
+        let mut r = Refusals::default();
+        let mut told = 0;
+        for k in 0..60 {
+            told += usize::from(r.refused(t0 + 3 * k * S).is_some());
+        }
+        assert_eq!(r.wait(), 60 * S, "5, 10, 20, 40 and 60 s in 3 minutes");
+        assert!(told <= 7, "told {told} times");
     }
 }

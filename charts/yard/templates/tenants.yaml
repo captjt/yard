@@ -1,12 +1,19 @@
 {{- /*
 Each tenant: its namespace, the templates it may use, what Yard may do there, and how its
 sandboxes are walled in. The namespace, its YardTenant and the two policies are kept by Helm
-(resource-policy keep): an uninstall, or a tenant taken out of the values, leaves the sandboxes,
-their volumes and records, able to start again under a later install, and walled in meanwhile.
-Removing a tenant for good is `kubectl delete namespace NAME`, then taking Yard's finalizer off
-the records left there, which the controller can't do once the namespace's Role has gone with it
-(`kubectl -n NAME get yardsandboxes,yardtasks -o name | xargs -r kubectl -n NAME patch --type
-merge -p '{"metadata":{"finalizers":null}}'`), then `kubectl delete yardtenant NAME`.
+(resource-policy keep), so an uninstall leaves the sandboxes, their volumes and records, walled in
+and able to start again under a later install. The Roles aren't kept: taking a tenant out of the
+values takes the controller's rights in its namespace. Its pods keep running but aren't paused or
+released, the API still reads its sandboxes from memory but answers a change with 503, and from
+the controller's next start it isn't loaded (its tokens get 401) until it's back in the values,
+when it carries on from its records within a minute. So that's only ever the last step of removing
+a tenant, never a way to park one: pause or release its sandboxes instead. Removing a tenant for
+good: delete its sandboxes through the API; delete its tokens' Secrets in Yard's namespace; then
+`kubectl delete namespace NAME`, and take Yard's finalizer off the records left there, which the
+controller can't do once the namespace's Role has gone with it (`kubectl -n NAME get
+yardsandboxes,yardtasks -o name | xargs -r kubectl -n NAME patch --type merge -p
+'{"metadata":{"finalizers":null}}'`); then `kubectl delete yardtenant NAME`; and only then take it
+out of the values.
 */ -}}
 {{- $root := . -}}
 {{- $ns := .Release.Namespace -}}
