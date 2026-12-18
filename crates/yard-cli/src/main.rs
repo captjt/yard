@@ -44,7 +44,7 @@ never goes in an argument.";
 const CONNECTION: &str = "Connection and output";
 
 #[derive(Parser)]
-#[command(name = "yard", version, disable_version_flag = true, after_long_help = EXIT_CODES, after_help = "Exit codes and how yard finds the API: yard --help")]
+#[command(name = "yard", version, after_long_help = EXIT_CODES, after_help = "Exit codes and how yard finds the API: yard --help")]
 struct Cli {
     /// The API's address (else YARD_API, else the current context).
     #[arg(long, global = true, help_heading = CONNECTION, value_name = "URL")]

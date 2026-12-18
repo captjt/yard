@@ -698,6 +698,9 @@ async fn version_and_completions() {
     let h = setup().await;
     let r = h.yard(&["version"]).await.ok();
     assert!(r.stdout.starts_with("yard 0."), "{r:?}");
+    // What scripts/release checks: --version says the name and version, and nothing else.
+    let r = h.yard(&["--version"]).await.ok();
+    assert_eq!(r.stdout, format!("yard {}\n", env!("CARGO_PKG_VERSION")), "{r:?}");
     let r = h.yard(&["completions", "zsh"]).await.ok();
     assert!(r.stdout.contains("#compdef yard"), "{r:?}");
     let r = h.yard(&["--help"]).await.ok();
