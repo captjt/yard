@@ -5,8 +5,9 @@
 # hooks alone: a pod cut at each point of a task's life, a delivery cut short by a controller or
 # a deckhand restart, deckhand restarted under a task, a cancel that can't reach its agent, idle's
 # rules for clients and probes, a token without attach, how long a new pod's `ready` waits on
-# the tasks that were waiting in the one before, a sandbox with more tasks than sessions, and a
-# token revoked by deleting its Secret.
+# the tasks that were waiting in the one before, an agent that dies mid-turn, an agent whose tool
+# has the terminal, a sandbox with more tasks than sessions, and a token revoked by deleting its
+# Secret.
 #
 #   deploy/kind/check-tasks [CHECK...]     every check, or the ones named
 #   deploy/kind/check-tasks --list
@@ -135,6 +136,7 @@ task_generation_of() { # TASK: the sandbox generation it was delivered in, from 
 hold() { in_pod "$1" rex "mkdir -p ~/.yard/scripted/$2 && echo '$3' > ~/.yard/scripted/$2/hold"; }
 unhold() { in_pod "$1" rex "rm -f ~/.yard/scripted/$2/hold"; }
 prompts() { in_pod "$1" rex "scripted ctl $2 prompts"; }
+step() { in_pod "$1" rex "scripted ctl $2 $3"; } # SANDBOX TASK STEP: a step the hooks don't offer
 journal() { in_pod "$1" deckhand "cat ~/.yard/tasks/$2.json 2>/dev/null" | jq -r '.state // "none"'; }
 wait_journal() { # NAME UID STATE SECS
 	local i
@@ -553,22 +555,31 @@ agent-dies-mid-turn() {
 	pass "$c" "$(printf '%s; ' "${out[@]}")"
 }
 
-# An agent at work with a program of its own in front (a child in its process group, as a tool, a
-# pager or an editor is): Rex names that program in front, and the agent above it. The task stays
-# working, under runc where Rex sees the foreground and under gVisor where it doesn't, then ends
-# done.
+# An agent at work with a program of its own: a child in its process group (`child`, as an
+# agent's tool is), then one that has the terminal, in a process group of its own made the
+# foreground (`front`, as a shell's job or a pager is). The task stays working through both, under
+# runc where Rex sees what's in front (for `front`, that program, with the agent above it) and
+# under gVisor where it doesn't, then ends done.
 agent-runs-a-tool() {
-	local c=${FUNCNAME[0]} tpl n t out=() front
+	local c=${FUNCNAME[0]} tpl n t out=() front how
 	for tpl in basic basic-gvisor; do
-		n=$(name "20${tpl: -1}")
-		t=$n-t
-		delivered_task "$n" "$tpl" "$t" && agent "$t" working && agent "$t" child || { fail "$c" "setup $tpl: $(phase_of "$t")"; return; }
-		front=$(in_front "$n" "$t")
-		sleep 20
-		[[ $(phase_of "$t") == "working -" ]] || { fail "$c" "$tpl: with $front, the task is $(phase_of "$t")"; return; }
-		agent "$t" idle || { fail "$c" "$tpl: then $(phase_of "$t")"; return; }
-		out+=("$tpl: in front $front, working after 20 s, then $(phase_of "$t")")
-		say "  $c: ${out[${#out[@]} - 1]}"
+		for how in child front; do
+			n=$(name "20${tpl: -1}${how:0:1}")
+			t=$n-t
+			delivered_task "$n" "$tpl" "$t" && agent "$t" working || { fail "$c" "setup $tpl $how: $(phase_of "$t")"; return; }
+			if [[ $how == child ]]; then
+				agent "$t" child
+			else
+				step "$n" "$t" front
+			fi || { fail "$c" "$tpl $how: $(phase_of "$t")"; return; }
+			front=$(in_front "$n" "$t")
+			[[ $tpl == basic && $how == front && $front != "sleep under [scripted]" ]] && { fail "$c" "$tpl $how: the tool didn't take the terminal: in front $front"; return; }
+			sleep 20
+			[[ $(phase_of "$t") == "working -" ]] || { fail "$c" "$tpl $how: with $front, the task is $(phase_of "$t")"; return; }
+			agent "$t" idle || { fail "$c" "$tpl $how: then $(phase_of "$t")"; return; }
+			out+=("$tpl $how: in front $front, working after 20 s, then $(phase_of "$t")")
+			say "  $c: ${out[${#out[@]} - 1]}"
+		done
 	done
 	pass "$c" "$(printf '%s; ' "${out[@]}")"
 }

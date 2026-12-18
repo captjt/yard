@@ -13,8 +13,11 @@
 //! Steps:
 //!
 //!   working     at work: status `working`, "esc to interrupt" on screen
-//!   child       at work, with a program of its own in front (`sleep`, in its process group, as
-//!               an agent's tool or pager would be), until its next step
+//!   child       at work, with a program of its own running (`sleep`, in its process group, as
+//!               an agent's tool would be), until its next step
+//!   front       at work, with a program of its own that has the terminal (`sleep`, in a process
+//!               group of its own that it makes the terminal's foreground, as a shell's job or a
+//!               pager would), until its next step: meanwhile the agent reads no keys
 //!   waiting     waiting on a person: status `blocked`, a dialog on screen
 //!   idle        the turn over, back at an empty prompt: status `done` after a turn, else `idle`
 //!   error       stopped with an error: status `error`
@@ -38,6 +41,7 @@ use std::{
     collections::VecDeque,
     fs,
     io::{Read as _, Write as _},
+    os::unix::process::CommandExt as _,
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -146,8 +150,8 @@ fn ctl(task: &str, step: &str) -> Result<(), String> {
         println!("{n}");
         return Ok(());
     }
-    if !matches!(step, "working" | "child" | "waiting" | "idle" | "error" | "commit" | "survives" | "forgotten") {
-        return Err(format!("no step {step}: working, child, waiting, idle, error, commit, survives, forgotten or prompts"));
+    if !matches!(step, "working" | "child" | "front" | "waiting" | "idle" | "error" | "commit" | "survives" | "forgotten") {
+        return Err(format!("no step {step}: working, child, front, waiting, idle, error, commit, survives, forgotten or prompts"));
     }
     let seq = seq_in(&d.join("ctl")).max(seq_in(&d.join("ack"))) + 1;
     put(&d.join("ctl"), &format!("{seq} {step}\n"))?;
@@ -369,8 +373,10 @@ struct Agent {
     acked: u64,
     /// Held at its start: no prompt yet.
     starting: bool,
-    /// The program of its own it runs in front (`child`), until its next step.
+    /// The program of its own it runs (`child`, `front`), until its next step.
     tool: Option<std::process::Child>,
+    /// That program has the terminal (`front`): the agent leaves the keys to it.
+    tool_in_front: bool,
     out: std::io::Stdout,
 }
 
@@ -394,6 +400,7 @@ impl Agent {
             acked: seq_in(&d.join("ack")),
             starting: false,
             tool: None,
+            tool_in_front: false,
             dir: d,
             out: std::io::stdout(),
         };
@@ -427,8 +434,9 @@ impl Agent {
                 a.starting = held == Hold::Start;
                 a.draw();
             }
-            if held == Hold::Start {
-                // Keys wait in the terminal until it's let go.
+            if held == Hold::Start || a.tool_in_front {
+                // Keys wait in the terminal until it's let go, or until it has the terminal back
+                // (a read now, out of the foreground, would stop it with SIGTTIN).
                 std::thread::sleep(Duration::from_millis(100));
             } else if readable(100) {
                 let n = std::io::stdin().read(&mut buf).unwrap_or(0);
@@ -473,6 +481,10 @@ impl Agent {
         if let Some(mut tool) = self.tool.take() {
             let _ = tool.kill();
             let _ = tool.wait();
+        }
+        if std::mem::take(&mut self.tool_in_front) {
+            // The terminal back (SIGTTOU is ignored since it gave it away).
+            unsafe { libc::tcsetpgrp(0, libc::getpgrp()) };
         }
         let report = match step {
             Step::Working => status("working", None, None),
@@ -560,6 +572,28 @@ impl Agent {
                 let tool = Command::new("sleep").arg("3600").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("sleep: {e}"))?;
                 self.tool = Some(tool);
                 self.note = "Running a tool.".into();
+            }
+            "front" => {
+                self.set(Step::Working);
+                // As a shell runs a job: a process group of its own, made the terminal's
+                // foreground. Out of it, the agent would be stopped by SIGTTOU when it draws or
+                // takes the terminal back, so it ignores that, as a shell does.
+                unsafe { libc::signal(libc::SIGTTOU, libc::SIG_IGN) };
+                let tool = Command::new("sleep")
+                    .arg("3600")
+                    .process_group(0)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|e| format!("sleep: {e}"))?;
+                let pgid = tool.id() as libc::pid_t;
+                self.tool = Some(tool);
+                if unsafe { libc::tcsetpgrp(0, pgid) } != 0 {
+                    return Err(format!("tcsetpgrp: {}", std::io::Error::last_os_error()));
+                }
+                self.tool_in_front = true;
+                self.note = "Running a tool in front.".into();
             }
             "waiting" => self.set(Step::Waiting),
             "idle" => {
