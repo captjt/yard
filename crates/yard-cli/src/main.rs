@@ -307,6 +307,10 @@ pub struct RunArgs {
     /// The template for a sandbox it makes (default: the tenant's only one that takes tasks).
     #[arg(long)]
     pub template: Option<TemplateName>,
+    /// For a sandbox this run makes: how long it's kept once it's released or failed (7d by
+    /// default, or never). One that was there already is left as it is.
+    #[arg(long, value_name = "D")]
+    pub ttl: Option<Limit>,
     /// A local clone to work on: its checked-out branch goes in as a bundle (with --ref's, and
     /// any --branch), and the agent works on yard/<id>.
     #[arg(long, value_name = "PATH")]

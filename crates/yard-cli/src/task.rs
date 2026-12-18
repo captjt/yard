@@ -10,7 +10,7 @@ use std::{
 };
 
 use reqwest::Method;
-use yard_types::{LabelSelector, Phase, Sandbox, SandboxName, SandboxSpec, Task, TaskId, TaskList, TaskSpec, Template};
+use yard_types::{LabelSelector, Limit, Phase, Sandbox, SandboxName, SandboxSpec, Task, TaskId, TaskList, TaskSpec, Template};
 
 use crate::{
     RunArgs,
@@ -100,7 +100,14 @@ pub async fn run(api: &Api, out: &Out, a: RunArgs) -> R<i32> {
         Some(x) => x.clone(),
         None => template.capabilities.agents.first().cloned().ok_or_else(|| Fail::new(format!("template {} names no agents", template.name)))?,
     };
-    let create = SandboxSpec::new(template.name.clone());
+    let mut create = SandboxSpec::new(template.name.clone());
+    create.ttl = a.ttl;
+    if let (Some(_), Some(t)) = (&there, a.ttl) {
+        out.progress(format!("{name}: already there, so --ttl {t} isn't used"));
+    }
+    // A sandbox this run makes, or the task's own (named after it): the run says what's left of
+    // it at the end. One that was there before, under another name, is never this run's.
+    let own = a.sandbox.is_none() || there.is_none();
 
     // 2. The repository, as a bundle. The repos route takes one only once the sandbox has a
     // place (it answers 409 while it's queued), so yard waits for that first, and the task is
@@ -184,6 +191,9 @@ pub async fn run(api: &Api, out: &Out, a: RunArgs) -> R<i32> {
             out.progress(watch::task_line(out, &made.value, Instant::now()));
         }
         print_task(out, &made);
+        if own {
+            what_stays(api, out, &name).await;
+        }
         out.progress(format!("follow it: yard task {id} --follow"));
         return Ok(exit::OK);
     }
@@ -212,7 +222,28 @@ pub async fn run(api: &Api, out: &Out, a: RunArgs) -> R<i32> {
         }
     }
     print_task(out, &ended);
+    if own {
+        what_stays(api, out, &name).await;
+    }
     Ok(code)
+}
+
+/// What a run leaves behind: a sandbox of its own stays, and goes by its idle rules and ttl.
+async fn what_stays(api: &Api, out: &Out, name: &SandboxName) {
+    let Ok(Some(s)) = existing(api, name).await else { return };
+    let life = match (s.phase, s.deletes_at, s.idle.after, s.idle.release_after, s.ttl) {
+        (Phase::Released | Phase::Failed, Some(at), ..) => format!("it's {}, and is deleted with its volume at {at}", s.phase),
+        (Phase::Released | Phase::Failed, None, ..) => format!("it's {}, and keeps its volume until it's removed", s.phase),
+        (_, _, Limit::Never, ..) => "it doesn't pause by itself, so it stays until it's removed".to_string(),
+        (_, _, Limit::After(idle), Limit::Never, _) => format!("it pauses after {idle} idle, and keeps its volume until it's removed"),
+        (_, _, Limit::After(idle), Limit::After(release), Limit::Never) => {
+            format!("it pauses after {idle} idle, gives up its place {release} later, and keeps its volume until it's removed")
+        }
+        (_, _, Limit::After(idle), Limit::After(release), Limit::After(ttl)) => {
+            format!("it pauses after {idle} idle, gives up its place {release} later, and is deleted with its volume {ttl} after that")
+        }
+    };
+    out.progress(format!("sandbox {name} stays: {life}. Remove it now: yard rm {name} --delete"));
 }
 
 fn print_task(out: &Out, got: &Got<Task>) {

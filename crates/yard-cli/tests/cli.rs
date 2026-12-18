@@ -503,6 +503,13 @@ async fn run_queues_starts_and_finishes() {
         assert_eq!(r.stderr.matches(want).count(), 1, "{want:?} once in:\n{}", r.stderr);
     }
     assert!(r.stdout.contains("t1") && r.stdout.contains("done"), "{r:?}");
+    // The sandbox the run made for it stays, and the run says for how long.
+    assert!(
+        r.stderr.ends_with(
+            "sandbox t1 stays: it pauses after 15m idle, gives up its place 1d later, and is deleted with its volume 7d after that. Remove it now: yard rm t1 --delete\n"
+        ),
+        "{r:?}"
+    );
 
     // The same --id again answers the task as it is: a retry is safe.
     let r = h.yard(&["run", "Write the tests", "--template", "small", "--id", "t1", "--label", "kind=test"]).await.ok();
@@ -1014,4 +1021,20 @@ async fn detach_without_a_repository_returns_at_once_and_the_task_shows_the_queu
     let r = h.yard(&["run", "p", "--template", "small", "--sandbox", "sb-q", "--id", "tq", "--detach"]).await.ok();
     assert!(r.stderr.contains("tq: queued (sandbox sb-q is position 1 in line)"), "{r:?}");
     assert!(r.stdout.contains("queued (1)"), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_gives_its_own_sandbox_a_ttl_and_never_touches_one_that_was_there() {
+    let h = setup().await;
+    let r = h.yard(&["run", "p", "--template", "basic", "--id", "t-ttl", "--ttl", "2h", "--detach"]).await.ok();
+    assert!(r.stderr.contains("sandbox t-ttl stays: it pauses after 15m idle, gives up its place 1d later, and is deleted with its volume 2h after that"), "{r:?}");
+    assert_eq!(h.yard(&["get", "t-ttl", "-o", "json"]).await.ok().json()["ttl"], "2h");
+    let r = h.yard(&["run", "p", "--template", "basic", "--id", "t-never", "--ttl", "never", "--detach"]).await.ok();
+    assert!(r.stderr.contains("sandbox t-never stays: it pauses after 15m idle, gives up its place 1d later, and keeps its volume until it's removed"), "{r:?}");
+
+    // A sandbox that was there before: its ttl is left as it was, and the run says nothing of it.
+    h.yard(&["up", "sb1", "--template", "basic"]).await.ok();
+    let r = h.yard(&["run", "p", "--sandbox", "sb1", "--id", "t-there", "--ttl", "1h", "--detach"]).await.ok();
+    assert!(r.stderr.contains("sb1: already there, so --ttl 1h isn't used") && !r.stderr.contains("stays:"), "{r:?}");
+    assert_eq!(h.yard(&["get", "sb1", "-o", "json"]).await.ok().json()["ttl"], "7d");
 }
