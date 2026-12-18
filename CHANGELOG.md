@@ -45,7 +45,7 @@ Yard's first version.
   acted on.
 - `yard-fake`: API v0 in memory, as a program and a Rust library, with a control surface for the
   clock, agents and faults.
-- `yard-conformance`: 181 cases, run against `yard-fake` or a real Yard.
+- `yard-conformance`: 182 cases, run against `yard-fake` or a real Yard.
 - `yard-types`: API v0's types and checks, in Rust.
 
 Not yet tried: a cloud cluster, another CNI, an outage of the Kubernetes API, scale, IPv6, and a

@@ -194,12 +194,12 @@ lists each case with its groups and what it checks:
 
 | Group | Cases | Need |
 | --- | --- | --- |
-| `core` | 148 | The API alone |
+| `core` | 149 | The API alone |
 | `timing` | 18 | Time to pass, or a clock to move: idle, `release_after`, `ttl`, retention |
 | `agent` | 10 | An agent the suite can move from step to step |
 | `faults` | 8 | Pods killed, sandboxes deleted outside the API, a failed start, a restart |
 
-A case can be in two groups, so the counts add up to more than its 181 cases.
+A case can be in two groups, so the counts add up to more than its 182 cases.
 
 **Against a fake**, every case runs, in about 15 seconds, since the fake's clock jumps:
 
