@@ -38,8 +38,9 @@ Yard's first version.
 - A Helm chart, `charts/yard`: the controller, the egress proxy, the template `rex-claude`, and
   each tenant with its walls. Tenants outlive an uninstall.
 - The images `yard-system` (the controller, the proxy and deckhand), `yard-base` (Rex and Claude
-  Code) and `yard-fake`, for linux/amd64 and linux/arm64. Rex logs failed requests and warnings
-  only, unless a template sets `REX_LOG_LEVEL`.
+  Code, under their own terms) and `yard-fake`, for linux/amd64 and linux/arm64, which a release
+  publishes to `ghcr.io/captjt`. Rex logs failed requests and warnings only, unless a template sets
+  `REX_LOG_LEVEL`.
 
 **For people, clients and tests**:
 
