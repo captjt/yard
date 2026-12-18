@@ -439,8 +439,13 @@ A sandbox's Rex logs failed requests and warnings only. To see each request it a
 server's own lines (ready, sessions restored), a template sets `REX_LOG_LEVEL` to `info` (or
 `debug`) in the `rex` container's `env`; a client can't. That's a lot of log: at `info`, Rex
 writes about 680 KB a minute while deckhand watches a task, so the 10 MiB a kubelet keeps by
-default holds about a quarter of an hour. A client reads a sandbox's Rex and deckhand logs with
-`yard logs` (`GET /v1/sandboxes/{name}/logs`), with `attach`.
+default holds about a quarter of an hour.
+
+deckhand says once for each connection which Rex it found: a `rex connected` line with Rex's
+version, when that Rex started, and how many sessions it had, so a resume that came back without
+its sessions shows there. A client reads a sandbox's Rex and deckhand logs with `yard logs`
+(`--container deckhand` for deckhand's; `GET /v1/sandboxes/{name}/logs` in the API), with
+`attach`.
 
 ## Troubleshooting
 
