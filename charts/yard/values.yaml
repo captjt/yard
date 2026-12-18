@@ -78,12 +78,25 @@ sandboxes:
   tolerations: []
   # Pull secrets, by name, that each tenant's namespace holds for its templates' images.
   imagePullSecrets: []
+  # Where a sandbox may ask DNS: the one place it reaches besides the egress proxy. It has to
+  # resolve the proxy's name, and a sandbox that can't fails slowly, so check this on install.
+  # The default is kube-dns (CoreDNS) in kube-system, as on kind and most clusters. Where DNS is
+  # answered on the node (GKE's NodeLocal DNSCache, at 169.254.20.10 by default), name that:
+  #   to: [{ ipBlock: { cidr: 169.254.20.10/32 } }]
+  # `to` is NetworkPolicy peers; empty is refused, since it would mean anywhere.
+  dns:
+    to:
+      - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+        podSelector: { matchLabels: { k8s-app: kube-dns } }
+    ports:
+      - { port: 53, protocol: UDP }
+      - { port: 53, protocol: TCP }
 
-# The CRDs come from the chart's crds/ folder on install (helm install --skip-crds leaves them
-# out). Helm never deletes them, so an uninstall leaves every sandbox's record where it was.
-crds:
-  # Upgrades: a hook brings the CRDs up to this chart's before anything else changes.
-  upgrade: true
+# The CRDs come from the chart's crds/ folder on a first install (helm install --skip-crds
+# leaves them out). Helm never deletes them, and never upgrades them: before an upgrade, apply
+# the new release's own, then upgrade the chart:
+#   kubectl apply --server-side -f https://github.com/captjt/yard/releases/download/vX.Y.Z/crds.yaml
+# Until they're applied, the new controller answers 503 and says which and how.
 
 # agent-sandbox runs the sandboxes' pods. It's a prerequisite: install it first.
 agentSandbox:

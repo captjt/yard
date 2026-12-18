@@ -1,9 +1,14 @@
 {{- /*
 Each tenant: its namespace, the templates it may use, what Yard may do there, and how its
-sandboxes are walled in.
+sandboxes are walled in. The namespace, its YardTenant and the two policies are kept by Helm
+(resource-policy keep): an uninstall, or a tenant taken out of the values, leaves the sandboxes,
+their volumes and records, able to start again under a later install, and walled in meanwhile.
+Removing a tenant for good is `kubectl delete yardtenant NAME` and `kubectl delete namespace NAME`.
 */ -}}
 {{- $root := . -}}
 {{- $ns := .Release.Namespace -}}
+{{- if not .Values.sandboxes.dns.to }}{{ fail "sandboxes.dns.to is empty: a sandbox could then reach DNS's ports anywhere. Name where the cluster answers DNS" }}{{ end }}
+{{- if not .Values.sandboxes.dns.ports }}{{ fail "sandboxes.dns.ports is empty: a sandbox could then reach every port where DNS is. Name DNS's ports" }}{{ end }}
 {{- range $t := .Values.tenants }}
 {{- if not $t.name }}{{ fail "each tenant needs a name" }}{{ end }}
 {{- if eq $t.name $ns }}{{ fail (printf "tenant %s: Yard's own namespace can't be a tenant's" $t.name) }}{{ end }}
@@ -14,6 +19,10 @@ kind: Namespace
 metadata:
   name: {{ $t.name }}
   labels: {{- include "yard.labels" $root | nindent 4 }}
+  annotations:
+    # Kept by an uninstall, or a tenant taken out of the values: what's in it (each sandbox's
+    # volume, its records) goes only with an explicit delete.
+    helm.sh/resource-policy: keep
 {{- end }}
 ---
 apiVersion: yard.dev/v1alpha1
@@ -21,6 +30,9 @@ kind: YardTenant
 metadata:
   name: {{ $t.name }}
   labels: {{- include "yard.labels" $root | nindent 4 }}
+  annotations:
+    # Kept as its namespace is: without it, the sandboxes there could never start again.
+    helm.sh/resource-policy: keep
 spec:
   templates: {{ $t.templates | default list | toJson }}
 ---
@@ -90,6 +102,9 @@ metadata:
   name: yard-sandbox-ingress
   namespace: {{ $t.name }}
   labels: {{- include "yard.labels" $root | nindent 4 }}
+  annotations:
+    # A sandbox's pod outlives an uninstall: it stays walled in.
+    helm.sh/resource-policy: keep
 spec:
   podSelector:
     matchLabels: { yard.dev/role: sandbox }
@@ -112,19 +127,16 @@ metadata:
   name: yard-sandbox-egress
   namespace: {{ $t.name }}
   labels: {{- include "yard.labels" $root | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
 spec:
   podSelector:
     matchLabels: { yard.dev/role: sandbox }
   policyTypes: [Egress]
   egress:
-    - to:
-        - namespaceSelector:
-            matchLabels: { kubernetes.io/metadata.name: kube-system }
-          podSelector:
-            matchLabels: { k8s-app: kube-dns }
-      ports:
-        - { port: 53, protocol: UDP }
-        - { port: 53, protocol: TCP }
+    # DNS, where the cluster answers it (sandboxes.dns).
+    - to: {{- toYaml $root.Values.sandboxes.dns.to | nindent 8 }}
+      ports: {{- toYaml $root.Values.sandboxes.dns.ports | nindent 8 }}
     - to:
         - namespaceSelector:
             matchLabels: { kubernetes.io/metadata.name: {{ $ns }} }

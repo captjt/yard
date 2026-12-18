@@ -3,8 +3,9 @@
 #
 # 1. its version and appVersion are Yard's ([workspace.package] version in Cargo.toml)
 # 2. helm lint passes, with the defaults and with the kind cluster's values
-# 3. it renders with both, and with an ingress, and installed into a namespace not called
-#    yard-system nothing it renders says yard-system
+# 3. it renders with both, with an ingress, and with DNS on the node; installed into a namespace
+#    not called yard-system nothing it renders says yard-system; what an uninstall must leave
+#    (each tenant's namespace, YardTenant and sandbox policies) is kept; bad values are refused
 # 4. the CRDs it renders are the ones yard-controller's types generate
 set -euo pipefail
 cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
@@ -42,8 +43,20 @@ render --namespace elsewhere --values "$KIND_VALUES" >"$out/elsewhere.yaml"
 if grep -nE 'yard-system([^:]|$)' "$out/elsewhere.yaml" | grep -v '^[0-9]*:#'; then
 	fail "installed into another namespace, the chart still names yard-system (above)"
 fi
+render --namespace yard-system --values "$KIND_VALUES" --set-json 'sandboxes.dns.to=[{"ipBlock":{"cidr":"169.254.20.10/32"}}]' >"$out/nodelocal.yaml"
+grep -q 'cidr: 169.254.20.10/32' "$out/nodelocal.yaml" || fail "sandboxes.dns.to doesn't reach the sandbox egress policy"
+# Kept by Helm: every tenant's Namespace and YardTenant, and the policies that wall its sandboxes.
+unkept=$(awk -v RS='\n---\n' '
+	(/\nkind: (Namespace|YardTenant)\n/ || /\nkind: NetworkPolicy\n/ && /name: yard-sandbox-(in|e)gress\n/) && !/helm.sh\/resource-policy: keep/ {
+		match($0, /\n  name: [^\n]*/); print substr($0, RSTART + 9, RLENGTH - 9)
+	}' "$out/kind.yaml")
+[[ -z "$unkept" ]] || fail "not kept through an uninstall: $unkept"
+[[ $(grep -c 'helm.sh/resource-policy: keep' "$out/kind.yaml") -eq 8 ]] || fail "the kind values' two tenants should have 8 kept objects"
 for bad in 'rexClaude.arch=x86_64' 'api.ingress.enabled=true'; do
 	if render --set "$bad" >/dev/null 2>&1; then fail "--set $bad renders; it should be refused"; fi
+done
+for bad in 'sandboxes.dns.to=[]' 'sandboxes.dns.ports=[]'; do
+	if render --values "$KIND_VALUES" --set-json "$bad" >/dev/null 2>&1; then fail "--set-json $bad renders; it should be refused"; fi
 done
 
 # 4. the CRDs: each document the chart's crds/ gives, against yard-controller crds
@@ -52,4 +65,4 @@ cargo run -q --locked -p yard-controller -- crds | jq -S '.items | sort_by(.meta
 [[ "$(jq length "$out/rendered-crds.json")" -eq 4 ]] || fail "the chart renders $(jq length "$out/rendered-crds.json") CRDs, not 4"
 diff -u "$out/types-crds.json" "$out/rendered-crds.json" >&2 || fail "the chart's CRDs aren't what the types generate: UPDATE_CRDS=1 cargo test -p yard-controller crds"
 
-echo "check-chart: version $version; lint, renders (default, kind, ingress, another namespace) and CRDs pass"
+echo "check-chart: version $version; lint, renders (default, kind, ingress, DNS on the node, another namespace), what's kept, refusals and CRDs pass"
