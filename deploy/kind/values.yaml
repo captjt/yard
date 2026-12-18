@@ -1,0 +1,26 @@
+# The chart's values on the local kind cluster: deploy/kind/up installs charts/yard with these.
+# The conformance suite's fixtures aren't the chart's: up applies fixtures.yaml beside it.
+
+# Images built here and loaded into the node, never pulled.
+images:
+  system: { repository: yard-system, tag: dev, pullPolicy: Never }
+  base: { repository: yard-base, tag: dev, pullPolicy: Never }
+
+controller:
+  # A finished task's record: as short as allowed (the event retention), so the suite can see
+  # one go.
+  taskRetention: 10m
+
+# kind publishes this NodePort on 127.0.0.1:7300 only: there's no TLS, so nothing may listen
+# anywhere else.
+api:
+  service: { type: NodePort, nodePort: 30797 }
+
+rexClaude:
+  arch: arm64  # up sets the node's own
+
+tenants:
+  - name: yard
+    templates: [basic, small, no-tasks, files, stuck, broken, broken-no-volume, services, basic-gvisor, idle-rules, sessions-3, rex-claude]
+  - name: yard-other
+    templates: [basic, small, elsewhere]

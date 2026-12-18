@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Pinned tools, installed into .bin/ at the repository root and checked against their checksums.
+# Prints the tool's path, installing it first if it's missing or another version.
+#
+#   scripts/tools helm
+#
+# helm's checksums are the ones Helm publishes beside each tarball, and in its release notes.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BIN="$ROOT/.bin"
+
+HELM_VERSION=v4.3.3
+helm_sha256() {
+	case $1 in
+	darwin-arm64) echo f9159afca8952e25e7fd4f9b74b07cb402b11a6c38c5366f930cfd2ef27f5462 ;;
+	darwin-amd64) echo 5507653dc84c6df03802241446486777b421737ea15cf16f5bc59db8b31244fe ;;
+	linux-amd64) echo 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656 ;;
+	linux-arm64) echo 4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637 ;;
+	*) return 1 ;;
+	esac
+}
+
+die() {
+	echo "scripts/tools: $*" >&2
+	exit 1
+}
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+
+platform() {
+	local os arch
+	os=$(uname -s | tr '[:upper:]' '[:lower:]')
+	case $(uname -m) in
+	x86_64 | amd64) arch=amd64 ;;
+	arm64 | aarch64) arch=arm64 ;;
+	*) die "no pinned build for $(uname -m)" ;;
+	esac
+	echo "$os-$arch"
+}
+
+helm() {
+	local bin="$BIN/helm" p sum
+	if [[ -x "$bin" ]] && [[ "$("$bin" version --template '{{.Version}}' 2>/dev/null)" == "$HELM_VERSION" ]]; then
+		echo "$bin"
+		return
+	fi
+	p=$(platform)
+	sum=$(helm_sha256 "$p") || die "no pinned helm checksum for $p"
+	dir=$(mktemp -d) # global: the trap runs after this function returns
+	trap 'rm -rf "$dir"' EXIT
+	echo "scripts/tools: installing helm $HELM_VERSION into .bin/" >&2
+	curl -fsSL -o "$dir/helm.tgz" "https://get.helm.sh/helm-$HELM_VERSION-$p.tar.gz"
+	[[ "$(sha256 "$dir/helm.tgz")" == "$sum" ]] || die "helm-$HELM_VERSION-$p.tar.gz doesn't match its pinned checksum"
+	tar -xzf "$dir/helm.tgz" -C "$dir"
+	mkdir -p "$BIN"
+	install -m 0755 "$dir/$p/helm" "$bin"
+	echo "$bin"
+}
+
+case "${1:-}" in
+helm) helm ;;
+*)
+	echo "usage: scripts/tools helm" >&2
+	exit 2
+	;;
+esac

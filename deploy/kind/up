@@ -10,14 +10,15 @@
 #   3. agent-sandbox, from the manifest kept here
 #   4. the images yard-system:dev, yard-base:dev and yard-fixture:dev (the base with the
 #      test-only scripted agent, for the fixtures), built if missing (--build: always), loaded
-#   5. Yard: its CRDs, yard-system (the controller and the egress proxy), the templates
-#      (rex-claude, and the conformance suite's fixtures), and two tenants, yard and yard-other
+#   5. Yard, through its chart (charts/yard, with values.yaml here): the CRDs, yard-system (the
+#      controller, the egress proxy), rex-claude, and two tenants, yard and yard-other; then the
+#      conformance suite's fixtures, which aren't the chart's
 #   6. waits until the API answers on 127.0.0.1:7300
 #   7. tokens for the conformance suite, minted once per cluster into .tmp/kind/tokens/ (0600),
 #      and .tmp/kind/target.json, which `yard-conformance --target` reads
 #
-# Only .bin/kind, .kube/config and Docker: never ~/.kube/config. kind is installed into .bin/ with
-# `go install` when it's missing. The API has no TLS: it listens on 127.0.0.1 only.
+# Only .bin/kind, .bin/helm, .kube/config and Docker: never ~/.kube/config. kind is installed into
+# .bin/ with `go install` when it's missing, helm by scripts/tools. The API has no TLS: it listens on 127.0.0.1 only.
 # Removing it all: .bin/kind delete cluster --name yard --kubeconfig .kube/config
 set -euo pipefail
 
@@ -30,11 +31,6 @@ NODE=$CLUSTER-control-plane
 NS=yard-system
 API=http://127.0.0.1:7300
 OUT="$ROOT/.tmp/kind"
-# Tenants: a namespace each, and the templates it may use.
-TENANTS=(
-	"yard basic,small,no-tasks,files,stuck,broken,broken-no-volume,services,basic-gvisor,idle-rules,sessions-3,rex-claude"
-	"yard-other basic,small,elsewhere"
-)
 export KUBECONFIG="$ROOT/.kube/config"
 
 # gVisor, pinned. The checksums are of gvisor.tar.bz2, as published beside it, per architecture.
@@ -78,6 +74,7 @@ if [[ ! -x "$KIND" ]]; then
 	say "installing kind $KIND_VERSION into .bin/"
 	GOBIN="$ROOT/.bin" go install "sigs.k8s.io/kind@$KIND_VERSION"
 fi
+HELM=$("$ROOT/scripts/tools" helm)
 
 # ---------------------------------------------------------------- 1. the cluster
 mkdir -p "$ROOT/.kube"
@@ -144,18 +141,21 @@ say "loading the images into the node"
 out=$("$KIND" load docker-image yard-system:dev yard-base:dev yard-fixture:dev --name "$CLUSTER" 2>&1) || die "loading the images failed: $out"
 
 # ---------------------------------------------------------------- 5. Yard
-say "applying Yard's manifests"
+say "installing Yard's chart"
 kubectl apply -f "$HERE/gvisor.yaml" >/dev/null
-kubectl apply --server-side --force-conflicts -f "$ROOT/deploy/crds.json" >/dev/null
+# On a new cluster the chart's crds/ makes the CRDs. Helm never changes them after, so on one that
+# has them, they're brought up to date first: the upgrade step a release's notes give.
+if kubectl get crd yardtemplates.yard.dev >/dev/null 2>&1; then
+	kubectl apply --server-side --force-conflicts -f "$ROOT/charts/yard/crds/" >/dev/null
+fi
+# The node's CPU: rex-claude and the fixtures run on it. --take-ownership: a cluster made before the
+# chart has the same objects, applied by kubectl.
+case $(docker exec "$NODE" uname -m) in aarch64 | arm64) arch=arm64 ;; *) arch=amd64 ;; esac
+"$HELM" upgrade --install yard "$ROOT/charts/yard" --namespace "$NS" --create-namespace --take-ownership \
+	--values "$HERE/values.yaml" --set "rexClaude.arch=$arch" --wait --timeout 5m >/dev/null
 kubectl wait --for=condition=Established --timeout=60s \
 	crd/yardtemplates.yard.dev crd/yardtenants.yard.dev crd/yardsandboxes.yard.dev crd/yardtasks.yard.dev >/dev/null
-kubectl apply -f "$HERE/system.yaml" >/dev/null
-kubectl apply -f "$ROOT/deploy/templates/rex-claude.yaml" -f "$HERE/fixtures.yaml" >/dev/null
-for t in "${TENANTS[@]}"; do
-	read -r ns templates <<<"$t"
-	list="[${templates//,/, }]"
-	sed -e "s/__NS__/$ns/g" -e "s/__TEMPLATES__/$list/" "$HERE/tenant.yaml.tpl" | kubectl apply -f - >/dev/null
-done
+sed "s/arch: arm64,/arch: $arch,/" "$HERE/fixtures.yaml" | kubectl apply -f - >/dev/null
 if $build; then
 	# Same tags, new images: the system's pods take them only when they start again.
 	kubectl -n "$NS" rollout restart deploy/yard-controller deploy/yard-egress >/dev/null

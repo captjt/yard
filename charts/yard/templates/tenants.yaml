@@ -1,22 +1,37 @@
-# One tenant: its namespace, the templates it may use, what Yard may do there, and how its
-# sandboxes are walled in. deploy/kind/up fills in __NS__ and __TEMPLATES__ for each.
+{{- /*
+Each tenant: its namespace, the templates it may use, what Yard may do there, and how its
+sandboxes are walled in.
+*/ -}}
+{{- $root := . -}}
+{{- $ns := .Release.Namespace -}}
+{{- range $t := .Values.tenants }}
+{{- if not $t.name }}{{ fail "each tenant needs a name" }}{{ end }}
+{{- if eq $t.name $ns }}{{ fail (printf "tenant %s: Yard's own namespace can't be a tenant's" $t.name) }}{{ end }}
+{{- if ne (toString $t.createNamespace) "false" }}
+---
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: __NS__
+  name: {{ $t.name }}
+  labels: {{- include "yard.labels" $root | nindent 4 }}
+{{- end }}
 ---
 apiVersion: yard.dev/v1alpha1
 kind: YardTenant
 metadata:
-  name: __NS__
+  name: {{ $t.name }}
+  labels: {{- include "yard.labels" $root | nindent 4 }}
 spec:
-  templates: __TEMPLATES__
+  templates: {{ $t.templates | default list | toJson }}
 ---
 # The controller, in this namespace only: its records, each sandbox's pod, volume and files, and
 # the network policies of its templates' services.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
-metadata: { name: yard-controller, namespace: __NS__ }
+metadata:
+  name: yard-controller
+  namespace: {{ $t.name }}
+  labels: {{- include "yard.labels" $root | nindent 4 }}
 rules:
   - apiGroups: [yard.dev]
     resources: [yardsandboxes, yardtasks]
@@ -39,14 +54,20 @@ rules:
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
-metadata: { name: yard-controller, namespace: __NS__ }
+metadata:
+  name: yard-controller
+  namespace: {{ $t.name }}
+  labels: {{- include "yard.labels" $root | nindent 4 }}
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: yard-controller }
-subjects: [{ kind: ServiceAccount, name: yard-controller, namespace: yard-system }]
+subjects: [{ kind: ServiceAccount, name: yard-controller, namespace: {{ $ns }} }]
 ---
 # yard-egress: which pod an address is, and which hosts its template allows.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
-metadata: { name: yard-egress, namespace: __NS__ }
+metadata:
+  name: yard-egress
+  namespace: {{ $t.name }}
+  labels: {{- include "yard.labels" $root | nindent 4 }}
 rules:
   - apiGroups: [""]
     resources: [pods]
@@ -54,15 +75,21 @@ rules:
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
-metadata: { name: yard-egress, namespace: __NS__ }
+metadata:
+  name: yard-egress
+  namespace: {{ $t.name }}
+  labels: {{- include "yard.labels" $root | nindent 4 }}
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: yard-egress }
-subjects: [{ kind: ServiceAccount, name: yard-egress, namespace: yard-system }]
+subjects: [{ kind: ServiceAccount, name: yard-egress, namespace: {{ $ns }} }]
 ---
 # In: only the controller (the gateway, and the idle check's deckhand calls) reaches a sandbox.
 # Rex's listener admits anyone who reaches it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: { name: yard-sandbox-ingress, namespace: __NS__ }
+metadata:
+  name: yard-sandbox-ingress
+  namespace: {{ $t.name }}
+  labels: {{- include "yard.labels" $root | nindent 4 }}
 spec:
   podSelector:
     matchLabels: { yard.dev/role: sandbox }
@@ -70,7 +97,7 @@ spec:
   ingress:
     - from:
         - namespaceSelector:
-            matchLabels: { kubernetes.io/metadata.name: yard-system }
+            matchLabels: { kubernetes.io/metadata.name: {{ $ns }} }
           podSelector:
             matchLabels: { app: yard-controller }
       ports:
@@ -81,7 +108,10 @@ spec:
 # API server. A template's egress.services add rules of their own (yard-services-<template>).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: { name: yard-sandbox-egress, namespace: __NS__ }
+metadata:
+  name: yard-sandbox-egress
+  namespace: {{ $t.name }}
+  labels: {{- include "yard.labels" $root | nindent 4 }}
 spec:
   podSelector:
     matchLabels: { yard.dev/role: sandbox }
@@ -97,8 +127,9 @@ spec:
         - { port: 53, protocol: TCP }
     - to:
         - namespaceSelector:
-            matchLabels: { kubernetes.io/metadata.name: yard-system }
+            matchLabels: { kubernetes.io/metadata.name: {{ $ns }} }
           podSelector:
             matchLabels: { app: yard-egress }
       ports:
         - { port: 3128, protocol: TCP }
+{{- end }}

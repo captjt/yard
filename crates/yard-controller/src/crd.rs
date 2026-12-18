@@ -3,7 +3,7 @@
 //! which only the controller writes.
 //!
 //! Their definitions are generated from these types (`yard-controller crds`) and checked in at
-//! `deploy/crds.json`; a test fails when the two differ.
+//! the chart's `crds/` folder; a test fails when the two differ.
 //!
 //! A client's labels and annotations live in the `YardSandbox`'s spec and nowhere else: never on a
 //! pod, a `Sandbox`, a Secret or a volume, where a policy's selector could match them. File
@@ -578,7 +578,7 @@ fn task_crd() -> CustomResourceDefinition {
     )
 }
 
-/// Every definition, as `deploy/crds.json` holds them.
+/// Every definition, as a `List`: the chart's `crds/` folder holds each in a file of its own.
 pub fn crds() -> serde_json::Value {
     let items = [YardTemplate::crd(), YardTenant::crd(), sandbox_crd(), task_crd()];
     let mut list = serde_json::json!({"apiVersion": "v1", "kind": "List", "items": items});
@@ -594,16 +594,33 @@ pub fn crds() -> serde_json::Value {
 mod tests {
     use super::*;
 
-    /// `deploy/crds.json` is what these types generate. `UPDATE_CRDS=1` writes it.
+    /// The chart's `crds/` folder is what these types generate, one file per definition (Helm
+    /// takes no `List` there). `UPDATE_CRDS=1` writes it.
     #[test]
-    fn crds_json_is_what_the_types_generate() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/crds.json");
-        let want = serde_json::to_string_pretty(&crds()).unwrap() + "\n";
-        if std::env::var_os("UPDATE_CRDS").is_some() {
-            std::fs::write(path, &want).unwrap();
+    fn the_charts_crds_are_what_the_types_generate() {
+        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../charts/yard/crds"));
+        let update = std::env::var_os("UPDATE_CRDS").is_some();
+        let mut want = BTreeMap::new();
+        for crd in crds()["items"].as_array().unwrap() {
+            let file = format!("{}.json", crd["metadata"]["name"].as_str().unwrap());
+            want.insert(file, serde_json::to_string_pretty(crd).unwrap() + "\n");
         }
-        let have = std::fs::read_to_string(path).unwrap_or_default();
-        assert!(have == want, "deploy/crds.json differs from the types: run UPDATE_CRDS=1 cargo test -p yard-controller crds_json");
+        if update {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                std::fs::remove_file(entry.unwrap().path()).unwrap();
+            }
+            for (file, body) in &want {
+                std::fs::write(dir.join(file), body).unwrap();
+            }
+        }
+        let have: BTreeMap<String, String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                (e.file_name().to_string_lossy().into_owned(), std::fs::read_to_string(e.path()).unwrap())
+            })
+            .collect();
+        assert!(have == want, "charts/yard/crds/ differs from the types: run UPDATE_CRDS=1 cargo test -p yard-controller crds");
     }
 
     #[test]

@@ -1,0 +1,110 @@
+# Yard's chart. Install it into the namespace Yard runs in, after agent-sandbox:
+#   helm install yard oci://ghcr.io/captjt/charts/yard -n yard-system --create-namespace
+# The API has no TLS of its own: it stays inside the cluster (a ClusterIP Service) unless an
+# Ingress, or a Gateway of your own, terminates TLS in front of it.
+
+# Where Yard's images live: <registry>/yard-system, <registry>/yard-base. The one place it's
+# named; scripts/release reads it from here.
+registry: ghcr.io/captjt
+
+images:
+  # yard-controller, yard-egress, and deckhand, which Yard adds to every sandbox.
+  system:
+    repository: ""  # <registry>/yard-system
+    tag: ""         # the chart's appVersion
+    digest: ""      # sha256:…, pinned beside the tag
+    pullPolicy: IfNotPresent
+  # The rex-claude template's sandbox: Rex and Claude Code. A release publishes it only when it
+  # says so; otherwise build it (images/Dockerfile) and push it where your cluster can pull it.
+  base:
+    repository: ""  # <registry>/yard-base
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  # deckhand's own image, if not the system image's.
+  deckhand:
+    repository: ""
+    tag: ""
+    digest: ""
+    pullPolicy: ""
+
+# Pull secrets, by name, in Yard's namespace, for its own pods.
+imagePullSecrets: []
+
+controller:
+  # How long events, and deleted records, are kept (at least 10m).
+  eventRetention: 10m
+  # How long a finished task's record is kept, from when it finished.
+  taskRetention: 7d
+  # How long the gateway holds a connection while a sandbox wakes.
+  wakeTimeout: 120s
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { memory: 512Mi }
+  nodeSelector: {}
+  tolerations: []
+
+egress:
+  resources:
+    requests: { cpu: 20m, memory: 16Mi }
+    limits: { memory: 256Mi }
+  nodeSelector: {}
+  tolerations: []
+
+# The API and the gateway: one Service, port 80 to the controller's 8080.
+api:
+  service:
+    type: ClusterIP
+    port: 80
+    nodePort: null  # with type NodePort, a fixed port
+  # An Ingress in front of the API, off by default. It must terminate TLS: tokens travel in
+  # every request.
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: ""          # yard.example.com
+    tlsSecretName: "" # the Secret holding its certificate
+
+# gVisor: the RuntimeClass that runs a pod under it. Off, or with a cluster that has none,
+# templates that need it (rex-claude among them) are left out.
+gvisor:
+  enabled: true
+  runtimeClassName: gvisor
+
+# Every sandbox, whatever its template.
+sandboxes:
+  nodeSelector: {}
+  tolerations: []
+  # Pull secrets, by name, that each tenant's namespace holds for its templates' images.
+  imagePullSecrets: []
+
+# The CRDs come from the chart's crds/ folder on install (helm install --skip-crds leaves them
+# out). Helm never deletes them, so an uninstall leaves every sandbox's record where it was.
+crds:
+  # Upgrades: a hook brings the CRDs up to this chart's before anything else changes.
+  upgrade: true
+
+# agent-sandbox runs the sandboxes' pods. It's a prerequisite: install it first.
+agentSandbox:
+  version: v1.0.13
+
+# rex-claude, Yard's own template: Rex with Claude Code, under gVisor.
+rexClaude:
+  enabled: true
+  # The CPU its sandboxes run on (amd64 or arm64): the image has both.
+  arch: amd64
+  max: 4
+  volume:
+    size: 2Gi
+    storageClass: ""  # the cluster's default
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { memory: 3Gi }
+
+# Tenants: each a namespace of its own, the templates it may use, and the roles and network
+# policies Yard needs there.
+#   - name: team-a
+#     templates: [rex-claude]
+#     createNamespace: true  # false: the namespace exists already
+tenants: []
