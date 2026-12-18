@@ -23,18 +23,25 @@ fn schema_of<T: JsonSchema>(g: &mut SchemaGenerator) -> Schema {
     g.subschema_for::<T>()
 }
 
+/// A route's HTTP method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
+    /// `GET`.
     Get,
+    /// `PUT`.
     Put,
+    /// `POST`.
     Post,
+    /// `PATCH`.
     Patch,
+    /// `DELETE`.
     Delete,
     /// The gateway: whatever method the sandbox's Rex or deckhand takes.
     Any,
 }
 
 impl Method {
+    /// Its name in upper case, as HTTP writes it; `ANY` for the gateway.
     pub fn as_str(self) -> &'static str {
         match self {
             Method::Get => "GET",
@@ -47,50 +54,78 @@ impl Method {
     }
 }
 
+/// What a request or an answer carries.
 #[derive(Clone, Copy)]
 pub enum Body {
+    /// Nothing.
     Empty,
+    /// JSON, of the schema this function gives.
     Json(SchemaFn),
+    /// Bytes, of this content type.
     Bytes(&'static str),
     /// Whatever the sandbox answers (the gateway).
     Passed,
 }
 
+/// Where a parameter is given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum In {
+    /// A part of the path, such as `{name}`.
     Path,
+    /// The query string.
     Query,
+    /// A header, such as `If-Match`.
     Header,
 }
 
+/// One of a route's parameters.
 #[derive(Clone)]
 pub struct Param {
+    /// Its name, as written in the path, query or header.
     pub name: &'static str,
+    /// Where it's given.
     pub location: In,
+    /// Whether the route answers 400 without it.
     pub required: bool,
     /// May be given more than once.
     pub repeated: bool,
+    /// What it means, for the OpenAPI document.
     pub description: &'static str,
+    /// Its schema.
     pub schema: SchemaFn,
 }
 
+/// One answer a route can give: a status, what it means, and what it carries.
 #[derive(Clone)]
 pub struct Answer {
+    /// The HTTP status.
     pub status: u16,
+    /// When it's given, and for an error, its codes.
     pub description: Cow<'static, str>,
+    /// What it carries.
     pub body: Body,
 }
 
+/// One route of API v0.
 #[derive(Clone)]
 pub struct Route {
+    /// Its method; [`Method::Any`] for the gateway.
     pub method: Method,
+    /// Its path, with parameters in braces: `/v1/sandboxes/{name}`.
     pub path: &'static str,
+    /// Its OpenAPI `operationId`, unique among the routes.
     pub operation: &'static str,
+    /// The scope a token needs for it.
     pub scope: Scope,
+    /// One line on what it does.
     pub summary: &'static str,
+    /// Its rules, or empty.
     pub description: &'static str,
+    /// Its parameters.
     pub params: Vec<Param>,
+    /// What its request carries.
     pub request: Body,
+    /// Every answer it can give, one per status, in order of status.
     pub answers: Vec<Answer>,
 }
 

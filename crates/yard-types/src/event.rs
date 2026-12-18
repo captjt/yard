@@ -19,12 +19,17 @@ pub enum SandboxEventType {
     Queued,
     /// A pod is starting: made and admitted, a place came free, or a pod died and another starts.
     Starting,
+    /// Its pod is up, and Rex answers.
     Ready,
+    /// Its pod went, by a request or for idle; its volume and place stay.
     Paused,
     /// A resume, or a connection that woke it. `phase` says whether it's `starting` or `queued`.
     Resumed,
+    /// It gave up its place, by a request or after `release_after`; its volume stays.
     Released,
+    /// It's gone, with its volume: by a request, after its `ttl`, or outside the API.
     Deleted,
+    /// It couldn't start, or wasn't ready within `start_timeout`.
     Failed,
     /// Its annotations or a file changed: `revision` is the new one.
     Updated,
@@ -35,18 +40,27 @@ pub enum SandboxEventType {
 pub struct SandboxEvent {
     /// Its place in the stream: rises by one with each event of the tenant's.
     pub seq: u64,
+    /// When it happened.
     pub at: Time,
+    /// What happened.
     #[serde(rename = "type")]
     pub kind: SandboxEventType,
+    /// The sandbox's name.
     pub sandbox: SandboxName,
+    /// The sandbox's uid: which incarnation of the name it's about.
     pub uid: String,
     /// Its phase after the event.
     pub phase: Phase,
+    /// Its generation after the event: raised each time a pod starts for it.
     pub generation: u64,
+    /// What has become of its volume, after the event.
     pub volume: VolumeState,
+    /// Its revision after the event.
     pub revision: Revision,
+    /// In `queued`: its place in its template's queue, from 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<u32>,
+    /// Why, as the sandbox's `reason` says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -54,16 +68,23 @@ pub struct SandboxEvent {
 /// One event about a task: it moved to `phase`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TaskEvent {
+    /// Its place in the stream, shared with the tenant's sandbox events.
     pub seq: u64,
+    /// When it happened.
     pub at: Time,
     /// The phase it moved to.
     #[serde(rename = "type")]
     pub kind: TaskPhase,
+    /// The task's ID.
     pub task: TaskId,
+    /// The task's uid: which incarnation of the ID it's about.
     pub uid: String,
+    /// The sandbox it runs in.
     pub sandbox: SandboxName,
+    /// In `queued`: its sandbox's place in its template's queue, from 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<u32>,
+    /// Why, as the task's `reason` says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -72,11 +93,14 @@ pub struct TaskEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "object", rename_all = "snake_case")]
 pub enum Event {
+    /// About a sandbox: `"object": "sandbox"`.
     Sandbox(SandboxEvent),
+    /// About a task: `"object": "task"`.
     Task(TaskEvent),
 }
 
 impl Event {
+    /// Its place in the stream.
     pub fn seq(&self) -> u64 {
         match self {
             Event::Sandbox(e) => e.seq,
@@ -84,6 +108,7 @@ impl Event {
         }
     }
 
+    /// The sandbox it's about, or the task's sandbox.
     pub fn sandbox(&self) -> &SandboxName {
         match self {
             Event::Sandbox(e) => &e.sandbox,
@@ -96,7 +121,9 @@ impl Event {
 /// next. A poll that found nothing answers the cursor it was given.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct EventPage {
+    /// The events, oldest first.
     pub events: Vec<Event>,
+    /// The cursor to give the next poll.
     pub cursor: Cursor,
 }
 
@@ -114,6 +141,7 @@ pub enum Scope {
 }
 
 impl Scope {
+    /// Its name on the wire: `read`, `manage` or `attach`.
     pub fn as_str(self) -> &'static str {
         match self {
             Scope::Read => "read",

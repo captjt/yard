@@ -7,8 +7,10 @@
         "type": "string"
       },
       "BundleHead": {
+        "description": "One ref a git bundle carries.",
         "properties": {
           "commit": {
+            "description": "The commit it points at, in hex: 40 digits, or 64 in a SHA-256 repository.",
             "type": "string"
           },
           "name": {
@@ -69,7 +71,8 @@
         "description": "Every error answer: `{error: {code, message}}`. A 409 or 412 about a sandbox or a task also\ncarries it as it is now, so a client needn't read it again.",
         "properties": {
           "error": {
-            "$ref": "#/components/schemas/ErrorDetail"
+            "$ref": "#/components/schemas/ErrorDetail",
+            "description": "What went wrong."
           },
           "sandbox": {
             "anyOf": [
@@ -79,7 +82,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "The sandbox as it is now, with most 409s and 412s about one (`spec_mismatch`,\n`wrong_phase`, `revision_mismatch`, `tasks_disabled`, `unknown_repo`)."
           },
           "task": {
             "anyOf": [
@@ -89,7 +93,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "The task as it is now, with a 409 about one (`spec_mismatch`, `wrong_phase`,\n`no_branch`)."
           }
         },
         "required": [
@@ -203,9 +208,11 @@
         ]
       },
       "ErrorDetail": {
+        "description": "An error's code and message.",
         "properties": {
           "code": {
-            "$ref": "#/components/schemas/ErrorCode"
+            "$ref": "#/components/schemas/ErrorCode",
+            "description": "What went wrong, in a word a client can rely on."
           },
           "message": {
             "description": "For people: what went wrong, and what to do about it.",
@@ -223,6 +230,7 @@
         "oneOf": [
           {
             "$ref": "#/components/schemas/SandboxEvent",
+            "description": "About a sandbox: `\"object\": \"sandbox\"`.",
             "properties": {
               "object": {
                 "const": "sandbox",
@@ -236,6 +244,7 @@
           },
           {
             "$ref": "#/components/schemas/TaskEvent",
+            "description": "About a task: `\"object\": \"task\"`.",
             "properties": {
               "object": {
                 "const": "task",
@@ -253,9 +262,11 @@
         "description": "`GET /v1/events`: the events after the cursor given, oldest first, and the cursor to give\nnext. A poll that found nothing answers the cursor it was given.",
         "properties": {
           "cursor": {
-            "$ref": "#/components/schemas/Cursor"
+            "$ref": "#/components/schemas/Cursor",
+            "description": "The cursor to give the next poll."
           },
           "events": {
+            "description": "The events, oldest first.",
             "items": {
               "$ref": "#/components/schemas/Event"
             },
@@ -290,7 +301,8 @@
             "type": "array"
           },
           "key": {
-            "$ref": "#/components/schemas/FileKey"
+            "$ref": "#/components/schemas/FileKey",
+            "description": "Its key: the file's name under `/run/yard/files/`."
           },
           "required": {
             "default": false,
@@ -307,7 +319,8 @@
         "description": "One of a sandbox's files, as its status shows it: never its contents or its hash.",
         "properties": {
           "key": {
-            "$ref": "#/components/schemas/FileKey"
+            "$ref": "#/components/schemas/FileKey",
+            "description": "The slot it fills."
           },
           "revision": {
             "$ref": "#/components/schemas/Revision",
@@ -337,7 +350,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "How long it may sit idle while `ready` before it's paused: a duration (90s, 15m, 2h, 7d),\nor `never`."
           },
           "release_after": {
             "anyOf": [
@@ -347,7 +361,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "How long it may stay `paused` before it's released: a duration, or `never`."
           },
           "waiting_after": {
             "anyOf": [
@@ -357,20 +372,22 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "The same, while an agent in it is waiting on a person: a duration, or `never`."
           }
         },
         "type": "object"
       },
       "IdleProbe": {
         "additionalProperties": false,
-        "description": "An address in the pod that answers `GET` with `{busy, reason, last_activity}`:\n`http://localhost:<port><path>`, asked from inside the pod.",
+        "description": "An address in the pod that answers `GET` with `{busy, reason, last_activity}`:\n`http://127.0.0.1:<port><path>`, asked by deckhand from inside the pod.",
         "properties": {
           "path": {
-            "description": "Starts with `/`.",
+            "description": "Starts with `/`; at most 256 printable characters.",
             "type": "string"
           },
           "port": {
+            "description": "The port it listens on, on `127.0.0.1`; not 0.",
             "format": "uint16",
             "maximum": 65535,
             "minimum": 0,
@@ -384,12 +401,24 @@
         "type": "object"
       },
       "Isolation": {
-        "enum": [
-          "gvisor",
-          "runc",
-          "microvm"
-        ],
-        "type": "string"
+        "description": "How a template's pods are kept from the node they run on.",
+        "oneOf": [
+          {
+            "const": "gvisor",
+            "description": "gVisor: the pod's programs talk to gVisor's kernel, not the node's.",
+            "type": "string"
+          },
+          {
+            "const": "runc",
+            "description": "The node's own kernel, as any pod.",
+            "type": "string"
+          },
+          {
+            "const": "microvm",
+            "description": "A virtual machine per pod. Named for later: no cluster offers it yet.",
+            "type": "string"
+          }
+        ]
       },
       "LabelSelector": {
         "description": "`key=value`: the label `key` must be there with the value `value`.",
@@ -454,6 +483,7 @@
         "description": "`PUT /v1/sandboxes/{name}/repos/{repo}`: a git bundle went in.",
         "properties": {
           "bundle_bytes": {
+            "description": "The bundle's size, in bytes.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -470,10 +500,12 @@
             "type": "array"
           },
           "repo": {
-            "$ref": "#/components/schemas/RepoName"
+            "$ref": "#/components/schemas/RepoName",
+            "description": "Its name there: it's at `~/work/<repo>`."
           },
           "sandbox": {
-            "$ref": "#/components/schemas/SandboxName"
+            "$ref": "#/components/schemas/SandboxName",
+            "description": "The sandbox it went into."
           }
         },
         "required": [
@@ -497,10 +529,12 @@
               "type": "string"
             },
             "default": {},
+            "description": "Its annotations, as they are now.",
             "type": "object"
           },
           "created_at": {
-            "$ref": "#/components/schemas/Time"
+            "$ref": "#/components/schemas/Time",
+            "description": "When its name was made, this time."
           },
           "deletes_at": {
             "anyOf": [
@@ -516,6 +550,7 @@
           "env": {
             "additionalProperties": false,
             "default": {},
+            "description": "The environment it was made with.",
             "patternProperties": {
               "^[A-Za-z_][A-Za-z0-9_]{0,127}$": {
                 "type": "string"
@@ -525,6 +560,7 @@
           },
           "files": {
             "default": [],
+            "description": "Its files, each with its revision: never their contents.",
             "items": {
               "$ref": "#/components/schemas/FileStatus"
             },
@@ -545,19 +581,23 @@
               "$ref": "#/components/schemas/LabelValue"
             },
             "default": {},
+            "description": "Its labels, as it was made with them.",
             "type": "object"
           },
           "message": {
+            "description": "More about the reason, for people: in `failed`, what Kubernetes said about its pod.",
             "type": [
               "string",
               "null"
             ]
           },
           "name": {
-            "$ref": "#/components/schemas/SandboxName"
+            "$ref": "#/components/schemas/SandboxName",
+            "description": "Its name, unique in its tenant."
           },
           "phase": {
-            "$ref": "#/components/schemas/Phase"
+            "$ref": "#/components/schemas/Phase",
+            "description": "Where it is in its life."
           },
           "phase_at": {
             "$ref": "#/components/schemas/Time",
@@ -584,7 +624,7 @@
             "description": "When it last became ready."
           },
           "reason": {
-            "description": "Why it's in this phase: `created`, `admitted`, `resumed`, `restarted`, `requested`, `idle`,\n`release_after`, `ttl`, `external`, `start_failed`. More may come.",
+            "description": "Why it's in this phase: `created`, `admitted`, `resumed`, `restarted`, `requested`, `idle`,\n`release_after`, `ttl`, `external`, `start_failed`, `start_timeout`. More may come.",
             "type": [
               "string",
               "null"
@@ -614,17 +654,20 @@
             "description": "Moves when its annotations or a file change, and only then: a phase change never moves it."
           },
           "template": {
-            "$ref": "#/components/schemas/TemplateName"
+            "$ref": "#/components/schemas/TemplateName",
+            "description": "The template it was made from."
           },
           "ttl": {
-            "$ref": "#/components/schemas/Limit"
+            "$ref": "#/components/schemas/Limit",
+            "description": "How long it's kept once released or failed: its spec's, or 7d."
           },
           "uid": {
             "description": "New each time the name is made again after a delete.",
             "type": "string"
           },
           "volume": {
-            "$ref": "#/components/schemas/VolumeState"
+            "$ref": "#/components/schemas/VolumeState",
+            "description": "What has become of its home volume."
           }
         },
         "required": [
@@ -646,9 +689,11 @@
         "description": "One event about a sandbox.",
         "properties": {
           "at": {
-            "$ref": "#/components/schemas/Time"
+            "$ref": "#/components/schemas/Time",
+            "description": "When it happened."
           },
           "generation": {
+            "description": "Its generation after the event: raised each time a pod starts for it.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -658,6 +703,7 @@
             "description": "Its phase after the event."
           },
           "position": {
+            "description": "In `queued`: its place in its template's queue, from 1.",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -666,16 +712,19 @@
             ]
           },
           "reason": {
+            "description": "Why, as the sandbox's `reason` says it.",
             "type": [
               "string",
               "null"
             ]
           },
           "revision": {
-            "$ref": "#/components/schemas/Revision"
+            "$ref": "#/components/schemas/Revision",
+            "description": "Its revision after the event."
           },
           "sandbox": {
-            "$ref": "#/components/schemas/SandboxName"
+            "$ref": "#/components/schemas/SandboxName",
+            "description": "The sandbox's name."
           },
           "seq": {
             "description": "Its place in the stream: rises by one with each event of the tenant's.",
@@ -684,13 +733,16 @@
             "type": "integer"
           },
           "type": {
-            "$ref": "#/components/schemas/SandboxEventType"
+            "$ref": "#/components/schemas/SandboxEventType",
+            "description": "What happened."
           },
           "uid": {
+            "description": "The sandbox's uid: which incarnation of the name it's about.",
             "type": "string"
           },
           "volume": {
-            "$ref": "#/components/schemas/VolumeState"
+            "$ref": "#/components/schemas/VolumeState",
+            "description": "What has become of its volume, after the event."
           }
         },
         "required": [
@@ -710,16 +762,6 @@
         "description": "What happened to a sandbox.",
         "oneOf": [
           {
-            "enum": [
-              "ready",
-              "paused",
-              "released",
-              "deleted",
-              "failed"
-            ],
-            "type": "string"
-          },
-          {
             "const": "queued",
             "description": "Made, or resumed, and waiting for admission.",
             "type": "string"
@@ -730,8 +772,33 @@
             "type": "string"
           },
           {
+            "const": "ready",
+            "description": "Its pod is up, and Rex answers.",
+            "type": "string"
+          },
+          {
+            "const": "paused",
+            "description": "Its pod went, by a request or for idle; its volume and place stay.",
+            "type": "string"
+          },
+          {
             "const": "resumed",
             "description": "A resume, or a connection that woke it. `phase` says whether it's `starting` or `queued`.",
+            "type": "string"
+          },
+          {
+            "const": "released",
+            "description": "It gave up its place, by a request or after `release_after`; its volume stays.",
+            "type": "string"
+          },
+          {
+            "const": "deleted",
+            "description": "It's gone, with its volume: by a request, after its `ttl`, or outside the API.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "It couldn't start, or wasn't ready within `start_timeout`.",
             "type": "string"
           },
           {
@@ -745,9 +812,11 @@
         "description": "`GET /v1/sandboxes`: the sandboxes that aren't deleted, and the cursor to watch from, taken\nat the same moment, so nothing falls between the list and the watch.",
         "properties": {
           "cursor": {
-            "$ref": "#/components/schemas/Cursor"
+            "$ref": "#/components/schemas/Cursor",
+            "description": "Where a watch from this list starts: give it to `GET /v1/events`."
           },
           "sandboxes": {
+            "description": "The sandboxes that aren't deleted.",
             "items": {
               "$ref": "#/components/schemas/Sandbox"
             },
@@ -777,6 +846,7 @@
               ]
             },
             "default": {},
+            "description": "The annotations to set (a value) or remove (`null`).",
             "type": "object"
           }
         },
@@ -814,7 +884,8 @@
             "type": "object"
           },
           "idle": {
-            "$ref": "#/components/schemas/IdleOverrides"
+            "$ref": "#/components/schemas/IdleOverrides",
+            "description": "Its own idle times, over its template's."
           },
           "labels": {
             "additionalProperties": {
@@ -824,7 +895,8 @@
             "type": "object"
           },
           "template": {
-            "$ref": "#/components/schemas/TemplateName"
+            "$ref": "#/components/schemas/TemplateName",
+            "description": "The template it's made from: one its tenant is allowed."
           },
           "ttl": {
             "anyOf": [
@@ -847,7 +919,8 @@
         "description": "A task, as it is.",
         "properties": {
           "agent": {
-            "$ref": "#/components/schemas/AgentName"
+            "$ref": "#/components/schemas/AgentName",
+            "description": "The agent it runs."
           },
           "branch": {
             "description": "`yard/<id>`, when it has a repository.",
@@ -857,7 +930,8 @@
             ]
           },
           "created_at": {
-            "$ref": "#/components/schemas/Time"
+            "$ref": "#/components/schemas/Time",
+            "description": "When it was made."
           },
           "delivered_at": {
             "anyOf": [
@@ -867,7 +941,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "When deckhand typed its prompt."
           },
           "finished_at": {
             "anyOf": [
@@ -877,35 +952,42 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "When it ended: its record is removed 7 days after."
           },
           "id": {
-            "$ref": "#/components/schemas/TaskId"
+            "$ref": "#/components/schemas/TaskId",
+            "description": "Its ID, chosen by the client, unique in its tenant while its record is kept."
           },
           "labels": {
             "additionalProperties": {
               "$ref": "#/components/schemas/LabelValue"
             },
             "default": {},
+            "description": "Its labels.",
             "type": "object"
           },
           "message": {
+            "description": "More about its phase, for people: why it isn't delivered yet, what deckhand saw when it\nwas interrupted, or that an interrupt is still to come.",
             "type": [
               "string",
               "null"
             ]
           },
           "pane": {
+            "description": "The pane, in that session, its agent runs in.",
             "type": [
               "string",
               "null"
             ]
           },
           "phase": {
-            "$ref": "#/components/schemas/TaskPhase"
+            "$ref": "#/components/schemas/TaskPhase",
+            "description": "Where it is."
           },
           "phase_at": {
-            "$ref": "#/components/schemas/Time"
+            "$ref": "#/components/schemas/Time",
+            "description": "When it entered its phase."
           },
           "position": {
             "description": "In `queued`: its sandbox's place in the queue.",
@@ -917,6 +999,7 @@
             ]
           },
           "prompt": {
+            "description": "The prompt, as given.",
             "type": "string"
           },
           "reason": {
@@ -934,7 +1017,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "The branch it started from, if one was given."
           },
           "repo": {
             "anyOf": [
@@ -944,10 +1028,12 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "The repository it works in, if it has one."
           },
           "sandbox": {
-            "$ref": "#/components/schemas/SandboxName"
+            "$ref": "#/components/schemas/SandboxName",
+            "description": "The sandbox it runs in."
           },
           "sandbox_phase": {
             "anyOf": [
@@ -993,9 +1079,11 @@
         "description": "One event about a task: it moved to `phase`.",
         "properties": {
           "at": {
-            "$ref": "#/components/schemas/Time"
+            "$ref": "#/components/schemas/Time",
+            "description": "When it happened."
           },
           "position": {
+            "description": "In `queued`: its sandbox's place in its template's queue, from 1.",
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -1004,27 +1092,32 @@
             ]
           },
           "reason": {
+            "description": "Why, as the task's `reason` says it.",
             "type": [
               "string",
               "null"
             ]
           },
           "sandbox": {
-            "$ref": "#/components/schemas/SandboxName"
+            "$ref": "#/components/schemas/SandboxName",
+            "description": "The sandbox it runs in."
           },
           "seq": {
+            "description": "Its place in the stream, shared with the tenant's sandbox events.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
           },
           "task": {
-            "$ref": "#/components/schemas/TaskId"
+            "$ref": "#/components/schemas/TaskId",
+            "description": "The task's ID."
           },
           "type": {
             "$ref": "#/components/schemas/TaskPhase",
             "description": "The phase it moved to."
           },
           "uid": {
+            "description": "The task's uid: which incarnation of the ID it's about.",
             "type": "string"
           }
         },
@@ -1047,9 +1140,11 @@
         "description": "`GET /v1/tasks`: the tasks, and the cursor to watch from.",
         "properties": {
           "cursor": {
-            "$ref": "#/components/schemas/Cursor"
+            "$ref": "#/components/schemas/Cursor",
+            "description": "Where a watch from this list starts: give it to `GET /v1/events`."
           },
           "tasks": {
+            "description": "The tasks whose records are kept.",
             "items": {
               "$ref": "#/components/schemas/Task"
             },
@@ -1072,7 +1167,7 @@
           },
           {
             "const": "starting",
-            "description": "Its sandbox is starting or resuming.",
+            "description": "Not delivered yet: its sandbox is starting or resuming, or is ready and deckhand hasn't\ntyped the prompt yet.",
             "type": "string"
           },
           {
@@ -1130,9 +1225,11 @@
             "additionalProperties": {
               "$ref": "#/components/schemas/LabelValue"
             },
+            "description": "Its labels, for `?label=` on lists and events. Fixed once it's made.",
             "type": "object"
           },
           "prompt": {
+            "description": "What deckhand types into the agent: not empty, no NUL byte, at most 64 KiB.",
             "type": "string"
           },
           "ref": {
@@ -1173,9 +1270,11 @@
         "description": "A template: what its sandboxes can do, how many a tenant may have at once, and the file slots\na sandbox of it takes.",
         "properties": {
           "capabilities": {
-            "$ref": "#/components/schemas/Capabilities"
+            "$ref": "#/components/schemas/Capabilities",
+            "description": "What a sandbox of it has: its agents and tools."
           },
           "description": {
+            "description": "One line about it, for people.",
             "type": [
               "string",
               "null"
@@ -1190,10 +1289,12 @@
             "type": "array"
           },
           "idle": {
-            "$ref": "#/components/schemas/TemplateIdle"
+            "$ref": "#/components/schemas/TemplateIdle",
+            "description": "Its idle rules, which a sandbox's spec can override."
           },
           "isolation": {
-            "$ref": "#/components/schemas/Isolation"
+            "$ref": "#/components/schemas/Isolation",
+            "description": "How its pods are kept from the node."
           },
           "max": {
             "description": "A tenant's sandboxes of this template at once: those `starting`, `ready` or `paused`.",
@@ -1202,7 +1303,8 @@
             "type": "integer"
           },
           "name": {
-            "$ref": "#/components/schemas/TemplateName"
+            "$ref": "#/components/schemas/TemplateName",
+            "description": "Its name, as a sandbox's spec gives it."
           },
           "start_timeout": {
             "$ref": "#/components/schemas/Duration",
@@ -1265,6 +1367,7 @@
         "description": "`GET /v1/templates`: the templates this token may use.",
         "properties": {
           "templates": {
+            "description": "The templates its tenant is allowed.",
             "items": {
               "$ref": "#/components/schemas/Template"
             },

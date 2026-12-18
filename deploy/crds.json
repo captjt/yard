@@ -242,6 +242,7 @@
                               "type": "array"
                             },
                             "key": {
+                              "description": "Its key: the file's name under `/run/yard/files/`.",
                               "maxLength": 63,
                               "pattern": "^[a-z0-9]([-a-z0-9_.]{0,61}[a-z0-9])?$",
                               "type": "string"
@@ -279,13 +280,14 @@
                           "probes": {
                             "description": "Programs in the pod that deckhand asks too, at `http://localhost:<port><path>`.",
                             "items": {
-                              "description": "An address in the pod that answers `GET` with `{busy, reason, last_activity}`:\n`http://localhost:<port><path>`, asked from inside the pod.",
+                              "description": "An address in the pod that answers `GET` with `{busy, reason, last_activity}`:\n`http://127.0.0.1:<port><path>`, asked by deckhand from inside the pod.",
                               "properties": {
                                 "path": {
-                                  "description": "Starts with `/`.",
+                                  "description": "Starts with `/`; at most 256 printable characters.",
                                   "type": "string"
                                 },
                                 "port": {
+                                  "description": "The port it listens on, on `127.0.0.1`; not 0.",
                                   "maximum": 65535.0,
                                   "minimum": 0.0,
                                   "type": "integer"
@@ -315,6 +317,7 @@
                         "type": "object"
                       },
                       "isolation": {
+                        "description": "How a template's pods are kept from the node they run on.",
                         "enum": [
                           "gvisor",
                           "runc",
@@ -533,19 +536,19 @@
                         "description": "Idle overrides in a sandbox's spec. Each one left out comes from the template.",
                         "properties": {
                           "after": {
-                            "description": "A duration (90s, 15m, 2h, 7d), or never.",
+                            "description": "How long it may sit idle while `ready` before it's paused: a duration (90s, 15m, 2h, 7d),\nor `never`.",
                             "nullable": true,
                             "pattern": "^([0-9]{1,9}[smhd]|never)$",
                             "type": "string"
                           },
                           "release_after": {
-                            "description": "A duration (90s, 15m, 2h, 7d), or never.",
+                            "description": "How long it may stay `paused` before it's released: a duration, or `never`.",
                             "nullable": true,
                             "pattern": "^([0-9]{1,9}[smhd]|never)$",
                             "type": "string"
                           },
                           "waiting_after": {
-                            "description": "A duration (90s, 15m, 2h, 7d), or never.",
+                            "description": "The same, while an agent in it is waiting on a person: a duration, or `never`.",
                             "nullable": true,
                             "pattern": "^([0-9]{1,9}[smhd]|never)$",
                             "type": "string"
@@ -597,6 +600,7 @@
                           "description": "One of a sandbox's files, as its status shows it: never its contents or its hash.",
                           "properties": {
                             "key": {
+                              "description": "The slot it fills.",
                               "maxLength": 63,
                               "pattern": "^[a-z0-9]([-a-z0-9_.]{0,61}[a-z0-9])?$",
                               "type": "string"
@@ -663,8 +667,10 @@
                       "repos": {
                         "additionalProperties": {
                           "items": {
+                            "description": "One ref a git bundle carries.",
                             "properties": {
                               "commit": {
+                                "description": "The commit it points at, in hex: 40 digits, or 64 in a SHA-256 repository.",
                                 "type": "string"
                               },
                               "name": {

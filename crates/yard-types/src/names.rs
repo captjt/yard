@@ -22,6 +22,7 @@ macro_rules! string_type {
                 Ok(Self(s))
             }
 
+            /// The string, as it was given.
             pub fn as_str(&self) -> &str {
                 &self.0
             }

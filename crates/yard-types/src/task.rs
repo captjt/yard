@@ -11,7 +11,8 @@ use crate::{AgentName, Cursor, GitRef, Labels, Phase, RepoName, SandboxName, San
 pub enum TaskPhase {
     /// Its sandbox is waiting for admission (`position` says where).
     Queued,
-    /// Its sandbox is starting or resuming.
+    /// Not delivered yet: its sandbox is starting or resuming, or is ready and deckhand hasn't
+    /// typed the prompt yet.
     Starting,
     /// deckhand typed the prompt.
     Delivered,
@@ -30,6 +31,7 @@ pub enum TaskPhase {
 }
 
 impl TaskPhase {
+    /// Every phase, in the order of a task's life.
     pub const ALL: [TaskPhase; 8] =
         [TaskPhase::Queued, TaskPhase::Starting, TaskPhase::Delivered, TaskPhase::Working, TaskPhase::Waiting, TaskPhase::Done, TaskPhase::Failed, TaskPhase::Canceled];
 
@@ -38,6 +40,7 @@ impl TaskPhase {
         matches!(self, TaskPhase::Done | TaskPhase::Failed | TaskPhase::Canceled)
     }
 
+    /// Its name on the wire: `queued`, `starting`, and so on.
     pub fn as_str(self) -> &'static str {
         match self {
             TaskPhase::Queued => "queued",
@@ -92,6 +95,7 @@ pub struct TaskSpec {
     pub create: Option<SandboxSpec>,
     /// One of the template's agents.
     pub agent: AgentName,
+    /// What deckhand types into the agent: not empty, no NUL byte, at most 64 KiB.
     pub prompt: String,
     /// A repository already put in the sandbox: the task works on a branch of its own,
     /// `yard/<id>`, in a worktree of its own.
@@ -100,6 +104,7 @@ pub struct TaskSpec {
     /// The branch it starts from (needs `repo`); left out, the repository's default.
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub git_ref: Option<GitRef>,
+    /// Its labels, for `?label=` on lists and events. Fixed once it's made.
     #[serde(default, skip_serializing_if = "Labels::is_empty")]
     pub labels: Labels,
 }
@@ -160,20 +165,28 @@ pub const TASK_RETENTION: crate::Duration = match crate::Duration::from_secs_con
 /// A task, as it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Task {
+    /// Its ID, chosen by the client, unique in its tenant while its record is kept.
     pub id: TaskId,
     /// New each time the ID is used again after its record is gone.
     pub uid: String,
+    /// The sandbox it runs in.
     pub sandbox: SandboxName,
     /// That sandbox's `uid`: a name can be made again after a delete, and this tells the two apart.
     pub sandbox_uid: String,
+    /// The agent it runs.
     pub agent: AgentName,
+    /// The prompt, as given.
     pub prompt: String,
+    /// The repository it works in, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<RepoName>,
+    /// The branch it started from, if one was given.
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub git_ref: Option<GitRef>,
+    /// Its labels.
     #[serde(default)]
     pub labels: Labels,
+    /// Where it is.
     pub phase: TaskPhase,
     /// In `queued`: its sandbox's place in the queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,6 +195,8 @@ pub struct Task {
     /// `agent_failed`, `requested`, `external`. More may come.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// More about its phase, for people: why it isn't delivered yet, what deckhand saw when it
+    /// was interrupted, or that an interrupt is still to come.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// Its sandbox's phase now, while the sandbox exists.
@@ -190,15 +205,20 @@ pub struct Task {
     /// The Rex session and pane its agent runs in, once delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// The pane, in that session, its agent runs in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<String>,
     /// `yard/<id>`, when it has a repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// When it was made.
     pub created_at: Time,
+    /// When it entered its phase.
     pub phase_at: Time,
+    /// When deckhand typed its prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_at: Option<Time>,
+    /// When it ended: its record is removed 7 days after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<Time>,
 }
@@ -206,7 +226,9 @@ pub struct Task {
 /// `GET /v1/tasks`: the tasks, and the cursor to watch from.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct TaskList {
+    /// The tasks whose records are kept.
     pub tasks: Vec<Task>,
+    /// Where a watch from this list starts: give it to `GET /v1/events`.
     pub cursor: Cursor,
 }
 

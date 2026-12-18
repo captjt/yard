@@ -14,11 +14,11 @@
 //!   GET    /v1/activity?ignore_client&probe  whether anything is going on, and whether an agent waits
 //!   POST   /v1/prompt  {session_id, block_id, text, wait_ms?, dismiss?}
 //!   POST   /v1/tasks   {id, uid, agent, prompt, repo?, ref?}  start the agent and type the prompt,
-//!                      once per uid; with `repo`, in its own worktree on branch yard/<id>
+//!                      once per uid; with `repo`, in its own worktree on branch `yard/<id>`
 //!   GET    /v1/tasks/{uid}?after&wait&seen&settle  what became of it
 //!   DELETE /v1/tasks/{uid}                canceled; its agent interrupted if it was at work
 //!   GET    /v1/repos                      repositories that came in as bundles, their branches
-//!   PUT    /v1/repos/{name}               body: a git bundle; clones ~/work/<name> or fetches into it
+//!   PUT    /v1/repos/{name}               body: a git bundle; clones `~/work/<name>` or fetches into it
 //!   GET    /v1/repos/{name}/bundle?branch the sandbox's commits as a bundle (204 when there are none)
 //!
 //! Settings, from the controller: `DECKHAND_AGENTS`, the agents a task may name (the template's,

@@ -17,16 +17,21 @@ pub const DEFAULT_START_TIMEOUT: Duration = match Duration::from_secs_const(5 * 
 /// a sandbox of it takes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Template {
+    /// Its name, as a sandbox's spec gives it.
     pub name: TemplateName,
+    /// One line about it, for people.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// What a sandbox of it has: its agents and tools.
     pub capabilities: Capabilities,
+    /// How its pods are kept from the node.
     pub isolation: Isolation,
     /// A tenant's sandboxes of this template at once: those `starting`, `ready` or `paused`.
     pub max: u32,
     /// How long a start may take before the sandbox is `failed` (reason `start_timeout`). Yard
     /// may say so sooner for what waiting won't fix.
     pub start_timeout: Duration,
+    /// Its idle rules, which a sandbox's spec can override.
     pub idle: TemplateIdle,
     /// Whether its sandboxes take tasks. With `false`, `PUT /v1/tasks` to one answers 409
     /// `tasks_disabled`.
@@ -38,6 +43,7 @@ pub struct Template {
 }
 
 impl Template {
+    /// Its file slot by that key, if it has one.
     pub fn slot(&self, key: &FileKey) -> Option<&FileSlot> {
         self.files.iter().find(|s| &s.key == key)
     }
@@ -58,11 +64,15 @@ pub struct Capabilities {
     pub tools: Vec<String>,
 }
 
+/// How a template's pods are kept from the node they run on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Isolation {
+    /// gVisor: the pod's programs talk to gVisor's kernel, not the node's.
     Gvisor,
+    /// The node's own kernel, as any pod.
     Runc,
+    /// A virtual machine per pod. Named for later: no cluster offers it yet.
     Microvm,
 }
 
@@ -86,17 +96,19 @@ pub struct TemplateIdle {
 }
 
 /// An address in the pod that answers `GET` with `{busy, reason, last_activity}`:
-/// `http://localhost:<port><path>`, asked from inside the pod.
+/// `http://127.0.0.1:<port><path>`, asked by deckhand from inside the pod.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IdleProbe {
+    /// The port it listens on, on `127.0.0.1`; not 0.
     pub port: u16,
-    /// Starts with `/`.
+    /// Starts with `/`; at most 256 printable characters.
     pub path: String,
 }
 
-/// The most clients `ignore_clients` names, and probes a template has.
+/// The most clients `ignore_clients` names.
 pub const MAX_IGNORED_CLIENTS: usize = 16;
+/// The most probes a template has.
 pub const MAX_PROBES: usize = 8;
 
 impl TemplateIdle {
@@ -127,6 +139,7 @@ impl TemplateIdle {
 /// One file a sandbox of the template takes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FileSlot {
+    /// Its key: the file's name under `/run/yard/files/`.
     pub key: FileKey,
     /// Whether a sandbox must be given it when it's made.
     #[serde(default)]
@@ -139,5 +152,6 @@ pub struct FileSlot {
 /// `GET /v1/templates`: the templates this token may use.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct TemplateList {
+    /// The templates its tenant is allowed.
     pub templates: Vec<Template>,
 }

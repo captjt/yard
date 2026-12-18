@@ -19,6 +19,7 @@ pub struct Duration {
 }
 
 impl Duration {
+    /// This many seconds; refused outside 1s to 365d.
     pub fn from_secs(secs: u64) -> Result<Self, ValidationError> {
         if secs == 0 || secs > MAX_DURATION_SECS {
             return Err(ValidationError::new("duration", "must be at least 1s and at most 365d"));
@@ -31,10 +32,12 @@ impl Duration {
         if secs == 0 || secs > MAX_DURATION_SECS { None } else { Some(Duration { secs }) }
     }
 
+    /// Its length in seconds.
     pub const fn secs(self) -> u64 {
         self.secs
     }
 
+    /// The same length, as the standard library's duration.
     pub fn std(self) -> std::time::Duration {
         std::time::Duration::from_secs(self.secs)
     }
@@ -104,11 +107,14 @@ impl JsonSchema for Duration {
 /// A duration, or `never`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Limit {
+    /// After this long.
     After(Duration),
+    /// Never: the rule doesn't apply.
     Never,
 }
 
 impl Limit {
+    /// The duration, or `None` for `never`.
     pub fn duration(self) -> Option<Duration> {
         match self {
             Limit::After(d) => Some(d),
@@ -169,6 +175,7 @@ impl JsonSchema for Limit {
 pub struct Time(pub jiff::Timestamp);
 
 impl Time {
+    /// This moment, `d` later.
     pub fn plus(self, d: Duration) -> Time {
         Time(self.0 + jiff::SignedDuration::from_secs(d.secs() as i64))
     }

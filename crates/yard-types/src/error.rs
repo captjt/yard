@@ -10,17 +10,21 @@ use crate::{Sandbox, Task};
 /// What a check found wrong with a value, naming the field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationError {
+    /// The field, as a path from the body's top: `labels`, `create.env`, `files.token`.
     pub field: String,
+    /// What's wrong with it, for people.
     pub message: String,
     /// Too big rather than malformed: answered 413, not 400.
     pub too_large: bool,
 }
 
 impl ValidationError {
+    /// A malformed value, or one that breaks a rule: answered 400.
     pub fn new(field: impl Into<String>, message: impl Into<String>) -> Self {
         Self { field: field.into(), message: message.into(), too_large: false }
     }
 
+    /// A value over a size limit: answered 413.
     pub fn too_large(field: impl Into<String>, message: impl Into<String>) -> Self {
         Self { too_large: true, ..Self::new(field, message) }
     }
@@ -94,6 +98,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
+    /// The HTTP status it's answered with. A code this version doesn't know counts as 500.
     pub fn status(self) -> u16 {
         use ErrorCode::*;
         match self {
@@ -113,6 +118,7 @@ impl ErrorCode {
         }
     }
 
+    /// Its name on the wire, in snake case: `wrong_phase`.
     pub fn as_str(self) -> &'static str {
         use ErrorCode::*;
         match self {
@@ -150,30 +156,40 @@ impl fmt::Display for ErrorCode {
 /// carries it as it is now, so a client needn't read it again.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ErrorBody {
+    /// What went wrong.
     pub error: ErrorDetail,
+    /// The sandbox as it is now, with most 409s and 412s about one (`spec_mismatch`,
+    /// `wrong_phase`, `revision_mismatch`, `tasks_disabled`, `unknown_repo`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<Box<Sandbox>>,
+    /// The task as it is now, with a 409 about one (`spec_mismatch`, `wrong_phase`,
+    /// `no_branch`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<Box<Task>>,
 }
 
+/// An error's code and message.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ErrorDetail {
+    /// What went wrong, in a word a client can rely on.
     pub code: ErrorCode,
     /// For people: what went wrong, and what to do about it.
     pub message: String,
 }
 
 impl ErrorBody {
+    /// An error answer with a code and a message, carrying nothing else.
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self { error: ErrorDetail { code, message: message.into() }, sandbox: None, task: None }
     }
 
+    /// The same, carrying the sandbox as it is now.
     pub fn with_sandbox(mut self, s: Sandbox) -> Self {
         self.sandbox = Some(Box::new(s));
         self
     }
 
+    /// The same, carrying the task as it is now.
     pub fn with_task(mut self, t: Task) -> Self {
         self.task = Some(Box::new(t));
         self

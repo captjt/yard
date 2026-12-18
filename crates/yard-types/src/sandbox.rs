@@ -48,6 +48,7 @@ pub enum Phase {
 }
 
 impl Phase {
+    /// Every phase, in the order of a sandbox's life.
     pub const ALL: [Phase; 7] = [Phase::Queued, Phase::Starting, Phase::Ready, Phase::Paused, Phase::Released, Phase::Failed, Phase::Deleted];
 
     /// Whether a sandbox in this phase takes a place under its template's `max`.
@@ -60,6 +61,7 @@ impl Phase {
         matches!(self, Phase::Starting | Phase::Ready)
     }
 
+    /// Its name on the wire: `queued`, `starting`, and so on.
     pub fn as_str(self) -> &'static str {
         match self {
             Phase::Queued => "queued",
@@ -121,15 +123,20 @@ pub mod reasons {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct IdleOverrides {
+    /// How long it may sit idle while `ready` before it's paused: a duration (90s, 15m, 2h, 7d),
+    /// or `never`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<Limit>,
+    /// The same, while an agent in it is waiting on a person: a duration, or `never`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_after: Option<Limit>,
+    /// How long it may stay `paused` before it's released: a duration, or `never`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_after: Option<Limit>,
 }
 
 impl IdleOverrides {
+    /// Whether it overrides nothing.
     pub fn is_empty(&self) -> bool {
         *self == IdleOverrides::default()
     }
@@ -154,6 +161,7 @@ impl IdleOverrides {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxSpec {
+    /// The template it's made from: one its tenant is allowed.
     pub template: TemplateName,
     /// Fixed once it's made.
     #[serde(default, skip_serializing_if = "Labels::is_empty")]
@@ -167,6 +175,7 @@ pub struct SandboxSpec {
     /// Fill the template's file slots.
     #[serde(default, skip_serializing_if = "Files::is_empty")]
     pub files: Files,
+    /// Its own idle times, over its template's.
     #[serde(default, skip_serializing_if = "IdleOverrides::is_empty")]
     pub idle: IdleOverrides,
     /// How long it's kept once released or failed (default 7d).
@@ -175,6 +184,8 @@ pub struct SandboxSpec {
 }
 
 impl SandboxSpec {
+    /// A spec with only a template: no labels, annotations, environment or files, and the
+    /// template's idle times.
     pub fn new(template: TemplateName) -> Self {
         Self { template, labels: Labels::new(), annotations: Annotations::new(), env: Env::new(), files: Files::new(), idle: IdleOverrides::default(), ttl: None }
     }
@@ -204,6 +215,7 @@ impl SandboxSpec {
         self.template == other.template && self.labels == other.labels && self.env == other.env && self.files == other.files && self.idle == other.idle && self.ttl == other.ttl
     }
 
+    /// Its `ttl`, or [`DEFAULT_TTL`] when it gives none.
     pub fn ttl(&self) -> Limit {
         self.ttl.unwrap_or(Limit::After(DEFAULT_TTL))
     }
@@ -212,6 +224,7 @@ impl SandboxSpec {
 /// One of a sandbox's files, as its status shows it: never its contents or its hash.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FileStatus {
+    /// The slot it fills.
     pub key: FileKey,
     /// Moves when the file's contents change, and only then.
     pub revision: Revision,
@@ -220,31 +233,40 @@ pub struct FileStatus {
 /// A sandbox, as it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Sandbox {
+    /// Its name, unique in its tenant.
     pub name: SandboxName,
     /// New each time the name is made again after a delete.
     pub uid: String,
+    /// The template it was made from.
     pub template: TemplateName,
     /// Moves when its annotations or a file change, and only then: a phase change never moves it.
     pub revision: Revision,
+    /// Where it is in its life.
     pub phase: Phase,
     /// In `queued`: its place in its template's queue, from 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<u32>,
     /// Why it's in this phase: `created`, `admitted`, `resumed`, `restarted`, `requested`, `idle`,
-    /// `release_after`, `ttl`, `external`, `start_failed`. More may come.
+    /// `release_after`, `ttl`, `external`, `start_failed`, `start_timeout`. More may come.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// More about the reason, for people: in `failed`, what Kubernetes said about its pod.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// Raised each time a pod starts for it: 0 before the first.
     pub generation: u64,
+    /// What has become of its home volume.
     pub volume: VolumeState,
+    /// Its labels, as it was made with them.
     #[serde(default)]
     pub labels: Labels,
+    /// Its annotations, as they are now.
     #[serde(default)]
     pub annotations: Annotations,
+    /// The environment it was made with.
     #[serde(default)]
     pub env: Env,
+    /// Its files, each with its revision: never their contents.
     #[serde(default)]
     pub files: Vec<FileStatus>,
     /// The repositories put in it through `PUT /v1/sandboxes/{name}/repos/{repo}`.
@@ -252,7 +274,9 @@ pub struct Sandbox {
     pub repos: Vec<RepoName>,
     /// The idle rules that apply to it: its spec's over its template's.
     pub idle: TemplateIdle,
+    /// How long it's kept once released or failed: its spec's, or 7d.
     pub ttl: Limit,
+    /// When its name was made, this time.
     pub created_at: Time,
     /// When it entered its phase.
     pub phase_at: Time,
@@ -271,7 +295,9 @@ pub struct Sandbox {
 /// at the same moment, so nothing falls between the list and the watch.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SandboxList {
+    /// The sandboxes that aren't deleted.
     pub sandboxes: Vec<Sandbox>,
+    /// Where a watch from this list starts: give it to `GET /v1/events`.
     pub cursor: Cursor,
 }
 
@@ -280,6 +306,7 @@ pub struct SandboxList {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SandboxPatch {
+    /// The annotations to set (a value) or remove (`null`).
     #[serde(default)]
     pub annotations: BTreeMap<AnnotationKey, Option<String>>,
 }
@@ -323,19 +350,24 @@ impl std::str::FromStr for VolumeChoice {
 /// `PUT /v1/sandboxes/{name}/repos/{repo}`: a git bundle went in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RepoReceipt {
+    /// The sandbox it went into.
     pub sandbox: SandboxName,
+    /// Its name there: it's at `~/work/<repo>`.
     pub repo: RepoName,
     /// Whether this made the repository (`true`), or fetched into one already there.
     pub created: bool,
+    /// The bundle's size, in bytes.
     pub bundle_bytes: u64,
     /// The refs the bundle carried.
     pub heads: Vec<BundleHead>,
 }
 
+/// One ref a git bundle carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BundleHead {
     /// `refs/heads/main`, or `HEAD`.
     pub name: String,
+    /// The commit it points at, in hex: 40 digits, or 64 in a SHA-256 repository.
     pub commit: String,
 }
 

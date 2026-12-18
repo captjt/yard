@@ -1,10 +1,10 @@
 //! Repositories in and out of the sandbox as git bundles, with no credentials in the pod.
 //!
-//! In:  PUT the bundle; the first one clones ~/work/<name>, later ones fetch into origin/*.
-//!      The bundle stays at ~/.yard/bundles/<name>.bundle, which is the clone's `origin`.
+//! In:  PUT the bundle; the first one clones `~/work/<name>`, later ones fetch into origin/*.
+//!      The bundle stays at `~/.yard/bundles/<name>.bundle`, which is the clone's `origin`.
 //! Out: GET a bundle of the sandbox's own commits: the branches' commits that aren't on
 //!      origin/*, so it applies to any copy of the repository the bundle came from.
-//! Tasks: a task with `repo` gets its own worktree, ~/work/.tasks/<id>, on branch yard/<id>. A
+//! Tasks: a task with `repo` gets its own worktree, `~/work/.tasks/<id>`, on branch `yard/<id>`. A
 //!      task ID used again (its old record gone after its retention) starts both afresh.
 //!
 //! Names and refs come from outside: each is checked against a set that can't climb out of a
@@ -209,7 +209,7 @@ impl Repos {
         }
     }
 
-    /// The task's worktree on branch yard/<id>, made from origin's `base` (default: origin's
+    /// The task's worktree on branch `yard/<id>`, made from origin's `base` (default: origin's
     /// HEAD). The same task (`uid`) gets the one it had; a task ID used again gets both afresh.
     pub async fn worktree(&self, name: &str, id: &str, uid: &str, base: Option<&str>) -> Result<PathBuf, WorktreeError> {
         if !valid_name(name) || base.is_some_and(|b| !valid_ref(b)) {

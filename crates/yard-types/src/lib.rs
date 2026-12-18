@@ -6,6 +6,17 @@
 //! they're parsed, deserialized or made. Rules that span fields (limits on labels, annotations,
 //! environment and files) are `validate` functions, and the rules a template sets are
 //! `validate_for`.
+//!
+//! The controller and `yard-fake` both answer with these types, through `yard-server`, so a
+//! client that sends what they take is sending what either will accept. The words they use
+//! (sandbox, template, tenant, phase, reason, generation, revision, cursor, task, bundle) are
+//! explained in the repository's `docs/concepts.md`, and the API with examples in `docs/api.md`.
+//!
+//! `openapi.json`, beside this crate's `Cargo.toml`, is generated from [`api::routes`] and these
+//! types' schemas by [`api::openapi`]. A test fails when the checked-in copy is out of date;
+//! `UPDATE_OPENAPI=1 cargo test -p yard-types --test openapi` writes it again.
+
+#![warn(missing_docs)]
 
 pub mod api;
 mod error;

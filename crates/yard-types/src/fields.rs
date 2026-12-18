@@ -71,11 +71,14 @@ impl JsonSchema for FileContent {
 /// One `label=k=v` filter: the label `k` must be there with the value `v`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LabelSelector {
+    /// The label's key.
     pub key: LabelKey,
+    /// The value it must have.
     pub value: LabelValue,
 }
 
 impl LabelSelector {
+    /// Whether `labels` has this label with this value.
     pub fn matches(&self, labels: &Labels) -> bool {
         labels.get(&self.key) == Some(&self.value)
     }
