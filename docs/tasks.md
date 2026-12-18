@@ -354,6 +354,12 @@ and its bundle route answers 404. A task that hasn't finished is kept as long as
 branch stays in the sandbox until a new task with the same ID replaces it, or the sandbox is
 deleted.
 
+A client can't remove a task's record: `DELETE` cancels a task, and leaves a finished one as it
+is. An operator can, with `kubectl -n <tenant> delete yardtask <id>`. A finished task's record
+goes at once, and its ID is free. An unfinished task is canceled (`external`), and its record
+goes once deckhand has interrupted its agent: within seconds if its sandbox is ready, when the
+sandbox is next ready if it's paused, and at once if the sandbox is gone.
+
 ## Timings on a real Yard
 
 The fake moves at once. A real Yard on a local cluster, with the test agent:

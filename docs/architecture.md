@@ -126,9 +126,9 @@ Why it's built this way:
 - **A deleted sandbox's record is kept** as `deleted` for as long as events are, so a client that
   missed the event can still read what happened. A finalizer (`yard.dev/cleanup`) keeps a
   `YardSandbox` deleted with `kubectl` until the controller has removed what it had. A `YardTask`
-  has one too: deleted with `kubectl`, an unfinished task is canceled (`external`), and the
-  record stays until its retention is over. Only taking its finalizer off by hand removes it
-  sooner, and then the controller forgets the task.
+  has one too, so that deleting it with `kubectl` (an operator's way to remove a task's record)
+  waits until nothing is owed its agent: an unfinished task is canceled (`external`) first, and
+  its record goes once deckhand has interrupted the agent.
 
 ## Why the controller is the only writer
 

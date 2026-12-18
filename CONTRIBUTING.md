@@ -123,8 +123,8 @@ The second takes more than an hour: its cases wait for real time to pass. `deplo
 (with the hooks running) checks what the suite can't reach through the API: a pod cut at each
 point of a task, restarts in the middle of a delivery, a cancel that can't reach its agent,
 idle's rules for clients and probes, an agent that dies (in its first pod, and brought back after
-a pause), an agent whose tool has the terminal, more tasks than a sandbox has sessions, and a
-token revoked by deleting its Secret. `restored-agent-dies-gvisor` alone takes up to 12 minutes. `deploy/kind/check-cli` takes `yard` through a session on
+a pause), an agent whose tool has the terminal, more tasks than a sandbox has sessions, a task's record
+deleted with `kubectl`, and a token revoked by deleting its Secret. `restored-agent-dies-gvisor` alone takes up to 12 minutes. `deploy/kind/check-cli` takes `yard` through a session on
 the cluster, through the API alone. `scripts/yard` runs `yard` against it.
 
 To remove the cluster, with every sandbox and volume in it:

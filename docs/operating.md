@@ -423,7 +423,8 @@ The controller's that you'll want:
 | `idle check` | deckhand didn't answer before a pause: the sandbox counts as busy |
 | `deckhand`, `delivering`, `following`, `interrupted`, `canceling` | A task, as deckhand reports it |
 | `deleted outside`, `record gone outside`, `volume deleted outside` | Someone deleted a sandbox's objects with `kubectl` |
-| `task deleted outside`, `task record gone outside` | Someone deleted a task's record with `kubectl` (an unfinished task is canceled), or took its finalizer off |
+| `task deleted outside` | An operator deleted a task's record with `kubectl`; with the task's phase. An unfinished task is canceled first |
+| `task record gone outside` | A task's record went without the controller: its finalizer was taken off by hand |
 | `a change wasn't written` | A write to Kubernetes failed; the client got 503 and may retry |
 | `couldn't renew the Lease; stopping` | It lost the Kubernetes API, and exits rather than risk two controllers |
 
