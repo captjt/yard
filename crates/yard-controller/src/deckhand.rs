@@ -43,6 +43,10 @@ pub enum State {
     NotReady,
     /// The task's ref isn't a branch of its repository.
     UnknownRef,
+    /// Its sandbox's Rex has as many sessions as it allows, none a finished task's.
+    Full,
+    /// Rex refused its session for a reason asking again won't change.
+    Undeliverable,
 }
 
 impl State {
@@ -59,6 +63,8 @@ impl State {
             State::Canceled => "canceled",
             State::NotReady => "not_ready",
             State::UnknownRef => "unknown_ref",
+            State::Full => "full",
+            State::Undeliverable => "undeliverable",
         }
     }
 }
@@ -159,7 +165,12 @@ async fn seen(r: Result<reqwest::Response, reqwest::Error>, uid: &str) -> Result
     let status = r.status();
     let bytes = body(r).await?;
     if !matches!(status.as_u16(), 200 | 409 | 422) {
-        return Err(format!("deckhand answered {status}"));
+        // With what it said: it goes on the task while the controller asks again.
+        let why = serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|v| v["error"].as_str().map(str::to_string));
+        return Err(match why {
+            Some(why) => format!("deckhand answered {status}: {why}"),
+            None => format!("deckhand answered {status}"),
+        });
     }
     let s: Seen = serde_json::from_slice(&bytes).map_err(|e| format!("deckhand's answer isn't one: {e}"))?;
     if s.uid != uid {

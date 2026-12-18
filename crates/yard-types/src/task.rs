@@ -71,6 +71,11 @@ pub mod task_reasons {
     pub const UNKNOWN_REF: &str = "unknown_ref";
     /// `failed`: the agent stopped with an error.
     pub const AGENT_FAILED: &str = "agent_failed";
+    /// `failed`: its sandbox had as many Rex sessions as it allows, each an unfinished task's or
+    /// a person's (a finished task's session is closed to make room).
+    pub const SANDBOX_FULL: &str = "sandbox_full";
+    /// `failed`: its sandbox's Rex refused it a session, for a reason asking again won't change.
+    pub const UNDELIVERABLE: &str = "undeliverable";
     /// `canceled`: a client canceled it.
     pub const REQUESTED: &str = "requested";
     /// `canceled`: not through the API (its record was deleted outside Yard, or it was canceled in
@@ -179,7 +184,7 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<u32>,
     /// Why it's in this phase: `interrupted`, `sandbox_failed`, `sandbox_deleted`, `unknown_ref`,
-    /// `agent_failed`, `requested`, `external`. More may come.
+    /// `agent_failed`, `sandbox_full`, `undeliverable`, `requested`, `external`. More may come.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

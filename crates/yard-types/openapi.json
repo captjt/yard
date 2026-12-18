@@ -920,7 +920,7 @@
             "type": "string"
           },
           "reason": {
-            "description": "Why it's in this phase: `interrupted`, `sandbox_failed`, `sandbox_deleted`, `unknown_ref`,\n`agent_failed`, `requested`, `external`. More may come.",
+            "description": "Why it's in this phase: `interrupted`, `sandbox_failed`, `sandbox_deleted`, `unknown_ref`,\n`agent_failed`, `sandbox_full`, `undeliverable`, `requested`, `external`. More may come.",
             "type": [
               "string",
               "null"

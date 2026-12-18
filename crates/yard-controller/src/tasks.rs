@@ -406,6 +406,8 @@ impl Tx<'_> {
             State::Failed => self.finish_task(id, TaskPhase::Failed, task_reasons::AGENT_FAILED, message.or_else(|| Some("the agent stopped with an error".into()))),
             State::Interrupted => self.finish_task(id, TaskPhase::Failed, task_reasons::INTERRUPTED, message),
             State::UnknownRef => self.finish_task(id, TaskPhase::Failed, task_reasons::UNKNOWN_REF, message),
+            State::Full => self.finish_task(id, TaskPhase::Failed, task_reasons::SANDBOX_FULL, message.or_else(|| Some("its sandbox's sessions are all in use".into()))),
+            State::Undeliverable => self.finish_task(id, TaskPhase::Failed, task_reasons::UNDELIVERABLE, message),
             // Not through the API (which marks it before deckhand hears): canceled in the sandbox.
             State::Canceled => self.finish_task(id, TaskPhase::Canceled, task_reasons::EXTERNAL, message.or_else(|| Some("canceled in its sandbox, not through the API".into()))),
         }
@@ -563,6 +565,8 @@ async fn work(ctl: &Arc<Ctl>, t: &Arc<Tenant>, id: &TaskId, uid: &str) {
                     }
                     Err(e) => {
                         log("delivering", json!({"tenant": t.namespace, "task": id, "error": e}));
+                        let seen = delivery_failed(uid, &e);
+                        decide(ctl, t, |tx| tx.task_seen(id, uid, generation, &seen, t.is_canceling(uid))).await;
                         tokio::time::sleep(StdDuration::from_secs(5)).await;
                     }
                 }
@@ -595,6 +599,12 @@ async fn work(ctl: &Arc<Ctl>, t: &Arc<Tenant>, id: &TaskId, uid: &str) {
         }
         tokio::time::sleep_until(round + StdDuration::from_secs(1)).await;
     }
+}
+
+/// A delivery deckhand couldn't make, and didn't say why it never will: on the task while it's
+/// asked again, so one that keeps failing says why.
+fn delivery_failed(uid: &str, e: &str) -> Seen {
+    Seen { uid: uid.to_string(), state: State::NotReady, message: Some(format!("not delivered yet, and asked again: {e}")), session: None, pane: None }
 }
 
 async fn decide(ctl: &Ctl, t: &Tenant, f: impl FnOnce(&mut Tx)) {
@@ -845,6 +855,45 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(phase(&w, "t1"), (TaskPhase::Failed, Some("sandbox_deleted".into())));
+    }
+
+    #[tokio::test]
+    async fn a_delivery_that_fails_says_why_and_one_with_no_room_fails_at_once() {
+        let mut w = World::new();
+        make(&mut w, "a", "t").await;
+        w.act(|tx| tx.create_task(&id("t1"), &spec("a"))).await.unwrap();
+        let generation = ready(&mut w, "a").await;
+        let uid = task(&w, "t1").status.uid;
+        // An error deckhand gives back: on the task, still starting.
+        let failed = delivery_failed(&uid, "deckhand answered 502 Bad Gateway: Rex didn't answer within 10s");
+        w.act(|tx| {
+            tx.task_seen(&id("t1"), &uid, generation, &failed, false);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let r = task(&w, "t1");
+        assert_eq!(r.status.phase, TaskPhase::Starting);
+        assert_eq!(r.status.message.as_deref(), Some("not delivered yet, and asked again: deckhand answered 502 Bad Gateway: Rex didn't answer within 10s"));
+        // No room: failed at once, with deckhand's count.
+        let full: Seen = serde_json::from_value(
+            json!({"uid": uid, "state": "full", "message": "its sandbox has 2 sessions and all are in use, by unfinished tasks or by people: Rex there allows no more"}),
+        )
+        .unwrap();
+        w.act(|tx| {
+            tx.task_seen(&id("t1"), &uid, generation, &full, false);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let r = task(&w, "t1");
+        assert_eq!((r.status.phase, r.status.reason.as_deref()), (TaskPhase::Failed, Some(task_reasons::SANDBOX_FULL)));
+        assert!(r.status.message.as_deref().is_some_and(|m| m.starts_with("its sandbox has 2 sessions")), "{:?}", r.status.message);
+        // Refused for good: likewise.
+        w.act(|tx| tx.create_task(&id("t2"), &spec("a"))).await.unwrap();
+        let uid = task(&w, "t2").status.uid;
+        says(&mut w, "t2", &uid, generation, State::Undeliverable).await;
+        assert_eq!(phase(&w, "t2"), (TaskPhase::Failed, Some(task_reasons::UNDELIVERABLE.to_string())));
     }
 
     #[tokio::test]
