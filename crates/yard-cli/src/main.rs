@@ -255,7 +255,10 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
         #[arg(long, default_value_t = 30)]
         lines: usize,
     },
-    /// Type to an agent in a sandbox, as a person would. - reads standard input.
+    /// Type at an agent's empty prompt in a sandbox. - reads standard input.
+    ///
+    /// Anything else on its screen (a sign-in, a dialog deckhand doesn't close, text in its input
+    /// box, work under way) is refused, and yard says why.
     #[command(after_help = "Example:\n  yard say sb1 --task fix-tests 'Yes, go ahead'")]
     Say {
         /// The sandbox.

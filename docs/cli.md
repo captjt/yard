@@ -243,7 +243,7 @@ Commands:
   attach       Serve a sandbox's Rex on this machine's loopback, with the token added, until Ctrl-C
   rex          Run the local rex CLI against a sandbox's Rex, for one command
   screen       An agent's screen in a sandbox: a task's, or the only agent's
-  say          Type to an agent in a sandbox, as a person would. - reads standard input
+  say          Type at an agent's empty prompt in a sandbox. - reads standard input
   context      The Yards yard knows: their addresses, and tokens kept in files of their own
   version      yard's version
   completions  A completion script for a shell
@@ -985,7 +985,7 @@ Example:
 
 ```text yard-help
 $ yard say -h
-Type to an agent in a sandbox, as a person would. - reads standard input
+Type at an agent's empty prompt in a sandbox. - reads standard input
 
 Usage: yard say [OPTIONS] <NAME> <TEXT>
 
