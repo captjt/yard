@@ -1,0 +1,173 @@
+# On a tag vX.Y.Z: Yard's release, as a draft a person publishes. Each step is scripts/release's,
+# which runs locally too (scripts/release --dry-run); this only calls it, on the runners it needs.
+#
+# yard-base (Rex and Claude Code) is published only when the repository variable
+# YARD_PUBLISH_BASE is true. yard-system and yard-fake always are.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  YARD_PUBLISH_BASE: ${{ vars.YARD_PUBLISH_BASE == 'true' }}
+
+jobs:
+  gates:
+    name: Gates and version
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag is Yard's version
+        run: scripts/release check-tag "$GITHUB_REF_NAME"
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: scripts/ci
+
+  images:
+    name: Image yard-${{ matrix.image }} (${{ matrix.arch }})
+    needs: gates
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        image: ${{ fromJSON(vars.YARD_PUBLISH_BASE == 'true' && '["system","fake","base"]' || '["system","fake"]') }}
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to the registry
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$TOKEN" | scripts/release login "$GITHUB_ACTOR"
+      - name: Build and push by digest, with provenance and an SBOM
+        run: scripts/release image "${{ matrix.image }}" "linux/${{ matrix.arch }}" --push
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.image }}-${{ matrix.arch }}
+          path: dist/digests/
+          if-no-files-found: error
+          retention-days: 1
+
+  manifests:
+    name: Tag and sign yard-${{ matrix.image }}
+    needs: images
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # cosign's keyless signature, from this workflow's identity
+    strategy:
+      matrix:
+        image: ${{ fromJSON(vars.YARD_PUBLISH_BASE == 'true' && '["system","fake","base"]' || '["system","fake"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-${{ matrix.image }}-*
+          path: dist/digests/
+          merge-multiple: true
+      - name: Log in to the registry
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$TOKEN" | scripts/release login "$GITHUB_ACTOR"
+      - run: scripts/release manifest "${{ matrix.image }}" --push
+
+  binaries:
+    name: Binaries (${{ matrix.target }})
+    needs: gates
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-apple-darwin, runner: macos-15 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (rust-toolchain.toml), for ${{ matrix.target }}
+        run: |
+          rustup toolchain install
+          rustup target add "${{ matrix.target }}"
+      - run: scripts/release binaries "${{ matrix.target }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  chart:
+    name: Chart
+    needs: manifests # its default images exist before it does
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to the registry
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$TOKEN" | scripts/release login "$GITHUB_ACTOR"
+      - run: scripts/release chart --push
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chart
+          path: dist/*.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Draft release
+    needs: [binaries, chart]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binaries-*
+          path: dist/
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: chart
+          path: dist/
+      - run: |
+          scripts/release assets
+          scripts/release sums
+          scripts/release notes
+      - name: A draft release, for a person to publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/release draft "$GITHUB_REF_NAME"

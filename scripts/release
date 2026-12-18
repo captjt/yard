@@ -1,0 +1,285 @@
+#!/usr/bin/env bash
+# Yard's release, step by step. .github/workflows/release.yml only calls these; every one runs
+# here too, and --dry-run runs them all, pushing nothing.
+#
+#   scripts/release --dry-run [--platforms linux/arm64,linux/amd64]
+#       everything that can run on this machine, into dist/: the images (this machine's CPU,
+#       or each named), this machine's binaries, the chart, the assets, SHA256SUMS, the notes
+#
+#   scripts/release check-tag TAG          the tag is v<version>, Yard's version from Cargo.toml
+#   scripts/release login USER              docker and helm log in to the registry's host, with
+#                                           the token on standard input (never an argument)
+#   scripts/release image NAME PLATFORM [--push]
+#       NAME: system, fake or base; PLATFORM: linux/amd64 or linux/arm64. Builds
+#       <registry>/yard-NAME for one CPU, with provenance and an SBOM attached. --push pushes it
+#       by digest alone and writes the digest to dist/digests/NAME-ARCH
+#   scripts/release manifest NAME [--push]
+#       joins dist/digests/NAME-* into one tag, <registry>/yard-NAME:<version>, signs it with
+#       cosign (keyless: the workflow's identity) and prints its digest
+#   scripts/release binaries [TARGET]
+#       dist/yard-<version>-<os>-<arch>.tar.gz: yard (once its crate is here), yard-controller,
+#       yard-fake, yard-conformance, built for TARGET (a Rust target; default this machine's)
+#   scripts/release chart [--push]          dist/yard-<version>.tgz; --push: oci://<registry>/charts
+#   scripts/release assets                  dist/: install.yaml, crds.yaml, openapi.json, install.sh
+#   scripts/release sums                    dist/SHA256SUMS, over the tarballs and assets
+#   scripts/release notes                   dist/notes.md
+#   scripts/release draft TAG               a draft GitHub release with dist/'s files; a person
+#                                           publishes it
+#
+# Where images live is the chart's registry: (charts/yard/values.yaml), the one place it's named.
+# yard-base carries Rex and Claude Code, so it's built always but published only when
+# YARD_PUBLISH_BASE=true.
+set -euo pipefail
+cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+ROOT=$PWD
+
+DIST="$ROOT/dist"
+CHART="$ROOT/charts/yard"
+
+die() {
+	echo "scripts/release: $*" >&2
+	exit 1
+}
+say() { echo "scripts/release: $*" >&2; }
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+
+version() { awk '/^\[workspace.package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^version *=/ { gsub(/[" ]/, ""); sub(/^version=/, ""); print; exit }' "$ROOT/Cargo.toml"; }
+registry() { awk '/^registry:/ { print $2; exit }' "$CHART/values.yaml"; }
+VERSION=$(version)
+REGISTRY=$(registry)
+[[ -n "$VERSION" ]] || die "no version in Cargo.toml's [workspace.package]"
+[[ -n "$REGISTRY" ]] || die "no registry: in $CHART/values.yaml"
+REVISION=$(git rev-parse HEAD)
+publish_base() { [[ "${YARD_PUBLISH_BASE:-false}" == true ]]; }
+
+image_ref() { echo "$REGISTRY/yard-$1"; }
+target_of() { # NAME: the Dockerfile's stage
+	case $1 in
+	system) echo system ;;
+	fake) echo fake ;;
+	base) echo sandbox ;;
+	*) die "no image $1: system, fake or base" ;;
+	esac
+}
+
+login() { # USER, the token on stdin
+	local host=${REGISTRY%%/*} token helm
+	token=$(cat)
+	[[ -n "$token" ]] || die "login: no token on standard input"
+	helm=$("$ROOT/scripts/tools" helm)
+	printf '%s' "$token" | docker login "$host" --username "$1" --password-stdin >/dev/null
+	printf '%s' "$token" | "$helm" registry login "$host" --username "$1" --password-stdin >/dev/null
+	say "logged in to $host"
+}
+
+check_tag() {
+	[[ "$1" == "v$VERSION" ]] || die "tag $1 isn't v$VERSION, Yard's version ([workspace.package] in Cargo.toml)"
+	say "tag $1 is Yard's version"
+}
+
+# A builder that can attach provenance and SBOMs, and build another CPU's image.
+builder() {
+	docker buildx inspect yard-release >/dev/null 2>&1 || docker buildx create --name yard-release --driver docker-container >/dev/null
+	echo yard-release
+}
+
+image() { # NAME PLATFORM [--push]
+	local name=$1 platform=$2 push=${3:-} target arch ref out
+	target=$(target_of "$name")
+	case $platform in linux/amd64 | linux/arm64) ;; *) die "platform $platform: linux/amd64 or linux/arm64" ;; esac
+	arch=${platform#linux/}
+	ref=$(image_ref "$name")
+	args=(--builder "$(builder)" --platform "$platform" --target "$target" -f "$ROOT/images/Dockerfile"
+		--build-arg "VERSION=$VERSION" --build-arg "REVISION=$REVISION"
+		--provenance=mode=max --sbom=true)
+	mkdir -p "$DIST/digests" "$DIST/images"
+	local s
+	s=$(date +%s)
+	if [[ "$push" == --push ]]; then
+		[[ "$name" != base ]] || publish_base || die "yard-base is published only with YARD_PUBLISH_BASE=true"
+		docker buildx build "${args[@]}" --metadata-file "$DIST/images/$name-$arch.json" \
+			--output "type=image,name=$ref,push-by-digest=true,name-canonical=true,push=true" "$ROOT"
+		jq -r '."containerimage.digest"' "$DIST/images/$name-$arch.json" >"$DIST/digests/$name-$arch"
+		say "pushed $ref@$(cat "$DIST/digests/$name-$arch") ($platform, $(($(date +%s) - s)) s)"
+	else
+		# Kept as an OCI archive, with its attestations, for a look at what would be pushed.
+		out="$DIST/images/yard-$name-$VERSION-$arch.oci.tar"
+		docker buildx build "${args[@]}" --metadata-file "$DIST/images/$name-$arch.json" \
+			--output "type=oci,dest=$out" "$ROOT"
+		say "built $ref:$VERSION for $platform into ${out#"$ROOT"/} ($(($(date +%s) - s)) s)"
+	fi
+}
+
+manifest() { # NAME [--push]
+	local name=$1 push=${2:-} ref sources=() f digest
+	ref=$(image_ref "$name")
+	for f in "$DIST/digests/$name-"*; do
+		[[ -e "$f" ]] || die "no digests for $name in dist/digests/: run image $name … --push first"
+		sources+=("$ref@$(cat "$f")")
+	done
+	if [[ "$push" != --push ]]; then
+		say "would tag ${sources[*]} as $ref:$VERSION, and sign it"
+		return
+	fi
+	docker buildx imagetools create -t "$ref:$VERSION" "${sources[@]}"
+	digest=$(docker buildx imagetools inspect "$ref:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+	cosign sign --yes "$ref@$digest"
+	echo "$digest" >"$DIST/digests/$name"
+	say "$ref:$VERSION is $digest, signed"
+}
+
+binaries() { # [TARGET]
+	local target=${1:-} os arch name dir bins=(yard-controller yard-fake yard-conformance) pkgs=() b
+	[[ -n "$target" ]] || target=$(rustc -vV | awk '/^host:/ { print $2 }')
+	case $target in
+	x86_64-unknown-linux-gnu) os=linux arch=amd64 ;;
+	aarch64-unknown-linux-gnu) os=linux arch=arm64 ;;
+	x86_64-apple-darwin) os=darwin arch=amd64 ;;
+	aarch64-apple-darwin) os=darwin arch=arm64 ;;
+	*) die "no release for target $target" ;;
+	esac
+	# The CLI, once its crate is in the workspace.
+	if [[ -d "$ROOT/crates/yard-cli" ]]; then bins=(yard "${bins[@]}"); else say "no crate yard-cli yet: the tarball has no yard"; fi
+	for b in "${bins[@]}"; do
+		case $b in yard) pkgs+=(-p yard-cli) ;; *) pkgs+=(-p "$b") ;; esac
+	done
+	cargo build --release --locked --target "$target" "${pkgs[@]}"
+	name="yard-$VERSION-$os-$arch"
+	dir=$(mktemp -d)
+	mkdir "$dir/$name"
+	for b in "${bins[@]}"; do cp "$ROOT/target/$target/release/$b" "$dir/$name/"; done
+	mkdir -p "$DIST"
+	tar -C "$dir" -czf "$DIST/$name.tar.gz" "$name"
+	rm -rf "$dir"
+	say "dist/$name.tar.gz: ${bins[*]}"
+}
+
+chart() { # [--push]
+	local helm
+	helm=$("$ROOT/scripts/tools" helm)
+	mkdir -p "$DIST"
+	"$helm" package "$CHART" --destination "$DIST" >/dev/null
+	[[ -f "$DIST/yard-$VERSION.tgz" ]] || die "helm package made no dist/yard-$VERSION.tgz"
+	if [[ "${1:-}" == --push ]]; then
+		"$helm" push "$DIST/yard-$VERSION.tgz" "oci://$REGISTRY/charts"
+		say "pushed oci://$REGISTRY/charts/yard:$VERSION"
+	else
+		say "dist/yard-$VERSION.tgz (would push to oci://$REGISTRY/charts/yard)"
+	fi
+}
+
+assets() {
+	local helm f
+	helm=$("$ROOT/scripts/tools" helm)
+	mkdir -p "$DIST"
+	# The chart with its defaults, for clusters without Helm: its namespace first, then the CRDs.
+	{
+		echo "# Yard $VERSION, the chart (charts/yard) rendered with its defaults into the namespace"
+		echo "# yard-system, for clusters without Helm. Install agent-sandbox first. Tenants aren't in"
+		echo "# it: see the chart's values for what one needs."
+		echo "apiVersion: v1"
+		echo "kind: Namespace"
+		echo "metadata:"
+		echo "  name: yard-system"
+		"$helm" template yard "$CHART" --namespace yard-system --include-crds
+	} >"$DIST/install.yaml"
+	# The CRDs alone: the step before an upgrade (kubectl apply --server-side -f crds.yaml).
+	for f in "$CHART"/crds/*.json; do
+		echo "---"
+		cat "$f"
+	done >"$DIST/crds.yaml"
+	cp "$ROOT/crates/yard-types/openapi.json" "$DIST/openapi.json"
+	cp "$ROOT/scripts/install.sh" "$DIST/install.sh"
+	say "dist/install.yaml, dist/crds.yaml, dist/openapi.json, dist/install.sh"
+}
+
+sums() {
+	(cd "$DIST" && sha256 ./*.tar.gz install.yaml crds.yaml openapi.json install.sh "yard-$VERSION.tgz" | sed 's# \./# #' >SHA256SUMS)
+	say "dist/SHA256SUMS: $(wc -l <"$DIST/SHA256SUMS" | tr -d ' ') files"
+}
+
+notes() {
+	local base_line
+	if publish_base; then
+		base_line="- \`$(image_ref base):$VERSION\`: a sandbox, with Rex and Claude Code (rex-claude's image)"
+	else
+		base_line="The sandbox image, yard-base, isn't published: it carries Rex and Claude Code, whose terms come first. Build it from \`images/Dockerfile\` (its default target), push it where your cluster can pull it, and set the chart's \`images.base\`."
+	fi
+	mkdir -p "$DIST"
+	cat >"$DIST/notes.md" <<EOF
+Yard $VERSION.
+
+## Install
+
+Install agent-sandbox first, then the chart:
+
+    helm install yard oci://$REGISTRY/charts/yard --version $VERSION -n yard-system --create-namespace
+
+or, without Helm, \`kubectl apply --server-side -f install.yaml\`. The chart's notes say how to reach the API and mint a first token with \`yard-controller\` from this release.
+
+Upgrading: apply this release's CRDs first, \`kubectl apply --server-side -f crds.yaml\`, since Helm never changes a chart's CRDs. The controller isn't ready until they're its own.
+
+## Images
+
+Each signed with cosign (keyless, from this workflow), with build provenance and an SBOM attached, for linux/amd64 and linux/arm64:
+
+- \`$(image_ref system):$VERSION\`: yard-controller, yard-egress and deckhand
+- \`$(image_ref fake):$VERSION\`: the fake API, for clients' tests
+
+$base_line
+
+## Files
+
+The tarballs hold \`yard\`, \`yard-controller\`, \`yard-fake\` and \`yard-conformance\` for Linux and macOS; \`SHA256SUMS\` checks them and the rest. \`install.sh\` installs the one for your machine into \`~/.local/bin\`, checked against \`SHA256SUMS\`: \`curl -fsSL https://github.com/captjt/yard/releases/download/v$VERSION/install.sh | sh\`. \`openapi.json\` is API v0.
+EOF
+	say "dist/notes.md"
+}
+
+draft() { # TAG
+	local tag=$1
+	check_tag "$tag"
+	(cd "$DIST" && gh release create "$tag" --draft --verify-tag --title "Yard $VERSION" --notes-file notes.md \
+		./*.tar.gz install.yaml crds.yaml openapi.json install.sh SHA256SUMS "yard-$VERSION.tgz")
+	say "draft release $tag made: a person publishes it"
+}
+
+dry_run() {
+	local platforms=${1:-} p n
+	[[ -n "$platforms" ]] || platforms="linux/$(docker version --format '{{.Server.Arch}}')"
+	rm -rf "$DIST"
+	say "dry run of Yard $VERSION ($REVISION), images under $REGISTRY; nothing is pushed"
+	IFS=, read -r -a plats <<<"$platforms"
+	for n in system fake base; do
+		for p in "${plats[@]}"; do image "$n" "$p"; done
+	done
+	binaries
+	chart
+	assets
+	sums
+	notes
+	for n in system fake; do say "would tag and sign $(image_ref "$n"):$VERSION for $platforms"; done
+	if publish_base; then say "would publish $(image_ref base):$VERSION"; else say "yard-base built, not to be published (YARD_PUBLISH_BASE isn't true)"; fi
+	say "would push oci://$REGISTRY/charts/yard:$VERSION and open a draft release v$VERSION"
+	(cd "$DIST" && ls -l)
+}
+
+case "${1:-}" in
+--dry-run)
+	[[ "${2:-}" != --platforms ]] || [[ -n "${3:-}" ]] || die "--platforms needs a list"
+	dry_run "${3:-}"
+	;;
+check-tag) check_tag "${2:?a tag}" ;;
+login) login "${2:?a user}" ;;
+image) image "${2:?a name}" "${3:?a platform}" "${4:-}" ;;
+manifest) manifest "${2:?a name}" "${3:-}" ;;
+binaries) binaries "${2:-}" ;;
+chart) chart "${2:-}" ;;
+assets) assets ;;
+sums) sums ;;
+notes) notes ;;
+draft) draft "${2:?a tag}" ;;
+*)
+	awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}" >&2
+	exit 2
+	;;
+esac

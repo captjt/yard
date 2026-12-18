@@ -7,3 +7,4 @@ target/
 
 # Planning page with live-cluster captures; published as a private artifact, not in the repo
 docs/yard-plan.html
+dist/
