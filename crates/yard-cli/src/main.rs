@@ -222,7 +222,7 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
         tail: Option<u32>,
     },
     /// Serve a sandbox's Rex on this machine's loopback, with the token added, until Ctrl-C.
-    #[command(after_help = "Example:\n  yard attach sb1\n  REX_SERVER=ws://127.0.0.1:PORT rex ls      # in another terminal, with the address it prints")]
+    #[command(after_help = "Example:\n  yard attach sb1\n  rex -S 127.0.0.1:PORT ls      # in another terminal, with the address it prints")]
     Attach {
         /// The sandbox.
         name: SandboxName,

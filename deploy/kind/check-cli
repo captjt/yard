@@ -98,7 +98,8 @@ phase() { "$YARD" get "$1" -o json 2>/dev/null | jq -r .phase; } # SANDBOX
 # The check's own Rex session in a sandbox, made once, for the commands it runs there.
 session() { # SANDBOX
 	[[ " $SESSIONS " == *" $1 "* ]] && return 0
-	"$YARD" rex "$1" new yard-check >"$SCRATCH/session.out" 2>&1 && SESSIONS="$SESSIONS $1"
+	# Its output goes where a failed step looks (in_rex.out), so a refusal here is seen.
+	"$YARD" rex "$1" new yard-check >"$SCRATCH/in_rex.out" 2>&1 && SESSIONS="$SESSIONS $1"
 }
 # in_rex SANDBOX COMMAND…: COMMAND in a new block of the sandbox's Rex, through yard rex; its
 # exit status returned. Its output stays in that block.
@@ -287,8 +288,8 @@ step_attach_rex() {
 	fi
 	bg attach attach "$SB"
 	p=$LAST
-	wait_for "$(out attach)" "ws://" 20 "$p" || fail attach "no address" "$(err attach)"
-	addr=$(grep -oE 'ws://127\.0\.0\.1:[0-9]+' "$(out attach)" | head -1)
+	wait_for "$(out attach)" "127.0.0.1:" 20 "$p" || fail attach "no address" "$(err attach)"
+	addr=$(grep -oE '^127\.0\.0\.1:[0-9]+$' "$(out attach)" | head -1)
 	[[ -n $addr ]] || fail attach "its address isn't this machine's loopback" "$(out attach)"
 	env -u REX_SERVER -u REX_SESSION -u REX_BLOCK rex -S "$addr" --autostart=false ls >"$(out attach-ls)" 2>&1 ||
 		fail attach "rex ls through $addr: exit $?" "$(out attach-ls)"

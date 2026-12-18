@@ -733,7 +733,10 @@ async fn attached(child: &mut tokio::process::Child) -> String {
         assert!(n > 0, "attach ended: {seen}");
         seen.push_str(&String::from_utf8_lossy(&buf[..n]));
     }
-    seen.trim().strip_prefix("ws://").expect("ws://").to_string()
+    // host:port, as rex takes an address: no scheme.
+    let addr = seen.trim().to_string();
+    assert!(addr.starts_with("127.0.0.1:") && addr.parse::<std::net::SocketAddr>().is_ok(), "{addr}");
+    addr
 }
 
 /// A plain client for the test's own requests.
@@ -785,18 +788,15 @@ async fn rex_runs_the_local_cli_against_the_proxy() {
     let bin = h.dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let stub = bin.join("rex");
-    std::fs::write(
-        &stub,
-        "#!/bin/sh\necho \"args: $*\"\necho \"server: $REX_SERVER session: ${REX_SESSION:-none}\"\ncurl -s \"http://${REX_SERVER#ws://}/api/ping\"\necho\nexit 7\n",
-    )
-    .unwrap();
+    std::fs::write(&stub, "#!/bin/sh\necho \"args: $*\"\necho \"server: $REX_SERVER session: ${REX_SESSION:-none}\"\ncurl -s \"http://$REX_SERVER/api/ping\"\necho\nexit 7\n")
+        .unwrap();
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut c = h.command(&["rex", "sb1", "ls", "--json"]);
     c.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default())).env("REX_SESSION", "this-machines-session");
     let r = h.yard_with(c, None).await;
     assert_eq!(r.code, 7, "{r:?}");
-    assert!(r.stdout.contains("args: -S ws://127.0.0.1:") && r.stdout.contains("--autostart=false ls --json"), "{r:?}");
-    assert!(r.stdout.contains("server: ws://127.0.0.1:") && r.stdout.contains("session: none"), "{r:?}");
+    assert!(r.stdout.contains("args: -S 127.0.0.1:") && r.stdout.contains("--autostart=false ls --json"), "{r:?}");
+    assert!(r.stdout.contains("server: 127.0.0.1:") && r.stdout.contains("session: none"), "{r:?}");
     assert!(r.stdout.contains("\"passed_to\":\"rex\"") && r.stdout.contains("\"path\":\"/api/ping\""), "{r:?}");
 
     let mut c = h.command(&["rex", "sb1", "ls"]);
