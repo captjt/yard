@@ -232,7 +232,7 @@ impl Tasks {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("its journal can't be read: {e}")),
         };
-        let j: Journal = serde_json::from_slice(&bytes).map_err(|e| format!("its journal can't be read: {e}"))?;
+        let j: Journal = serde_json::from_slice(&bytes).map_err(|e| format!("its journal can't be read: it isn't one (line {}, column {})", e.line(), e.column()))?;
         if j.uid != uid {
             return Err("its journal is another task's".into());
         }
@@ -465,7 +465,7 @@ fn judge(seen: &Look, agent: &str, fresh: bool, seen_working: bool, stalled: boo
     // Something other than the agent in front, and the agent nowhere above it: it's gone, whatever
     // its last status or screen said. When that can't be told, the status and the screen say.
     if let Some(f) = seen.foreground.as_deref().filter(|f| !is_agent(f, agent)) {
-        return (Said::Interrupted, Some(format!("its agent isn't running (the terminal runs {})", if f.is_empty() { "nothing" } else { f })));
+        return (Said::Interrupted, Some(format!("its agent isn't running ({})", in_front_words(f))));
     }
     match seen.state.as_deref() {
         Some("blocked") => (Said::Waiting, None),
@@ -603,8 +603,12 @@ impl Tasks {
             Some(repo) => match d.repos.worktree(repo, &t.id, &t.uid, t.git_ref.as_deref()).await {
                 Ok(wt) => wt.to_string_lossy().into_owned(),
                 Err(repos::WorktreeError::UnknownRef(why)) => return Ok(answer(&t.uid, Said::UnknownRef, Some(why), None)),
-                // Not ready, with why: the controller shows it on the task and asks again.
-                Err(repos::WorktreeError::Other(e)) => return Ok(answer(&t.uid, Said::NotReady, Some(format!("its worktree couldn't be made: {e:#}")), None)),
+                // Not ready, with why: the controller shows it on the task and asks again. git's
+                // own words name paths in the sandbox, so they go to the log, which is attach's.
+                Err(repos::WorktreeError::Other(e)) => {
+                    log("task worktree not made", json!({ "uid": t.uid, "error": format!("{e:#}") }));
+                    return Ok(answer(&t.uid, Said::NotReady, Some(format!("its worktree couldn't be made: git failed; {LOG_SAYS}")), None));
+                }
             },
             None => format!("{home}/work"),
         };
@@ -662,8 +666,8 @@ impl Tasks {
                                     | rex::ErrorCode::RevisionTooLow
                             ) =>
                         {
-                            let why = format!("Rex refused its session ({}): {}", error.code, error.message);
-                            log("task refused", json!({ "uid": t.uid, "why": why }));
+                            let why = format!("Rex refused its session ({}); {LOG_SAYS}", error.code);
+                            log("task refused", json!({ "uid": t.uid, "why": why, "rex": error.message }));
                             return Ok(answer(&t.uid, Said::Undeliverable, Some(why), None));
                         }
                         Err(e) => return Err(fail(e.into())),
@@ -700,12 +704,10 @@ impl Tasks {
         let (sid, bid) = (j.session_id.clone().unwrap_or_default(), j.block_id.clone().unwrap_or_default());
         d.attach(&c, &sid).await.map_err(fail)?;
         let b = BlockRef::new(&sid, &bid);
-        let (input, lines) = wait_input(&c, &b, INPUT_WAIT, true).await.map_err(fail)?;
+        let (input, _) = wait_input(&c, &b, INPUT_WAIT, true).await.map_err(fail)?;
         if input != Input::Ready {
-            let shown: Vec<&String> = lines.iter().filter(|l| !l.trim().is_empty()).collect();
-            let last = shown.last().map(|l| l.trim().to_string()).unwrap_or_default();
             log("task waiting on the agent", json!({ "uid": t.uid, "input": input }));
-            return Ok(answer(&t.uid, Said::NotReady, Some(format!("the agent isn't taking input ({}): {last}", input_name(&input))), Some(&j)));
+            return Ok(answer(&t.uid, Said::NotReady, Some(not_taking_input(&input, &t.id)), Some(&j)));
         }
         let (rex, _) = boot(&c).await.map_err(fail)?;
         {
@@ -739,12 +741,13 @@ impl Tasks {
             }
             Ok(None) | Err(_) => {
                 j.state = Journaled::Interrupted;
-                j.message = Some(match typed {
-                    Err(e) => format!("typing the prompt failed: {e:#}"),
-                    _ => "the agent didn't take the prompt".into(),
+                let error = typed.as_ref().err().map(|e| format!("{e:#}"));
+                j.message = Some(match error {
+                    Some(_) => format!("typing the prompt failed; {LOG_SAYS}"),
+                    None => "the agent didn't take the prompt".into(),
                 });
                 self.write(&j).map_err(fail)?;
-                log("task interrupted", json!({ "uid": t.uid, "why": j.message }));
+                log("task interrupted", json!({ "uid": t.uid, "why": j.message, "error": error }));
             }
         }
         drop(_held);
@@ -909,11 +912,11 @@ impl Tasks {
                     log("task carried", json!({ "uid": uid }));
                     return Ok(answer(uid, Said::Waiting, None, Some(&j)));
                 }
-                return interrupted(self, j, format!("its agent came back {}, not waiting", seen.state.as_deref().unwrap_or("with no status")));
+                return interrupted(self, j, format!("its agent came back {}, not waiting", state_words(seen.state.as_deref())));
             }
             if let Some(other) = seen.foreground.as_deref().filter(|f| !f.is_empty() && !is_agent(f, &j.agent)) {
                 if shell_since.get_or_insert_with(Instant::now).elapsed() >= GRACE {
-                    return interrupted(self, j, format!("its agent didn't come back (the terminal runs {other})"));
+                    return interrupted(self, j, format!("its agent didn't come back ({})", in_front_words(other)));
                 }
             } else {
                 shell_since = None;
@@ -949,6 +952,40 @@ pub async fn sweep(d: Shared) {
         for k in stale(kept, cutoff) {
             close(&c, &k, "its task was over, and it was quiet for an hour").await;
         }
+    }
+}
+
+// A task's message is readable with `read`; what's on a terminal is `attach`'s. So a message is in
+// Yard's own words: what kind of thing is in the way, never a screen's text, a program's name, or
+// what git or Rex said (those go to deckhand's log, which attach reads).
+
+/// Where the rest is, for a message that leaves it out.
+const LOG_SAYS: &str = "deckhand's log has the rest (yard logs SANDBOX --container deckhand, with attach)";
+
+/// Why an agent isn't taking a prompt: what's in the way, and where its screen can be seen.
+fn not_taking_input(input: &Input, task: &str) -> String {
+    format!("the agent isn't taking input ({}); its screen is attach's to see (yard screen SANDBOX --task {task})", input_name(input))
+}
+
+/// What's in front of a task's terminal instead of its agent: a shell, another program, or nothing.
+fn in_front_words(fg: &str) -> &'static str {
+    match fg.trim_start_matches('-') {
+        "" => "nothing runs in its terminal",
+        f if crate::SHELLS.contains(&f) => "a shell is in front",
+        _ => "another program is in front",
+    }
+}
+
+/// A program status's state: Rex's own words for it, or that it's another.
+fn state_words(state: Option<&str>) -> &'static str {
+    match state {
+        None => "with no status",
+        Some("idle") => "idle",
+        Some("working") => "working",
+        Some("blocked") => "blocked",
+        Some("done") => "done",
+        Some("error") => "with an error",
+        Some(_) => "with another status",
     }
 }
 
@@ -1152,7 +1189,44 @@ mod tests {
         let a = d.tasks.cancel(&d, uid).await.unwrap();
         assert_eq!(a.state, Said::Interrupted);
         assert_eq!(std::fs::read(d.tasks.path(uid)).unwrap(), b"{ cut off", "left as it was");
+        // One that parses but isn't a journal: serde would quote what it found, which the agent
+        // (the same uid) could have written. Only where it broke goes in the message.
+        let quoted = format!(r#"{{"uid":"{uid}","state":"PROMPT-TEXT"}}"#);
+        std::fs::write(d.tasks.path(uid), quoted).unwrap();
+        let a = d.tasks.state(&d, uid, None).await.unwrap();
+        assert_eq!(a.state, Said::Interrupted);
+        assert!(a.message.as_deref().is_some_and(|m| m.starts_with("its journal can't be read") && !m.contains("PROMPT-TEXT")), "{:?}", a.message);
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_tasks_message_holds_nothing_read_off_its_terminal() {
+        // A task's message is readable with `read`; a dialog's title, the screen's lines, the name
+        // of what runs in front and the agent's status word are the terminal's, which is attach's.
+        let secret = "SCREEN-TEXT";
+        for input in [
+            Input::Dialog { title: secret.into(), dismissable: false },
+            Input::Dialog { title: secret.into(), dismissable: true },
+            Input::SignIn,
+            Input::Busy,
+            Input::Draft,
+            Input::Unknown,
+        ] {
+            let m = not_taking_input(&input, "t1");
+            assert!(m.starts_with("the agent isn't taking input (") && !m.contains(secret), "{m}");
+        }
+        assert_eq!(
+            not_taking_input(&Input::Dialog { title: secret.into(), dismissable: false }, "t1"),
+            "the agent isn't taking input (a dialog); its screen is attach's to see (yard screen SANDBOX --task t1)"
+        );
+        for (fg, words) in [("", "nothing runs in its terminal"), ("bash", "a shell is in front"), ("-zsh", "a shell is in front"), (secret, "another program is in front")] {
+            assert_eq!(in_front_words(fg), words);
+        }
+        let (said, why) = judge(&screen(Some("working"), Input::Busy, Some(secret)), "scripted", false, true, false);
+        assert_eq!(said, Said::Interrupted);
+        assert_eq!(why.as_deref(), Some("its agent isn't running (another program is in front)"));
+        assert_eq!(state_words(Some(secret)), "with another status");
+        assert_eq!(state_words(Some("idle")), "idle");
     }
 
     #[tokio::test]

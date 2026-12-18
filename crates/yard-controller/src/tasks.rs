@@ -865,7 +865,7 @@ mod tests {
         let generation = ready(&mut w, "a").await;
         let uid = task(&w, "t1").status.uid;
         // An error deckhand gives back: on the task, still starting.
-        let failed = delivery_failed(&uid, "deckhand answered 502 Bad Gateway: Rex didn't answer within 10s");
+        let failed = delivery_failed(&uid, "deckhand answered 502 Bad Gateway");
         w.act(|tx| {
             tx.task_seen(&id("t1"), &uid, generation, &failed, false);
             Ok(())
@@ -874,7 +874,7 @@ mod tests {
         .unwrap();
         let r = task(&w, "t1");
         assert_eq!(r.status.phase, TaskPhase::Starting);
-        assert_eq!(r.status.message.as_deref(), Some("not delivered yet, and asked again: deckhand answered 502 Bad Gateway: Rex didn't answer within 10s"));
+        assert_eq!(r.status.message.as_deref(), Some("not delivered yet, and asked again: deckhand answered 502 Bad Gateway"));
         // No room: failed at once, with deckhand's count.
         let full: Seen = serde_json::from_value(
             json!({"uid": uid, "state": "full", "message": "its sandbox has 2 sessions and all are in use, by unfinished tasks or by people: Rex there allows no more"}),

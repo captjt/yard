@@ -117,8 +117,12 @@ impl Record {
         Some(Record { id, tenant: field("tenant")?, scopes, hash: field("sha256")? })
     }
 
+    /// Its scopes as its Secret holds them: each once, in the order read, manage, attach.
+    pub fn scopes_text(&self) -> String {
+        self.scopes.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(",")
+    }
+
     pub fn to_secret(&self, namespace: &str) -> Secret {
-        let scopes: Vec<&str> = self.scopes.iter().map(|s| s.as_str()).collect();
         Secret {
             metadata: ObjectMeta {
                 name: Some(secret_name(&self.id)),
@@ -126,7 +130,7 @@ impl Record {
                 labels: Some(BTreeMap::from([(LABEL.to_string(), "true".to_string())])),
                 ..ObjectMeta::default()
             },
-            string_data: Some(BTreeMap::from([("tenant".to_string(), self.tenant.clone()), ("scopes".to_string(), scopes.join(",")), ("sha256".to_string(), self.hash.clone())])),
+            string_data: Some(BTreeMap::from([("tenant".to_string(), self.tenant.clone()), ("scopes".to_string(), self.scopes_text()), ("sha256".to_string(), self.hash.clone())])),
             type_: Some("Opaque".into()),
             ..Secret::default()
         }
@@ -138,13 +142,20 @@ impl Record {
     }
 }
 
-/// `yard-controller token create`: makes a token's Secret, and writes the token to `out` (mode
-/// 0600, which must not exist yet). The token is printed nowhere.
-pub async fn create(client: kube::Client, namespace: &str, tenant: &str, scopes: &str, out: &Path) -> anyhow::Result<String> {
+/// Scopes as typed: comma-separated, each read, manage or attach.
+fn parse_scopes(scopes: &str) -> anyhow::Result<BTreeSet<Scope>> {
     let scopes = scopes.split(',').map(|s| scope(s).ok_or_else(|| anyhow::anyhow!("{s:?} isn't a scope: read, manage or attach"))).collect::<anyhow::Result<BTreeSet<_>>>()?;
     if scopes.is_empty() {
         bail!("a token needs at least one scope");
     }
+    Ok(scopes)
+}
+
+/// `yard-controller token create`: makes a token's Secret, and writes the token to `out` (mode
+/// 0600, which must not exist yet). The token is printed nowhere. Gives back what the Secret
+/// holds, the hash of the secret included.
+pub async fn create(client: kube::Client, namespace: &str, tenant: &str, scopes: &str, out: &Path) -> anyhow::Result<Record> {
+    let scopes = parse_scopes(scopes)?;
     if tenant.is_empty() {
         bail!("a token needs a tenant");
     }
@@ -159,12 +170,21 @@ pub async fn create(client: kube::Client, namespace: &str, tenant: &str, scopes:
         return Err(e).context("making the token's Secret");
     }
     file.write_all(format!("{}\n", minted.token).as_bytes()).context("writing the token")?;
-    Ok(minted.id)
+    Ok(record)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scopes_are_said_as_they_are_kept() {
+        let r = Record { id: "x".into(), tenant: "t".into(), scopes: parse_scopes(" attach,read , read").unwrap(), hash: String::new() };
+        assert_eq!(r.scopes_text(), "read,attach");
+        let held = r.to_secret("yard-system").string_data.unwrap()["scopes"].clone();
+        assert_eq!(held, r.scopes_text());
+        assert!(parse_scopes("read,admin").is_err());
+    }
 
     #[test]
     fn base32_is_rfc4648_lowercase() {
