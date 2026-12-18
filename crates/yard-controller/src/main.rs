@@ -1,76 +1,130 @@
-//! yard-controller (POC): the two jobs that need the Kubernetes API.
+//! yard-controller: API v0, the gateway, and the sandboxes behind them, in one process.
 //!
-//!   yard-controller idle      pause sandboxes nobody is using (operatingMode: Suspended)
-//!   yard-controller gateway   route /s/<sandbox>/… to that sandbox, waking it if it's paused
+//! ```text
+//! yard-controller serve
+//! yard-controller token create --tenant T --scopes read,manage,attach --out FILE [--namespace NS]
+//! yard-controller crds
+//! ```
 //!
-//! Both act on agent-sandbox's Sandbox objects in one namespace. A sandbox's own deckhand says
-//! whether it's busy; the controller only decides when idle has lasted long enough.
+//! `serve` takes its settings from the environment:
+//!
+//! | Variable | Default | |
+//! | --- | --- | --- |
+//! | `YARD_NAMESPACE` | `yard-system` | Yard's own namespace: tokens, the Lease, yard-egress |
+//! | `YARD_LISTEN` | `0.0.0.0:8080` | The API and the gateway |
+//! | `YARD_EVENT_RETENTION` | `10m` | How long events, and deleted records, are kept |
+//! | `YARD_WAKE_TIMEOUT` | `120s` | How long the gateway holds a connection for a sandbox to wake |
+//! | `YARD_DECKHAND_IMAGE` | `yard-base:dev` | deckhand's image, added to every sandbox |
+//! | `YARD_DECKHAND_PULL_POLICY` | (Kubernetes') | |
+//! | `YARD_EGRESS_PROXY` | `http://yard-egress.<namespace>.svc.cluster.local:3128` | Every container's way out; empty for none |
+//! | `POD_NAME` | the host name | Who holds the Lease |
 
+mod api;
+mod crd;
+mod ctl;
 mod gateway;
-mod idle;
-mod sandbox;
+mod lease;
+mod objects;
+mod reconcile;
+mod store;
+mod timers;
+mod token;
+mod watch;
 
-use serde_json::{Value, json};
+use std::{path::PathBuf, time::Duration};
 
-pub fn log(msg: &str, fields: Value) {
-    let mut v = json!({ "time": jiff::Timestamp::now().to_string(), "msg": msg });
-    if let (Some(o), Some(f)) = (v.as_object_mut(), fields.as_object()) {
-        o.extend(f.clone());
-    }
-    eprintln!("{v}");
-}
+use anyhow::{Context as _, bail};
+use axum::{Router, routing::get};
+use serde_json::json;
 
-/// "90s", "15m", "1h", or a bare number of seconds.
-pub fn parse_duration(s: &str) -> Option<std::time::Duration> {
-    let s = s.trim();
-    let (n, unit) = match s.find(|c: char| !c.is_ascii_digit()) {
-        Some(i) => (&s[..i], &s[i..]),
-        None => (s, "s"),
-    };
-    let n: u64 = n.parse().ok()?;
-    let secs = match unit {
-        "s" => n,
-        "m" => n * 60,
-        "h" => n * 3600,
-        _ => return None,
-    };
-    Some(std::time::Duration::from_secs(secs))
-}
+use crate::{
+    ctl::{Config, log},
+    objects::PodConfig,
+};
 
-pub fn env(name: &str, default: &str) -> String {
+fn env(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.to_string())
 }
 
-pub async fn shutdown_signal() {
+fn duration(name: &str, default: &str) -> anyhow::Result<Duration> {
+    let v = env(name, default);
+    let d: yard_types::Duration = v.parse().map_err(|_| anyhow::anyhow!("{name}: {v:?} isn't a duration (90s, 15m, 2h)"))?;
+    Ok(d.std())
+}
+
+fn config() -> anyhow::Result<Config> {
+    let namespace = env("YARD_NAMESPACE", "yard-system");
+    let retention = duration("YARD_EVENT_RETENTION", "10m")?;
+    if retention.as_secs() < yard_types::MIN_EVENT_RETENTION_SECS {
+        bail!("YARD_EVENT_RETENTION: events are kept at least {}s", yard_types::MIN_EVENT_RETENTION_SECS);
+    }
+    Ok(Config {
+        listen: env("YARD_LISTEN", "0.0.0.0:8080").parse().context("YARD_LISTEN")?,
+        event_retention: retention,
+        wake_timeout: duration("YARD_WAKE_TIMEOUT", "120s")?,
+        pods: PodConfig {
+            deckhand_image: env("YARD_DECKHAND_IMAGE", "yard-base:dev"),
+            deckhand_pull_policy: std::env::var("YARD_DECKHAND_PULL_POLICY").ok().filter(|v| !v.is_empty()),
+            egress_proxy: env("YARD_EGRESS_PROXY", &format!("http://yard-egress.{namespace}.svc.cluster.local:3128")),
+        },
+        holder: std::env::var("POD_NAME").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| env("HOSTNAME", "yard-controller")),
+        namespace,
+    })
+}
+
+async fn stopped() {
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
     tokio::select! { _ = term.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    let role = std::env::args().nth(1).unwrap_or_default();
-    let namespace = env("YARD_NAMESPACE", "yard");
-    let client = kube::Client::try_default().await?;
-    let sandboxes = sandbox::Sandboxes::new(client, &namespace);
-    match role.as_str() {
-        "idle" => idle::run(sandboxes).await,
-        "gateway" => gateway::run(sandboxes).await,
-        _ => anyhow::bail!("usage: yard-controller idle|gateway"),
-    }
+async fn serve() -> anyhow::Result<()> {
+    let cfg = config()?;
+    let client = kube::Client::try_default().await.context("reaching Kubernetes")?;
+    lease::hold(client.clone(), &cfg.namespace, &cfg.holder).await?;
+    let listen = cfg.listen;
+    let ctl = watch::load(client, cfg).await?;
+    watch::start(&ctl);
+    let app = Router::new().route("/healthz", get(|| async { "ok\n" })).merge(yard_server::router(ctl.clone()));
+    let listener = tokio::net::TcpListener::bind(listen).await.with_context(|| format!("listening on {listen}"))?;
+    log("serving", json!({"addr": listen.to_string(), "epoch": ctl.epoch}));
+    // On SIGTERM: no new connections, a moment for requests under way, then the Lease goes back
+    // and the process ends. Held gateway connections and long polls drop: clients reconnect.
+    let (stop, stopping) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(async { _ = stopping.await }).await });
+    stopped().await;
+    log("stopping", json!({}));
+    _ = stop.send(());
+    _ = tokio::time::timeout(Duration::from_secs(2), server).await;
+    lease::release(ctl.client.clone(), &ctl.cfg.namespace, &ctl.cfg.holder).await;
+    std::process::exit(0)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
+fn usage() -> anyhow::Result<()> {
+    bail!("usage: yard-controller serve | token create --tenant T --scopes read,manage,attach --out FILE [--namespace NS] | crds")
+}
 
-    #[test]
-    fn durations() {
-        assert_eq!(parse_duration("90s"), Some(Duration::from_secs(90)));
-        assert_eq!(parse_duration("15m"), Some(Duration::from_secs(900)));
-        assert_eq!(parse_duration("2h"), Some(Duration::from_secs(7200)));
-        assert_eq!(parse_duration("45"), Some(Duration::from_secs(45)));
-        assert_eq!(parse_duration("never"), None);
-        assert_eq!(parse_duration("5d"), None);
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["serve"] => serve().await,
+        ["crds"] => {
+            println!("{}", serde_json::to_string_pretty(&crd::crds())?);
+            Ok(())
+        }
+        ["token", "create", rest @ ..] => {
+            let mut opts = std::collections::BTreeMap::new();
+            for pair in rest.chunks(2) {
+                let [k, v] = pair else { return usage() };
+                opts.insert(k.trim_start_matches("--").to_string(), v.to_string());
+            }
+            let (Some(tenant), Some(scopes), Some(out)) = (opts.get("tenant"), opts.get("scopes"), opts.get("out")) else { return usage() };
+            let namespace = opts.get("namespace").cloned().unwrap_or_else(|| env("YARD_NAMESPACE", "yard-system"));
+            let client = kube::Client::try_default().await.context("reaching Kubernetes")?;
+            let id = token::create(client, &namespace, tenant, scopes, &PathBuf::from(out)).await?;
+            eprintln!("token {id} for tenant {tenant} ({scopes}) written to {out}");
+            Ok(())
+        }
+        _ => usage(),
     }
 }
