@@ -192,8 +192,8 @@ async fn main() -> anyhow::Result<()> {
             let (Some(tenant), Some(scopes), Some(out)) = (opts.get("tenant"), opts.get("scopes"), opts.get("out")) else { return usage() };
             let namespace = opts.get("namespace").cloned().unwrap_or_else(|| env("YARD_NAMESPACE", "yard-system"));
             let client = kube::Client::try_default().await.context("reaching Kubernetes")?;
-            let id = token::create(client, &namespace, tenant, scopes, &PathBuf::from(out)).await?;
-            eprintln!("token {id} for tenant {tenant} ({scopes}) written to {out}");
+            let r = token::create(client, &namespace, tenant, scopes, &PathBuf::from(out)).await?;
+            eprintln!("token {} for tenant {} ({}) written to {out}", r.id, r.tenant, r.scopes_text());
             Ok(())
         }
         _ => usage(),
