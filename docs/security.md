@@ -169,8 +169,8 @@ would anyone's.
 | A task's prompt | The `YardTask` in the tenant's namespace, until 7 days after it finished | The same |
 | Conversations, code, Rex's sessions | The sandbox's volume | Anyone with `attach` or `manage` on the sandbox, and whoever can read the volume |
 
-Yard encrypts none of this itself: at rest it's as safe as the cluster's etcd and storage. Logs
-carry no tokens, no file contents and no prompts. That was checked on the local cluster by
+Yard encrypts none of this itself: at rest it's as safe as the cluster's etcd and storage. Yard
+puts no tokens, no file contents and no prompts in its logs (but see the egress proxy's, below). That was checked on the local cluster by
 searching the controller's and the proxy's logs, every `YardSandbox`, and every Kubernetes event
 for the tokens, their secrets, the files' contents and `Bearer`.
 
@@ -200,6 +200,8 @@ These are true of v0 by design, or not yet built:
 - **No rate limits.** A template's `max` caps a tenant's sandboxes, but nothing limits requests or
   tasks.
 - **No audit log.** The controller logs what it does to sandboxes, not who asked.
+- **A refused plain-HTTP request is logged whole.** yard-egress logs the URL it refused, query
+  string included. A secret an agent puts in such a URL ends up in the proxy's log.
 - **The test hooks take no token.** `yard-fake`'s control surface and `yard-kind-hooks` are for
   tests on one machine, on loopback. Never expose either.
 

@@ -9,6 +9,9 @@
 # 3. the OpenAPI document is what yard-types generates (UPDATE_OPENAPI=1 regenerates it)
 # 4. the conformance suite, every group, against yard-fake
 # 5. the rest of the tests
+# 6. the Rust API docs build without a warning (yard-types documents every public item)
+# 7. the documents: links, paths, commands and quotes, and their examples run against yard-fake
+#    (scripts/check-docs)
 #
 # Each step's time is shown; the first failure stops it.
 set -euo pipefail
@@ -30,5 +33,7 @@ step "lints" cargo clippy --workspace --all-targets --locked -- -D warnings
 step "OpenAPI is what the types generate" cargo test -q -p yard-types --locked --test openapi
 step "conformance, against the fake" cargo test -q -p yard-fake --locked --test conformance -- --nocapture
 step "the rest of the tests" cargo test -q --workspace --locked -- --skip openapi_json_is_what_the_types_generate --skip the_fake_passes_the_conformance_suite
+step "the Rust API docs" env RUSTDOCFLAGS="-D warnings" cargo doc -q --workspace --no-deps --locked
+step "the documents" scripts/check-docs
 
 printf '\nscripts/ci: every gate passes (%ss)\n' "$(($(date +%s) - t0))"

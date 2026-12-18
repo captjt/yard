@@ -272,8 +272,9 @@ answers 400), and the `containers` that see it:
 
 A sandbox's files are a Secret in its tenant's namespace, `yard-files.<sandbox>`, mounted read
 only at `/run/yard/files/<key>` (mode 0440, group `agent`) in the containers the slot names, and
-in no other. A client changes one with `PUT /v1/sandboxes/{name}/files/{key}`; a running sandbox
-sees the change within a few seconds, without a restart. All of a sandbox's files together are at
+in no other. A client changes one with `PUT /v1/sandboxes/{name}/files/{key}`, and a running
+sandbox sees the change without a restart, once the kubelet refreshes the mount: in a second or
+two on kind, and within about a minute on any cluster. All of a sandbox's files together are at
 most 512 KiB.
 
 `rex-claude`'s slot `token` is the model token: Claude Code reads it through `YARD_LLM_TOKEN_FILE`
@@ -372,8 +373,8 @@ The controller and the egress proxy log JSON, one line each, to standard error: 
 and what it's about (`tenant`, `sandbox`, `task`, `error`).
 
 ```sh
-kubectl -n yard-system logs deploy/yard-controller
-kubectl -n yard-system logs deploy/yard-egress
+kubectl -n yard-system logs deployment/yard-controller
+kubectl -n yard-system logs deployment/yard-egress
 ```
 
 The controller's that you'll want:
@@ -393,7 +394,8 @@ The controller's that you'll want:
 The egress proxy's: `tunnel` for each connection (sandbox, host, port, bytes, seconds), and
 `denied` for each refusal, with its reason.
 
-Neither ever logs a token, a file's contents, or a prompt.
+Neither logs a token, a file's contents, or a prompt of Yard's. The proxy does log the whole URL
+of a plain-HTTP request it refuses, and an agent could put anything in one.
 
 ## Troubleshooting
 
