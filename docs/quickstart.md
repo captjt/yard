@@ -73,8 +73,10 @@ git init -q -b main && echo 'print("hello")' > hello.py && git add . && git comm
 yard run 'Make a commit.' --template small --sandbox second --repo . --id hello --fetch
 ```
 
-`yard run` says what it's waiting for as it goes: `second` waits `queued`, behind `first`. In a
-second terminal, from the clone, give up `first`'s place:
+`yard run` says what it's waiting for as it goes: `second` waits `queued`, behind `first`. It's
+the sandbox that queues here, not the task: a task that brings a repository is made only once its
+sandbox has a place, since the repository goes in first. In a second terminal, from the clone,
+give up `first`'s place:
 
 ```sh
 yard rm first --delete
@@ -106,10 +108,11 @@ yard up sb1 --template rex-claude --file token=$HOME/.secrets/model-token
 ```
 
 Without `--file`, the sandbox starts all the same, and Claude Code in it waits for someone to
-sign in. Signing in with a Claude account worked in the proof of concept before Yard, but hasn't
-been tried with this version: attach to the sandbox's Rex (step 5), run `claude` in one of its
-terminals, and choose to sign in with your account; it shows an address to open in your browser,
-and asks for the code you get back.
+sign in. Signing in with a Claude account worked in the proof of concept before Yard, through
+Rex's app, but hasn't been tried with this version: run `claude` in one of the sandbox's
+terminals, choose to sign in with your account, open the address it shows in your browser, and
+type back the code you get. It needs a terminal you can type into, such as Rex's app on the
+address in step 5.
 
 ## 5. Its Rex
 
@@ -119,11 +122,21 @@ One `rex` command against the sandbox's Rex:
 yard rex sb1 ls
 ```
 
-Or serve it on this machine, for Rex's app or `rex` itself, until Ctrl-C:
+Or serve the sandbox's Rex on this machine until Ctrl-C, with your token added to each request:
 
 ```sh
-yard attach sb1
+yard attach sb1 --port 7310
 ```
+
+and in another terminal, point `rex` at it:
+
+```sh
+REX_SERVER=ws://127.0.0.1:7310 rex ls
+```
+
+`rex run`, `rex capture` and `rex send` start a program in the sandbox, read a terminal's screen,
+and type into it. Rex's app connecting to that address hasn't been tried yet; the `rex` command
+has.
 
 ## 6. A task for Claude Code
 

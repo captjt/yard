@@ -162,7 +162,7 @@ alone; the commits arrive on `yard/<id>`. [Tasks](tasks.md) says what a task pro
 
 | Command | Does |
 | --- | --- |
-| `yard attach NAME` | Serves the sandbox's Rex on this machine's loopback, adding the token, until Ctrl-C. Point Rex's app or `rex` at the address it prints |
+| `yard attach NAME` | Serves the sandbox's Rex on this machine's loopback, adding the token, until Ctrl-C. Point `rex` at the address it prints (`REX_SERVER=ws://127.0.0.1:PORT rex ls`). Rex's app on that address hasn't been tried yet |
 | `yard rex NAME ARGS…` | Runs your `rex` against the sandbox's Rex, for one command |
 | `yard screen NAME [--task ID]` | An agent's screen: a task's, or the only agent's |
 | `yard say NAME [--task ID] TEXT` | Types to an agent, as a person would |
