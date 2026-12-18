@@ -175,7 +175,7 @@ alone; the commits arrive on `yard/<id>`. [Tasks](tasks.md) says what a task pro
 | `yard attach NAME` | Serves the sandbox's Rex on this machine's loopback, adding the token, until Ctrl-C. Point `rex` at the address it prints, host and port (`rex -S 127.0.0.1:PORT ls`). Rex's app on that address hasn't been tried yet |
 | `yard rex NAME ARGS…` | Runs your `rex` against the sandbox's Rex, for one command |
 | `yard screen NAME [--task ID]` | An agent's screen: a task's, or the only agent's |
-| `yard say NAME [--task ID] TEXT` | Types to an agent, as a person would |
+| `yard say NAME [--task ID] TEXT` | Types to an agent at its empty prompt. Anything else on its screen (a sign-in, a dialog deckhand doesn't close, text in its input box, work under way) is refused, with why |
 | `yard logs NAME [--container C]` | A container's log |
 | `yard egress NAME` | What the sandbox reached through the egress proxy, and what it was refused |
 
