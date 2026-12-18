@@ -325,12 +325,31 @@ impl Tx<'_> {
         Ok(())
     }
 
-    /// A canceled task's agent was interrupted: nothing a client sees changes.
+    /// A canceled task's agent was interrupted: nothing a client sees changes. A record deleted
+    /// outside goes now: that was all it waited for.
     pub fn interrupted(&mut self, id: &TaskId, uid: &str) {
         if self.task_get(id).is_some_and(|t| t.status.uid == uid && t.status.interrupt_pending) {
             self.task_rec(id).status.interrupt_pending = false;
-            self.task_step(id, false);
+            if self.task_get(id).is_some_and(|t| t.metadata.deletion_timestamp.is_some()) {
+                self.drop_task(id);
+            } else {
+                self.task_step(id, false);
+            }
         }
+    }
+
+    /// Its record deleted outside (`kubectl delete`, which leaves it with a deletion time): the
+    /// operator means it. An unfinished task is canceled, reason `external`, and its agent
+    /// interrupted when deckhand can be told; the record goes once nothing is owed its agent.
+    pub fn task_deleted_outside(&mut self, id: &TaskId, uid: &str) -> Result<(), ApiError> {
+        let Some(t) = self.task_get(id).filter(|t| t.status.uid == uid) else { return Ok(()) };
+        if !t.status.phase.is_finished() {
+            self.cancel_task(id, uid, Some(false), yard_types::task_reasons::EXTERNAL)?;
+        }
+        if self.task_get(id).is_some_and(|t| t.metadata.deletion_timestamp.is_some() && released(self.st, t)) {
+            self.drop_task(id);
+        }
+        Ok(())
     }
 
     /// What deckhand said about a task, asked when its sandbox was `ready` at `generation`:
@@ -676,7 +695,8 @@ pub fn retention(st: &TenantState, now: yard_types::Time, keep: StdDuration) -> 
     let mut next: Option<yard_types::Time> = None;
     for (id, t) in &st.tasks {
         let Some(finished) = t.status.finished_at else { continue };
-        let at = crate::store::plus(finished, keep);
+        // Deleted outside: it goes as soon as nothing is owed its agent.
+        let at = if t.metadata.deletion_timestamp.is_some() && released(st, t) { now } else { crate::store::plus(finished, keep) };
         if at <= now {
             due.push((id.clone(), t.status.uid.clone()));
         } else {
@@ -684,6 +704,12 @@ pub fn retention(st: &TenantState, now: yard_types::Time, keep: StdDuration) -> 
         }
     }
     (due, next)
+}
+
+/// A finished task owes its agent nothing: no interrupt, or none that could still be given (its
+/// sandbox is gone).
+fn released(st: &TenantState, t: &YardTask) -> bool {
+    t.status.phase.is_finished() && (!t.status.interrupt_pending || sandbox_of(st, t).is_none_or(|s| s.status.phase == Phase::Deleted))
 }
 
 /// The sandbox's record for a task's own checks.
@@ -1191,6 +1217,75 @@ mod tests {
         .await
         .unwrap();
         assert!(w.st.tasks.is_empty() && w.w.task("t1").is_none());
+    }
+
+    /// `kubectl delete` on a task's record: the watch puts its deletion time in memory, then acts.
+    async fn deleted_outside(w: &mut World, t: &str) {
+        let uid = task(w, t).status.uid;
+        w.st.tasks.get_mut(&id(t)).unwrap().metadata.deletion_timestamp =
+            Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(crate::store::now().0.to_string().parse().expect("a time is a time")));
+        w.act(|tx| tx.task_deleted_outside(&id(t), &uid)).await.unwrap();
+    }
+
+    fn gone(w: &World, t: &str) -> bool {
+        !w.st.tasks.contains_key(&id(t)) && w.w.task(t).is_none()
+    }
+
+    #[tokio::test]
+    async fn a_finished_tasks_record_deleted_outside_goes_at_once() {
+        let mut w = World::new();
+        let (uid, generation) = delivered(&mut w, "a", "t1").await;
+        says(&mut w, "t1", &uid, generation, State::Working).await;
+        says(&mut w, "t1", &uid, generation, State::Done).await;
+        assert_eq!(phase(&w, "t1").0, TaskPhase::Done);
+        deleted_outside(&mut w, "t1").await;
+        assert!(gone(&w, "t1"), "its seven days don't hold it");
+        // Its ID is free: a new task takes it.
+        w.act(|tx| tx.create_task(&id("t1"), &spec("a"))).await.unwrap();
+        assert_ne!(task(&w, "t1").status.uid, uid);
+    }
+
+    #[tokio::test]
+    async fn a_live_tasks_record_deleted_outside_is_canceled_and_goes_once_its_agent_is_interrupted() {
+        let mut w = World::new();
+        let (uid, generation) = delivered(&mut w, "a", "t1").await;
+        says(&mut w, "t1", &uid, generation, State::Working).await;
+        deleted_outside(&mut w, "t1").await;
+        let r = task(&w, "t1");
+        assert_eq!((r.status.phase, r.status.reason.as_deref(), r.status.interrupt_pending), (TaskPhase::Canceled, Some(task_reasons::EXTERNAL), true));
+        let finished = r.status.finished_at.unwrap();
+        assert!(retention(&w.st, finished, StdDuration::from_secs(3600)).0.is_empty(), "held while its agent is owed an interrupt");
+        w.act(|tx| {
+            tx.interrupted(&id("t1"), &uid);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(gone(&w, "t1"), "interrupted: nothing more to wait for");
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_its_sandbox_cant_take_any_more_doesnt_hold_a_deleted_record() {
+        let mut w = World::new();
+        let (uid, _) = delivered(&mut w, "a", "t1").await;
+        w.act(|tx| tx.cancel_task(&id("t1"), &uid, Some(false), task_reasons::REQUESTED)).await.unwrap();
+        deleted_outside(&mut w, "t1").await;
+        assert!(task(&w, "t1").status.interrupt_pending, "its sandbox is there: the interrupt is still owed");
+        w.act(|tx| tx.delete_sandbox(&n("a"), yard_types::VolumeChoice::Delete)).await.unwrap();
+        let now = task(&w, "t1").status.finished_at.unwrap();
+        let (due, _) = retention(&w.st, now, StdDuration::from_secs(3600));
+        assert_eq!(due.len(), 1, "its sandbox deleted, nothing is owed: it goes at the next pass");
+    }
+
+    #[tokio::test]
+    async fn a_record_not_deleted_keeps_its_retention() {
+        let mut w = World::new();
+        let (uid, _) = delivered(&mut w, "a", "t1").await;
+        w.act(|tx| tx.cancel_task(&id("t1"), &uid, Some(true), task_reasons::REQUESTED)).await.unwrap();
+        let finished = task(&w, "t1").status.finished_at.unwrap();
+        assert!(retention(&w.st, finished, StdDuration::from_secs(3600)).0.is_empty());
+        w.act(|tx| tx.task_deleted_outside(&id("t1"), &uid)).await.unwrap();
+        assert!(!gone(&w, "t1"), "without a deletion time, nothing is released");
     }
 
     #[tokio::test]
