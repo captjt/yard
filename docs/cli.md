@@ -21,7 +21,8 @@ sh install.sh
 ```
 
 It installs `yard`, `yard-controller`, `yard-fake` and `yard-conformance` for this machine, and
-nothing outside that folder. Or from a clone of this repository:
+nothing outside that folder. On Linux they need glibc 2.34 or newer, which Debian 12, Ubuntu
+22.04, RHEL 9 and later have. Or from a clone of this repository:
 
 ```sh
 cargo install --path crates/yard-cli

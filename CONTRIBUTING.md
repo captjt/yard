@@ -13,8 +13,10 @@ section 5 of [`LICENSE`](LICENSE) provides.
 
 ## Building and testing
 
-Rust, as `rust-toolchain.toml` pins it (rustup picks it up). Every gate a change must pass is in
-one script, and CI on GitHub runs it on every push and every pull request:
+Rust, as `rust-toolchain.toml` pins it (rustup picks it up). To raise it, raise
+`LINUX_BUILD_IMAGE` in `scripts/release` in the same change: a release builds the Linux binaries
+in that Rust image, and refuses to when the two differ. Every gate a change must pass is in one
+script, and CI on GitHub runs it on every push and every pull request:
 
 ```sh
 scripts/ci
@@ -82,9 +84,12 @@ to what they're made from, regenerate them and commit them with it:
 | `THIRD-PARTY-NOTICES` | `Cargo.lock`, and the licence texts in the crates' sources | `scripts/third-party-notices` |
 
 Any change to `Cargo.lock`, a new dependency or a `cargo update`, fails `scripts/ci` until
-`THIRD-PARTY-NOTICES` is written again and committed with it. A crate with no licence file of its
-own, whose licence offers neither Apache-2.0 nor MIT, needs that licence's standard text in
-`scripts/notices/` first; the script says so.
+`THIRD-PARTY-NOTICES` is written again and committed with it. A crate whose package has no licence
+file gets the Apache-2.0 text, if its licence offers Apache-2.0. Any other needs its own text kept
+in `scripts/notices/crates/`, as `NAME-VERSION.txt`: byte for byte from its repository at the
+commit that version was published from, which the package's `.cargo_vcs_info.json` names. The
+script says so. A kept text that no crate needs any more, after a new version or once the package
+has its licence file, fails the gate until it's deleted.
 
 ## Documents
 
