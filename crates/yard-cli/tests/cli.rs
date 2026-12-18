@@ -129,11 +129,21 @@ impl H {
     }
 }
 
+/// Waits for it to end, reading what's left of its output (a test may have read some already).
 async fn finish(mut child: tokio::process::Child) -> Run {
-    let mut out = child.stdout.take().unwrap();
-    let mut err = child.stderr.take().unwrap();
+    let out = child.stdout.take();
+    let err = child.stderr.take();
     let (mut o, mut e) = (String::new(), String::new());
-    let (a, b, status) = tokio::join!(out.read_to_string(&mut o), err.read_to_string(&mut e), child.wait());
+    let read = async |s: Option<&mut (dyn tokio::io::AsyncRead + Unpin + Send)>, into: &mut String| match s {
+        Some(s) => s.read_to_string(into).await.map(|_| ()),
+        None => Ok(()),
+    };
+    let (mut out, mut err) = (out, err);
+    let (a, b, status) = tokio::join!(
+        read(out.as_mut().map(|s| s as &mut (dyn tokio::io::AsyncRead + Unpin + Send)), &mut o),
+        read(err.as_mut().map(|s| s as &mut (dyn tokio::io::AsyncRead + Unpin + Send)), &mut e),
+        child.wait()
+    );
     a.unwrap();
     b.unwrap();
     let r = Run { code: status.unwrap().code().unwrap_or(-1), stdout: o, stderr: e };
@@ -666,8 +676,94 @@ async fn version_and_completions() {
     assert!(r.stdout.contains("#compdef yard"), "{r:?}");
     let r = h.yard(&["--help"]).await.ok();
     assert!(r.stdout.contains("Exit codes:") && r.stdout.contains("130"), "{r:?}");
-    for cmd in ["templates", "up", "ls", "get", "pause", "resume", "rm", "file", "annotate", "events", "run", "tasks", "task", "cancel", "push", "fetch", "version"] {
+    for cmd in
+        ["templates", "up", "ls", "get", "pause", "resume", "rm", "file", "annotate", "events", "run", "tasks", "task", "cancel", "push", "fetch", "attach", "rex", "version"]
+    {
         let r = h.yard(&[cmd, "--help"]).await.ok();
         assert!(r.stdout.contains("Example:\n  yard "), "{cmd} --help has no example:\n{}", r.stdout);
     }
+}
+
+// ---- Rex through the gateway ----
+
+/// `yard attach`'s address, from the first line it prints.
+async fn attached(child: &mut tokio::process::Child) -> String {
+    let mut out = child.stdout.take().unwrap();
+    let mut seen = String::new();
+    let mut buf = [0u8; 256];
+    while !seen.contains('\n') {
+        let n = tokio::time::timeout(Duration::from_secs(10), out.read(&mut buf)).await.expect("an address").unwrap();
+        assert!(n > 0, "attach ended: {seen}");
+        seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+    seen.trim().strip_prefix("ws://").expect("ws://").to_string()
+}
+
+/// A plain client for the test's own requests.
+fn http() -> reqwest::Client {
+    reqwest::Client::new()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn attach_serves_the_sandboxs_rex_with_the_token_added() {
+    let h = setup().await;
+    h.yard(&["up", "sb1", "--template", "basic"]).await.ok();
+    let mut child = h.command(&["attach", "sb1"]).spawn().unwrap();
+    let addr = attached(&mut child).await;
+    assert!(addr.starts_with("127.0.0.1:"), "{addr}");
+    let c = http();
+    let j: Value = c.get(format!("http://{addr}/api/sessions?x=1")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(j["passed_to"], "rex");
+    assert_eq!(j["path"], "/api/sessions?x=1");
+    assert_eq!(j["authorization_seen"], false, "the gateway takes the token off before the sandbox");
+    assert_eq!(c.get(format!("http://{addr}/elsewhere")).send().await.unwrap().status(), 404);
+    // A paused sandbox wakes for it, as for any Rex client.
+    h.yard(&["pause", "sb1"]).await.ok();
+    let j: Value = c.get(format!("http://{addr}/api/x")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(j["passed_to"], "rex");
+    interrupt(&child);
+    let r = finish(child).await;
+    assert_eq!(r.code, 0, "{r:?}");
+
+    // A token without attach: the gateway's 403 comes through.
+    let read = write_token(&h.dir, "read", &token("read0001"));
+    let mut child = h.command(&["--token-file", &read.to_string_lossy(), "attach", "sb1"]).spawn().unwrap();
+    let addr = attached(&mut child).await;
+    let r = c.get(format!("http://{addr}/api/x")).send().await.unwrap();
+    assert_eq!(r.status(), 403);
+    assert!(!r.text().await.unwrap().contains(SECRET));
+    interrupt(&child);
+    finish(child).await;
+
+    let r = h.yard(&["attach", "nope"]).await;
+    assert!(r.stderr.contains("(not_found)"), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rex_runs_the_local_cli_against_the_proxy() {
+    let h = setup().await;
+    h.yard(&["up", "sb1", "--template", "basic"]).await.ok();
+    // A stand-in rex: says how it was run, reaches Rex through the address it was given, and
+    // exits with a code of its own.
+    let bin = h.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let stub = bin.join("rex");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\necho \"args: $*\"\necho \"server: $REX_SERVER session: ${REX_SESSION:-none}\"\ncurl -s \"http://${REX_SERVER#ws://}/api/ping\"\necho\nexit 7\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut c = h.command(&["rex", "sb1", "ls", "--json"]);
+    c.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default())).env("REX_SESSION", "this-machines-session");
+    let r = h.yard_with(c, None).await;
+    assert_eq!(r.code, 7, "{r:?}");
+    assert!(r.stdout.contains("args: -S ws://127.0.0.1:") && r.stdout.contains("--autostart=false ls --json"), "{r:?}");
+    assert!(r.stdout.contains("server: ws://127.0.0.1:") && r.stdout.contains("session: none"), "{r:?}");
+    assert!(r.stdout.contains("\"passed_to\":\"rex\"") && r.stdout.contains("\"path\":\"/api/ping\""), "{r:?}");
+
+    let mut c = h.command(&["rex", "sb1", "ls"]);
+    c.env("PATH", h.dir.join("empty"));
+    let r = h.yard_with(c, None).await;
+    assert!(r.stderr.contains("isn't on PATH"), "{r:?}");
 }

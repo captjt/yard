@@ -7,6 +7,7 @@ mod events;
 mod fail;
 mod git;
 mod out;
+mod proxy;
 mod sandbox;
 mod task;
 mod watch;
@@ -160,6 +161,22 @@ Exit codes: 0 done, 3 failed, 4 canceled, 5 gave up waiting, 130 Ctrl-C (the tas
         id: TaskId,
         /// The clone (default: here). Its checked-out branch and working tree are left alone.
         path: Option<PathBuf>,
+    },
+    /// Serve a sandbox's Rex on this machine's loopback, with the token added, until Ctrl-C.
+    #[command(after_help = "Example:\n  yard attach sb1\n  REX_SERVER=ws://127.0.0.1:PORT rex ls      # in another terminal, with the address it prints")]
+    Attach {
+        name: SandboxName,
+        /// The port to listen on (default: one the system picks).
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Run the local rex CLI against a sandbox's Rex, for one command.
+    #[command(after_help = "Example:\n  yard rex sb1 ls")]
+    Rex {
+        name: SandboxName,
+        /// The rex command and its arguments.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "ARGS")]
+        args: Vec<OsString>,
     },
     /// The Yards yard knows: their addresses, and tokens kept in files of their own.
     #[command(subcommand)]
@@ -318,6 +335,8 @@ async fn run(cli: Cli, out: &Out) -> R<i32> {
         Cmd::Cancel { id } => task::cancel(api, out, &id).await,
         Cmd::Push { name, path, repo } => git::push(api, out, &name, path.as_deref(), repo).await.map(|_| exit::OK),
         Cmd::Fetch { id, path } => git::fetch(api, out, &id, path.as_deref()).await.map(|_| exit::OK),
+        Cmd::Attach { name, port } => proxy::attach(api, out, &name, port).await,
+        Cmd::Rex { name, args } => proxy::rex(api, out, &name, &args).await,
         Cmd::Version | Cmd::Completions { .. } | Cmd::Context(_) => unreachable!("answered above"),
     }
 }

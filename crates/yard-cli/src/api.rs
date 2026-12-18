@@ -39,6 +39,19 @@ impl Api {
         Ok(Api { base: target.api, token: target.token, http, verbose })
     }
 
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// The token's header, for a request built elsewhere (the proxy's).
+    pub fn authorization(&self) -> R<header::HeaderValue> {
+        self.token.header()
+    }
+
+    pub fn client(&self) -> &reqwest::Client {
+        &self.http
+    }
+
     /// A request to `path` (starting with `/`), with the token.
     pub fn request(&self, method: Method, path: &str) -> RequestBuilder {
         let rb = self.http.request(method, format!("{}{path}", self.base));
