@@ -2964,6 +2964,16 @@
             },
             "description": "`wrong_phase` (not delivered yet, or its sandbox is queued, released, failed or deleted), or `no_branch` (it has no repository)."
           },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "`too_large`: its bundle is over 256 MiB. Refused before its first byte; one under the cap comes with its `Content-Length`."
+          },
           "503": {
             "content": {
               "application/json": {

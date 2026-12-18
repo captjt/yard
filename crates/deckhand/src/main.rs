@@ -482,11 +482,21 @@ async fn repo_bundle(State(d): State<Shared>, Path(name): Path<String>, Query(q)
         return Ok(StatusCode::NO_CONTENT.into_response());
     };
     let file = tokio::fs::File::open(&out).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": e.to_string() })))?;
-    let size = file.metadata().await.map(|m| m.len()).unwrap_or(0);
+    let size = file.metadata().await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": e.to_string() })))?.len();
     let _ = tokio::fs::remove_file(&out).await;
+    // Over the cap: refused before its first byte, not cut off part way.
+    if size > BUNDLE_LIMIT {
+        log("repository too big to send", json!({ "repo": name, "bytes": size }));
+        return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, json!({ "error": format!("its bundle is {size} bytes; a bundle is at most {BUNDLE_LIMIT}") })));
+    }
     log("repository sent", json!({ "repo": name, "refs": refs, "bytes": size }));
     let body = Body::from_stream(tokio_util::io::ReaderStream::new(file));
-    Ok(([(header::CONTENT_TYPE, "application/x-git-bundle".to_string()), (header::HeaderName::from_static("x-yard-refs"), refs.join(" "))], body).into_response())
+    let headers = [
+        (header::CONTENT_TYPE, "application/x-git-bundle".to_string()),
+        (header::CONTENT_LENGTH, size.to_string()),
+        (header::HeaderName::from_static("x-yard-refs"), refs.join(" ")),
+    ];
+    Ok((headers, body).into_response())
 }
 
 /// A name no two requests share.

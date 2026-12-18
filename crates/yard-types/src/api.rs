@@ -389,6 +389,7 @@ pub fn routes() -> Vec<Route> {
                 Answer { status: 204, description: "Its branch has nothing new.".into(), body: Body::Empty },
                 err(404, "`not_found`."),
                 err(409, "`wrong_phase` (not delivered yet, or its sandbox is queued, released, failed or deleted), or `no_branch` (it has no repository)."),
+                err(413, "`too_large`: its bundle is over 256 MiB. Refused before its first byte; one under the cap comes with its `Content-Length`."),
                 err(504, "`wake_timeout`."),
             ]),
         },

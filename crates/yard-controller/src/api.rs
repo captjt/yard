@@ -534,12 +534,20 @@ impl Backend for Ctl {
             .await
             .map_err(|_| err(ErrorCode::Unavailable, format!("deckhand didn't start the bundle within {} s", BUNDLE_START_LIMIT.as_secs())))??;
         match r.status().as_u16() {
-            // The sandbox stays up while the bundle is read, up to TRANSFER_LIMIT.
-            200 => Ok(Some(BundleOut::capped(Body::new(r.into_body().map_frame(move |f| {
-                let _ = &transfer;
-                f
-            }))))),
+            200 => {
+                let length = r.headers().get(http::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+                // The sandbox stays up while the bundle is read, up to TRANSFER_LIMIT.
+                let body = Body::new(r.into_body().map_frame(move |f| {
+                    let _ = &transfer;
+                    f
+                }));
+                Ok(Some(match length {
+                    Some(n) => BundleOut::sized(body, n)?,
+                    None => BundleOut::capped(body),
+                }))
+            }
             204 => Ok(None),
+            413 => Err(BundleIn::too_large()),
             s => {
                 let (_, body) = small_answer(r).await?;
                 Err(err(ErrorCode::Unavailable, format!("deckhand answered {s}: {}", said(&body))))
