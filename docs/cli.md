@@ -121,7 +121,8 @@ yard run 'Fix the failing test in src/lib.rs' --repo . --template rex-claude --f
 Without `--sandbox`, the task gets a sandbox of its own, named after it (`--ttl` says how long
 it's kept once released). `--branch` and `--all-branches` send more of the clone's branches. With
 `--detach`, `yard` makes the task and stops; `yard task ID --follow` follows it later, and exits
-as `run` does. Give `--id` to make a retry safe: the same ID is the same task.
+as `run` does. Give `--id` to make a retry safe: the same ID is the same task, until seven days after it ends.
+To run it again, use another ID.
 
 On the fake, a task's agent does what its control surface says, so here it's moved by hand:
 

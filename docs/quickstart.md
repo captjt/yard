@@ -65,7 +65,9 @@ yard up first --template small
 ```
 
 A small repository, and a task in a sandbox of its own, `second`. `--fetch` brings the task's
-commits back onto the branch `yard/<id>`:
+commits back onto the branch `yard/<id>`. An ID names one task until seven days after it ends, so
+to go through this again, use another one: the same ID gets the finished task back, and `yard run`
+ends at once, having done nothing.
 
 ```sh
 mkdir -p .tmp/demo && cd .tmp/demo
