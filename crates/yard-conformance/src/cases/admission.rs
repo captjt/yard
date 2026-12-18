@@ -120,8 +120,11 @@ async fn queued_keeps_its_volume(cx: Ctx) -> R {
     let s = cx.wait_phase(first.name(), Phase::Ready).await?;
     ensure_eq!(s.volume, VolumeState::Kept, "ready again on its volume");
     // What was on the volume is still there: a task on the repository gets its worktree from it.
+    // The bundle's branch is named: the suite's bundle has no HEAD, so the repository has no
+    // default.
     let mut spec = cx.task_spec(first.name());
     spec["repo"] = "repo".into();
+    spec["ref"] = "main".into();
     let id = cx.name();
     cx.put_task(&id, spec).await?.expect(201)?;
     cx.wait_task(&id, TaskPhase::Delivered).await?;
