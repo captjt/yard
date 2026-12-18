@@ -1,6 +1,6 @@
 [package]
 name = "yard-cli"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 publish.workspace = true
 description = "yard: the command line for a Yard, through API v0 and nothing else"
