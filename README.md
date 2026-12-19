@@ -119,9 +119,13 @@ first sandbox to a first task's commits. **On a cluster of your own**, see
 Yard is at 0.1.0, and early. API v0 may still change, and each change will be in the
 [changelog](CHANGELOG.md).
 
-It has been run on one kind cluster on one machine, an arm64 one. There, under runc, 178 of the
-conformance suite's 182 cases pass; the other 4 need a fault the local cluster's hooks don't make,
-and were skipped. Under gVisor, its 10 agent cases pass. Against `yard-fake`, all 182 pass.
+It has been run on one kind cluster on one machine, an arm64 one. Its last release candidate, run
+there from its published images, chart and binaries alone, passed the conformance suite's 149
+core cases, its 10 agent cases under runc and again under gVisor, and the kind checks of the
+command line and of tasks; 0.1.0 is that candidate with only its pages and release notes changed.
+The whole suite, slow cases too, ran on an earlier build under runc: 178 of its 182 cases pass,
+and the other 4 need a fault the local cluster's hooks don't make, and were skipped. Against
+`yard-fake`, all 182 pass ([changelog](CHANGELOG.md)).
 
 Not yet tried: a cloud cluster or one of more than one node, amd64 nodes (the images are built
 for them, but haven't run there), a CNI other than kind's, an outage of the Kubernetes API, many

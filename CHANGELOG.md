@@ -64,9 +64,17 @@ Yard's first version.
 - A pre-release is never the latest: `install.sh` and Helm install one only by name, and GitHub
   and Artifact Hub mark it as one.
 
-Checked on 2026-12-18 at `78b607e`, on one kind cluster on an arm64 machine: under runc, 178 of
-the conformance suite's 182 cases pass, and 4 were skipped, needing a fault the cluster's hooks
-don't make; under gVisor, its 10 agent cases pass. All 182 pass against `yard-fake`.
+Checked on 2026-12-18, on one kind cluster on an arm64 machine:
+
+- **0.1.0-rc.2**, from its published artifacts alone (the images and the chart from the registry,
+  the binaries from its tarball): the conformance suite's `core` group, 149 of 149; its `agent`
+  group, 10 of 10 under runc and 10 of 10 under gVisor; `deploy/kind/check-cli`, 21 of 21 steps;
+  and `deploy/kind/check-tasks`, 23 of 23. 0.1.0 is rc.2 with its pages and the release notes'
+  order for installing without Helm changed, and no code.
+- **At `78b607e`**, the whole suite with its slow cases, under runc: 178 of 182 pass, and 4 were
+  skipped, needing a fault the cluster's hooks don't make.
+
+All 182 pass against `yard-fake`.
 
 Not yet tried: a cloud cluster, another CNI, an outage of the Kubernetes API, scale, IPv6, and a
 real coding agent end to end. See [security](docs/security.md#what-hasnt-been-tested).
