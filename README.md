@@ -3,9 +3,8 @@
 **Sandboxes for coding agents on Kubernetes: a prompt and a repository go in, a branch comes out.**
 
 [![CI](https://github.com/captjt/yard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/captjt/yard/actions/workflows/ci.yml?query=branch%3Amain)
+[![Release](https://img.shields.io/github/v/release/captjt/yard)](https://github.com/captjt/yard/releases/latest)
 [![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
-<!-- A badge to add once it's true: the latest release, once v0.1.0 is published. When it is,
-take out "0.1.0 isn't released yet" in docs/cli.md and docs/install.md too. -->
 
 **Status: 0.1.0, and early.** It has run on one kind cluster on an arm64 machine, under runc and
 gVisor. It hasn't yet run on a cloud cluster or on amd64 nodes, or with a real agent end to end

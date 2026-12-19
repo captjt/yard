@@ -503,8 +503,10 @@ its sessions shows there. A client reads a sandbox's Rex and deckhand logs with 
 Each of these happened while Yard was built.
 
 **`helm install` answers "Error: could not locate a version matching provided version string".**
-There's no stable chart yet, and Helm takes a pre-release only by name: give `--version` with the
-chart's version, as the release's notes do ([installing](install.md#installing-the-chart)).
+Only pre-releases match what was asked for: Helm leaves them out when `--version` is a range, such
+as `^0.2`, or isn't given, and takes one only by its exact version, as a release's notes give it
+([installing](install.md#installing-the-chart)). An exact version that no release has answers
+`not found` instead.
 
 **A template isn't in `GET /v1/templates`.** If a `PUT` naming it answers 403
 `template_not_allowed`, the tenant's `YardTenant` doesn't list it. If it answers 400

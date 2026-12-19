@@ -125,9 +125,8 @@ CHART=oci://ghcr.io/captjt/charts/yard
 helm install yard $CHART -n yard-system --create-namespace -f values.yaml
 ```
 
-0.1.0 isn't released yet; its release candidates are on the
-[releases page](https://github.com/captjt/yard/releases). To install a pre-release, give `helm`
-`--version` with the chart's version; the release's notes have the line, ready to paste.
+Helm takes a pre-release, such as a release candidate, only by its exact version: give `helm`
+`--version` with the chart's version. The release's notes have the line, ready to paste.
 
 It installs the custom resources, the controller and the egress proxy in `yard-system`, Yard's
 template `rex-claude`, and each tenant: its namespace, its `YardTenant`, the roles Yard needs

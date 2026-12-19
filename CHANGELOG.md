@@ -3,7 +3,7 @@
 Each release's changes, newest first. API v0 may still change before v1; a change to it is listed
 here under **API**.
 
-## 0.1.0 (not yet released)
+## 0.1.0 (2026-12-18)
 
 Yard's first version.
 
@@ -45,12 +45,24 @@ Yard's first version.
 **For people, clients and tests**:
 
 - `yard`: the command line, on API v0 alone: sandboxes, tasks, code in and out, and a sandbox's
-  Rex, logs and egress. What a sandbox wrote is printed with its control characters shown, not
-  acted on.
+  Rex, logs and egress; an agent's screen, and typing at its empty prompt, a task's held before
+  delivery too. What a sandbox wrote is printed with its control characters shown, not acted on.
 - `yard-fake`: API v0 in memory, as a program and a Rust library, with a control surface for the
   clock, agents and faults.
 - `yard-conformance`: 182 cases, run against `yard-fake` or a real Yard.
 - `yard-types`: API v0's types and checks, in Rust.
+
+**Releases**:
+
+- `yard`, `yard-controller`, `yard-fake` and `yard-conformance` for Linux (glibc 2.34 or newer)
+  and macOS, on amd64 and arm64, and `install.sh`, which checks them against the release's
+  `SHA256SUMS`.
+- The chart, at `oci://ghcr.io/captjt/charts/yard`, and `install.yaml` and `crds.yaml` for a
+  cluster without Helm.
+- The images signed with cosign, keyless, from the release's workflow, with provenance and an
+  SBOM for each CPU. The chart and the files are checked against `SHA256SUMS`.
+- A pre-release is never the latest: `install.sh` and Helm install one only by name, and GitHub
+  and Artifact Hub mark it as one.
 
 Checked on 2026-12-18 at `78b607e`, on one kind cluster on an arm64 machine: under runc, 178 of
 the conformance suite's 182 cases pass, and 4 were skipped, needing a fault the cluster's hooks
