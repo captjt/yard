@@ -826,7 +826,7 @@ impl Tasks {
                     if let (true, Some(s), Some(b)) = (at_work, j.session_id.clone(), j.block_id.clone()) {
                         // It stays canceled if the keys don't reach the agent: a cancel asked
                         // again (the controller's, at the sandbox's next ready) tries again.
-                        Terminal::new(c.clone(), BlockRef::new(&s, &b)).write("\u{1b}").await?;
+                        Terminal::new(c.clone(), BlockRef::new(&s, &b)).press("escape").await?;
                         j.state = Journaled::Canceled;
                         self.write(&j)?;
                     }
