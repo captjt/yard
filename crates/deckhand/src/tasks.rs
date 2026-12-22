@@ -1194,6 +1194,28 @@ mod tests {
         (d, home)
     }
 
+    /// A new session doesn't attach the connection that made it, and Rex makes a window only for
+    /// one attached to its session: the files window attaches first, then asks for the browser on
+    /// the task's folder, beside the agent's window rather than in front of it.
+    #[tokio::test]
+    async fn the_files_window_attaches_before_it_asks_for_the_window() {
+        let (d, _home) = without_rex("files-window");
+        let rex = rex::testing::MockServer::start().await;
+        rex.require_attach();
+        rex.on("session.attach", |p| Ok(json!({"client_id": "c", "view": {"revision": 1, "session_id": p["session_id"]}})));
+        rex.reply("session.new_window", json!({"window_id": "window:f", "block_ids": ["block:f"], "revision": 2}));
+        let c = rex.client().await.unwrap();
+        files_window(&d, &c, "session:t", "task-u", "/home/agent/work", "u").await;
+        let asked: Vec<_> = rex.requests().into_iter().filter(|r| r.method.starts_with("session.")).collect();
+        assert_eq!(asked.iter().map(|r| r.method.as_str()).collect::<Vec<_>>(), ["session.attach", "session.new_window"]);
+        let w = &asked[1].payload;
+        assert_eq!((&w["session_id"], &w["window_label"], &w["focus"]), (&json!("session:t"), &json!("files"), &json!(false)));
+        assert_eq!(w["idempotency_key"], "task-u-files");
+        let b = &w["layout"]["block"];
+        assert_eq!((&b["flavor"], &b["options"]["working_dir"]), (&json!("com.superlogical.fs.browser"), &json!("/home/agent/work")));
+        assert!(d.attached.lock().await.contains("session:t"), "so delivery's own attach, next, asks nothing more");
+    }
+
     fn req(uid: &str) -> TaskReq {
         serde_json::from_value(json!({"id": "a", "uid": uid, "agent": "scripted", "prompt": "Do the thing."})).unwrap()
     }
