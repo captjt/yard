@@ -366,6 +366,29 @@ fn refuse(status: StatusCode, msg: &str) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
 }
 
+/// A second window in a task's session, `files`, with Rex's file browser on the task's folder (its
+/// worktree, or `~/work`): for a person who attaches, to look over what the agent is changing, or
+/// drag a file in or out. It doesn't take focus or room from the agent's window, and deckhand
+/// never reads it: it reads terminals alone. The task doesn't need it, so one that won't open is
+/// only logged. Rex makes a window only for a connection attached to its session, so it attaches
+/// first, as delivery does next anyway.
+async fn files_window(d: &Shared, c: &Client, session_id: &str, key: &str, cwd: &str, uid: &str) {
+    let window = api::session::NewWindow {
+        session_id: session_id.into(),
+        window_label: Some("files".into()),
+        layout: Layout::block(api::fs::BrowserOptions { working_dir: Some(cwd.into()) }).label("files"),
+        focus: Some(false),
+        idempotency_key: Some(format!("{key}-files")),
+    };
+    let made = match d.attach(c, session_id).await {
+        Ok(()) => c.call(window).await.map(drop).map_err(anyhow::Error::from),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = made {
+        log("task files window not made", json!({ "uid": uid, "error": format!("{e:#}") }));
+    }
+}
+
 /// Rex's boot, and when it began.
 async fn boot(c: &Client) -> anyhow::Result<(String, jiff::Timestamp)> {
     let s = c.call_raw("server.status", Value::Null).await?.payload;
@@ -698,6 +721,7 @@ impl Tasks {
                     return self.state(d, &t.uid, None).await.map_err(fail);
                 }
                 self.write(&j).map_err(fail)?;
+                files_window(d, &c, &created.session_id, &key, &cwd, &t.uid).await;
                 j
             }
         };

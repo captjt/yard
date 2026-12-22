@@ -50,7 +50,10 @@ a client that wants another go uses a new ID.
 Yard then makes the sandbox from `create` if there's none, resumes it if it's `paused`, `released`
 or `failed`, waits while it's `queued` and while it starts, and has deckhand type the prompt once
 the sandbox is `ready`. Each task gets a Rex session of its own, with its agent started in it, so
-tasks in one sandbox run side by side.
+tasks in one sandbox run side by side. The session has a second window, `files`, with Rex's file
+browser on the task's folder (its worktree, or `~/work`): a person who attaches can look over what
+the agent is changing, open a file beside the list, or drag one in or out. The agent's window
+stays the active one, and a browser that won't open doesn't hold up the task.
 
 How many at once is Rex's session limit: 8 in Yard's image, or what the template sets in
 `REX_MAX_SESSIONS` on its `rex` container (clients can't set `REX_*`). People's sessions count

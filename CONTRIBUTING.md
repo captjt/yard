@@ -160,8 +160,8 @@ the controller made only for tests), or make Yard answer 503 as if it were down.
 reach through the API: a pod cut at each point of a task, restarts in the middle of a delivery, a
 cancel that can't reach its agent, idle's rules for clients and probes, an agent that dies (in its
 first pod, and brought back after a pause), an agent whose tool has the terminal, more tasks than a
-sandbox has sessions, a task's record deleted with `kubectl`, and a token revoked by deleting its
-Secret. `restored-agent-dies-gvisor` checks a known limit ([tasks](docs/tasks.md#the-promises)): it
+sandbox has sessions, a task's record deleted with `kubectl`, a token revoked by deleting its
+Secret, and a task's `files` window, under runc and gVisor. `restored-agent-dies-gvisor` checks a known limit ([tasks](docs/tasks.md#the-promises)): it
 expects the dead agent's task still `waiting` after a minute, then cancels it, in a little over 2
 minutes. It fails once Rex can name a terminal's foreground under gVisor, and then the limit should
 come out of the docs. `deploy/kind/check-cli` takes `yard` through a session on the cluster, through
