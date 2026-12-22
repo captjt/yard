@@ -12,13 +12,20 @@ set -eu
 
 mkdir -p "$HOME/.local/state/rex" "$HOME/work" "$HOME/.yard"
 
-if [ ! -e "$HOME/.yard/seeded" ]; then
-	# Rex's skill, and the Claude Code hook that reports how to resume a session (OSC 7577).
-	if ! rex --autostart=false skill setup --agent claude; then
+# Rex's skill, and the Claude Code hooks that tell the agent about its Rex terminal and report how
+# to resume a session (OSC 7577). They're set up again whenever the image's Rex isn't the one that
+# set them up, since a newer Rex installs more (1.1.0 adds a hook on each prompt); setup leaves the
+# rest of Claude Code's settings as they are. Agents don't name their sessions: deckhand names each
+# task's session `task ID`, and that's how people find it.
+rex_version=$(rex version 2>/dev/null | head -n 1)
+if [ "$(cat "$HOME/.yard/rex-skill" 2>/dev/null)" != "$rex_version" ]; then
+	if rex --autostart=false skill setup --agent claude --session-naming=false; then
+		echo "$rex_version" >"$HOME/.yard/rex-skill"
+	else
 		echo "yard: rex skill setup failed; Claude Code won't resume after a restart" >&2
 	fi
-	date -u +%Y-%m-%dT%H:%M:%SZ >"$HOME/.yard/seeded"
 fi
+[ -e "$HOME/.yard/seeded" ] || date -u +%Y-%m-%dT%H:%M:%SZ >"$HOME/.yard/seeded"
 
 # Claude Code's first run, settled ahead of time on every boot: onboarding, the notices that
 # open as dialogs (one swallowed a prompt in the POC), and trust for ~/work and what's under it.
