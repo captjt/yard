@@ -158,6 +158,7 @@ image() { # NAME PLATFORM [--push]
 	mkdir -p "$DIST/digests" "$DIST/images"
 	local s
 	s=$(date +%s)
+	[[ "$name" != base ]] || rex_version >/dev/null
 	if [[ "$push" == --push ]]; then
 		[[ "$name" != base ]] || publish_base || die "yard-base is published only with YARD_PUBLISH_BASE=true"
 		docker buildx build "${args[@]}" --metadata-file "$DIST/images/$name-$arch.json" \
@@ -346,10 +347,23 @@ dockerfile_arg() { # NAME: the default images/Dockerfile gives the build argumen
 	echo "$v"
 }
 
+rex_version() { # the Rex yard-base holds: its stable release, or for a pre-release of Yard, its preview
+	local channel
+	channel=$(dockerfile_arg REX_CHANNEL)
+	case $channel in
+	stable) dockerfile_arg REX_VERSION ;;
+	preview)
+		prerelease "$VERSION" || die "images/Dockerfile builds yard-base with Rex's preview, and Yard $VERSION isn't a pre-release: a release is built on Rex's stable release"
+		dockerfile_arg REX_PREVIEW_VERSION
+		;;
+	*) die "images/Dockerfile's REX_CHANNEL is '$channel': stable or preview" ;;
+	esac
+}
+
 notes() {
 	local base_item="" base_line rex claude
 	if publish_base; then
-		rex=$(dockerfile_arg REX_VERSION)
+		rex=$(rex_version)
 		claude=$(dockerfile_arg CLAUDE_CODE_VERSION)
 		base_item=$'\n'"- \`$(image_ref base):$VERSION\`: a sandbox, with Rex and Claude Code (rex-claude's image)"
 		base_line="yard-base holds Debian, Rex and Claude Code, each under its own terms, and Yard's licence covers none of them: Debian trixie's packages, each with its terms in the image's \`/usr/share/doc\`; Rex $rex, from Superlogical (https://superlogical.com/rex); and Claude Code $claude, npm's \`@anthropic-ai/claude-code\` as Anthropic publishes it, under Anthropic's terms (https://code.claude.com/docs/en/legal-and-compliance). To build your own instead, from this release's source: \`docker build -t <registry>/yard-base:$VERSION -f images/Dockerfile .\`, push it where your cluster can pull it, and set the chart's \`images.base\`."
