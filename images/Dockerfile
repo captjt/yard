@@ -3,6 +3,7 @@
 #   docker build -t yard-base:dev -f images/Dockerfile .                    a sandbox: Rex, Claude Code
 #   docker build -t yard-system:dev --target system -f images/Dockerfile .  yard-controller, yard-egress, deckhand
 #   docker build -t yard-fake:dev --target fake -f images/Dockerfile .      the fake API, for clients' tests
+# --build-arg REX_CHANNEL=preview gives a sandbox with Rex's preview instead of its stable release.
 # scripts/release passes VERSION and REVISION, for the images' labels.
 # Every image here is pinned by its digest (the index's, for every CPU) beside the tag it was taken
 # from, and the build stage's Rust is rust-toolchain.toml's: scripts/check-pins keeps both true.
@@ -68,14 +69,24 @@ LABEL org.opencontainers.image.title="yard-base" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}"
 
-# Rex 1.0.1 (stable), each CPU's archive pinned to the SHA-256 Superlogical's release list gives
-# for it (https://blob.superlogical.com/api/releases/rex/stable), not one taken from the download.
+# Rex, from one of Superlogical's channels: stable (the default, and what releases are built
+# from), or preview (REX_CHANNEL=preview), for trying Rex's next version on kind before it's
+# stable (deploy/kind/up --rex preview). Each channel's build is pinned by its commit, and each
+# CPU's archive by the SHA-256 Superlogical's release list gives for it
+# (https://blob.superlogical.com/api/releases/rex/CHANNEL), not one taken from the download.
 ARG TARGETARCH
+ARG REX_CHANNEL=stable
 ARG REX_VERSION=1.0.1
 ARG REX_COMMIT=fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0
 ARG REX_SHA256_ARM64=8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea
 ARG REX_SHA256_AMD64=5edbd023e837b88cc376b547ac0c8408091930ba61cb941e5b429da1e22a19ac
+ARG REX_PREVIEW_VERSION=1.1.0-preview.2
+ARG REX_PREVIEW_COMMIT=be7e4dfeaaa349aba882553a7f6ea50d7ee983e2
+ARG REX_PREVIEW_SHA256_ARM64=decfa0fab384a0d7c6472e68e46dcbe7e6452eb03ce69c966b3c0d53a63675a7
+ARG REX_PREVIEW_SHA256_AMD64=593912fe913b7d4739c0da351e7c34982691e8c82cbad4deccf527438cd04521
 ARG CLAUDE_CODE_VERSION=2.1.352
+# Which Rex an image holds, for deploy/kind/up to tell a preview build from a stable one.
+LABEL dev.yard.rex.channel="${REX_CHANNEL}"
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -83,18 +94,25 @@ RUN apt-get update \
  && sed -i 's/^# *en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen && locale-gen \
  && rm -rf /var/lib/apt/lists/*
 
-# Rex, pinned and checked against Superlogical's release list.
-RUN case "$TARGETARCH" in \
-      arm64) sum=$REX_SHA256_ARM64 ;; \
-      amd64) sum=$REX_SHA256_AMD64 ;; \
-      *) echo "no pinned Rex for $TARGETARCH" >&2; exit 1 ;; \
+# Rex, pinned and checked against Superlogical's release list, and the build fails unless rex
+# answers with the pinned version. Only the rex program is taken from the archive. From 1.1.0 it
+# also holds rex-net-tailscale and rex-net-pair, and without them Rex turns Tailscale and pairing
+# off: a sandbox reaches only the hosts its template allows, and people reach its Rex through
+# Yard's gateway, so neither has a place in one.
+RUN case "$REX_CHANNEL/$TARGETARCH" in \
+      stable/arm64) version=$REX_VERSION commit=$REX_COMMIT sum=$REX_SHA256_ARM64 ;; \
+      stable/amd64) version=$REX_VERSION commit=$REX_COMMIT sum=$REX_SHA256_AMD64 ;; \
+      preview/arm64) version=$REX_PREVIEW_VERSION commit=$REX_PREVIEW_COMMIT sum=$REX_PREVIEW_SHA256_ARM64 ;; \
+      preview/amd64) version=$REX_PREVIEW_VERSION commit=$REX_PREVIEW_COMMIT sum=$REX_PREVIEW_SHA256_AMD64 ;; \
+      *) echo "no pinned Rex for channel '$REX_CHANNEL' on $TARGETARCH: the channels are stable and preview, the CPUs arm64 and amd64" >&2; exit 1 ;; \
     esac \
- && curl -fsSL "https://blob.superlogical.com/download/rex/stable/$REX_COMMIT/rex-linux-$TARGETARCH.tar.gz" -o /tmp/rex.tgz \
+ && curl -fsSL "https://blob.superlogical.com/download/rex/$REX_CHANNEL/$commit/rex-linux-$TARGETARCH.tar.gz" -o /tmp/rex.tgz \
  && echo "$sum  /tmp/rex.tgz" | sha256sum -c - \
  && tar -xzf /tmp/rex.tgz -C /usr/local/bin rex \
  && chmod 0755 /usr/local/bin/rex \
  && rm /tmp/rex.tgz \
- && rex version \
+ && v=$(rex version | head -n 1) \
+ && case "$v" in "rex $version") ;; *) echo "rex version says '$v', not rex $version" >&2; exit 1 ;; esac \
  && rex terminfo setup --system
 
 # Claude Code, pinned, by its number (never "latest", which the entrypoint would take for one). It
