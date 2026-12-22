@@ -80,7 +80,16 @@ impl Deckhand {
         if let Some(c) = slot.as_ref() {
             return Ok(c.clone());
         }
-        let c = bounded(async { Ok(Client::builder().name("deckhand").endpoint(Endpoint::parse(&self.socket)?).connect().await?) }).await?;
+        let c = bounded(async {
+            Client::builder().name("deckhand").endpoint(Endpoint::parse(&self.socket)?).connect().await.map_err(|e| match e {
+                // A sandbox image on an older Rex than deckhand's: say so, rather than only that
+                // the two share no revision.
+                rex::Error::NoCommonRevision(_) => anyhow::Error::new(e)
+                    .context(format!("this sandbox's Rex is older than deckhand: deckhand speaks Rex's API revision {}, from Rex 1.1.0-preview.2", rex::api::API_REVISION)),
+                e => e.into(),
+            })
+        })
+        .await?;
         self.attached.lock().await.clear();
         *slot = Some(c.clone());
         // Rex's own story, once a connection: Rex logs at warn, so its log doesn't tell it.

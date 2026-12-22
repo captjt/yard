@@ -3,7 +3,8 @@
 #   docker build -t yard-base:dev -f images/Dockerfile .                    a sandbox: Rex, Claude Code
 #   docker build -t yard-system:dev --target system -f images/Dockerfile .  yard-controller, yard-egress, deckhand
 #   docker build -t yard-fake:dev --target fake -f images/Dockerfile .      the fake API, for clients' tests
-# --build-arg REX_CHANNEL=preview gives a sandbox with Rex's preview instead of its stable release.
+# --build-arg REX_CHANNEL=stable gives a sandbox with Rex's stable release instead of its preview,
+# which this line's deckhand doesn't speak to.
 # scripts/release passes VERSION and REVISION, for the images' labels.
 # Every image here is pinned by its digest (the index's, for every CPU) beside the tag it was taken
 # from, and the build stage's Rust is rust-toolchain.toml's: scripts/check-pins keeps both true.
@@ -69,13 +70,14 @@ LABEL org.opencontainers.image.title="yard-base" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}"
 
-# Rex, from one of Superlogical's channels: stable (the default, and what releases are built
-# from), or preview (REX_CHANNEL=preview), for trying Rex's next version on kind before it's
-# stable (deploy/kind/up --rex preview). Each channel's build is pinned by its commit, and each
+# Rex, from one of Superlogical's channels: stable, what releases are built from, or preview, for
+# Rex's next version before it's stable. This is Yard's Rex 1.1 line, whose deckhand speaks Rex
+# 1.1's API alone, so preview is the default here until 1.1.0 is stable (scripts/release builds
+# only a pre-release of Yard on it). Each channel's build is pinned by its commit, and each
 # CPU's archive by the SHA-256 Superlogical's release list gives for it
 # (https://blob.superlogical.com/api/releases/rex/CHANNEL), not one taken from the download.
 ARG TARGETARCH
-ARG REX_CHANNEL=stable
+ARG REX_CHANNEL=preview
 ARG REX_VERSION=1.0.1
 ARG REX_COMMIT=fd6318a2a8b1aeb29f554dc25d55aaaa8febbdb0
 ARG REX_SHA256_ARM64=8668f9a895c444e18c6df83094e290cdb920c5ae7cbc92eb4d3e12fc10d05cea

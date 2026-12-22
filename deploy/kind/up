@@ -3,7 +3,7 @@
 # step skips what's already done, and nothing in the cluster is ever deleted, so it's safe to run
 # again.
 #
-#   deploy/kind/up [--build | --images released] [--rex preview]
+#   deploy/kind/up [--build | --images released] [--rex preview|stable]
 #
 #   1. the kind cluster `yard`, from cluster.yaml, with its kubeconfig in .kube/config
 #   2. gVisor in the node: runsc, its containerd shim and gvisor-bin/, from a pinned release
@@ -13,9 +13,9 @@
 #      --images released: Yard's released images instead, at the version in Cargo.toml, pulled by
 #      the node from the chart's registry; yard-base is built here if that release didn't publish
 #      it, and the fixture image always is. Nothing then needs Rust on this machine: only Docker.
-#      --rex preview: yard-base:dev with Rex's preview channel instead of its stable release
-#      (images/Dockerfile's REX_CHANNEL), and yard-fixture:dev on it; both are built again whenever
-#      yard-base:dev's Rex is from the other channel. Not with --images released
+#      --rex preview|stable: yard-base:dev with Rex from that channel (images/Dockerfile's
+#      REX_CHANNEL, whose default is the default here), and yard-fixture:dev on it; both are built
+#      again whenever yard-base:dev's Rex is from another channel. Not with --images released
 #   5. Yard, through its chart (charts/yard; --images released: the release's, from the chart's
 #      registry), with values.yaml here: the CRDs, yard-system (the controller, the egress proxy),
 #      rex-claude, and two tenants, yard and yard-other; then the conformance suite's fixtures,
@@ -52,9 +52,10 @@ gvisor_sha512() {
 
 build=false
 images=built
-rex=stable
+rex=$(awk -F= '$1 == "ARG REX_CHANNEL" { print $2; exit }' "$ROOT/images/Dockerfile")
+rex_default=$rex
 usage() {
-	echo "usage: deploy/kind/up [--build | --images released] [--rex preview]" >&2
+	echo "usage: deploy/kind/up [--build | --images released] [--rex preview|stable]" >&2
 	exit 2
 }
 while [[ $# -gt 0 ]]; do
@@ -79,7 +80,7 @@ while [[ $# -gt 0 ]]; do
 	shift
 done
 ! $build || [[ $images == built ]] || usage
-[[ $rex == stable || $images == built ]] || usage
+[[ $rex == "$rex_default" || $images == built ]] || usage
 
 t0=$(date +%s)
 say() { printf '%5s  %s\n' "$(($(date +%s) - t0))s" "$*"; }

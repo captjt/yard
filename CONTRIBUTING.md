@@ -136,9 +136,10 @@ It makes the kind cluster `yard` with gVisor and agent-sandbox, builds and loads
 installs Yard through its chart (with `deploy/kind/values.yaml`: two tenants, `yard` and
 `yard-other`) and the conformance suite's fixtures, and mints tokens for them into
 `.tmp/kind/tokens/`. It's safe to run again; `--build` rebuilds the images, and `--images released`
-installs a release's instead: its images, chart and CRDs, at this checkout's version. `--rex preview`
-builds the sandbox image with Rex's preview channel instead of its stable release, to try Rex's
-next version before Yard moves to it; `up` without it builds the stable one again. Everything
+installs a release's instead: its images, chart and CRDs, at this checkout's version. `--rex
+preview` or `--rex stable` builds the sandbox image with Rex from that channel; without it, `up`
+builds the channel `images/Dockerfile` names (`REX_CHANNEL`), preview on this line, whose deckhand
+needs Rex 1.1. Everything
 stays in this repository (`.bin/`, `.kube/`, `.tmp/`) and in the cluster, never in
 `~/.kube/config`. The API listens on `127.0.0.1:7300` only.
 
