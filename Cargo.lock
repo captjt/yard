@@ -1986,8 +1986,7 @@ dependencies = [
 [[package]]
 name = "rex-rs"
 version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32e06adf3c4d497d2841228dd3a4cc871d931ccdb19bccf1c8b819a691b945bd"
+source = "git+https://github.com/captjt/rex-rs?rev=7c2eddd3e94c80b96f37fd040e0ddf9e6b5b1ca4#7c2eddd3e94c80b96f37fd040e0ddf9e6b5b1ca4"
 dependencies = [
  "base64 0.23.1",
  "bytes",

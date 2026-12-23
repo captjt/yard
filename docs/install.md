@@ -72,6 +72,11 @@ docker push registry.example.com/yard-base:0.1.0
 
 Either way, name it in your values, under `images.base`.
 
+This is Yard's Rex 1.1 line: its deckhand speaks Rex 1.1's API alone, so `yard-base` is built with
+Rex's preview (`REX_CHANNEL`, pinned like the stable release), and only pre-releases of Yard come
+from it until Rex 1.1.0 is stable. Rex's previews may change without notice; don't run one where
+people depend on it.
+
 ## Checking a release
 
 A release signs each image it publishes, `yard-system`, `yard-fake` and `yard-base`, with cosign,

@@ -102,10 +102,11 @@ comes after Yard's and wins, so a template can add to `NO_PROXY`; a client's com
 except that clients can't set `YARD_*`, the proxy variables or `REX_*`. The pod's security settings
 are in [security](security.md#what-a-sandbox-can-reach).
 
-**An image for `rex`** runs a Rex server listening on `unix:///run/rex/server.sock` and, for the
-gateway, on `http://0.0.0.0:7297` with anonymous access; has `rex` on its `PATH` (the readiness
-probe runs `rex server status`); runs as uid 1000 with its home at `/home/agent`; and has the
-agents its template's `capabilities.agents` name, and git for them. deckhand runs from Yard's
+**An image for `rex`** runs Rex 1.1.0-preview.2 or later (deckhand speaks Rex 1.1's API alone: with
+an older Rex, its health check and every task say so), listening on `unix:///run/rex/server.sock`
+and, for the gateway, on `http://0.0.0.0:7297` with anonymous access; has `rex` on its `PATH` (the
+readiness probe runs `rex server status`); runs as uid 1000 with its home at `/home/agent`; and has
+the agents its template's `capabilities.agents` name, and git for them. deckhand runs from Yard's
 own image (`YARD_DECKHAND_IMAGE`), so the template's needn't carry it. Yard's `yard-base` is one
 such image: see `images/Dockerfile` and `images/base/yard-entrypoint`, which also settles Claude
 Code's first-run screens before Rex starts. A sandbox's Claude Code is the version its image was

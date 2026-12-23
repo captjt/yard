@@ -7,8 +7,8 @@
 # rules for clients and probes, a token without attach, how long a new pod's `ready` waits on
 # the tasks that were waiting in the one before, an agent that dies (in its first pod, and brought
 # back under a shell after a pause), an agent whose tool has the terminal, a sandbox with more
-# tasks than sessions, a token revoked by deleting its Secret, and a task's record deleted with
-# kubectl.
+# tasks than sessions, a token revoked by deleting its Secret, a task's record deleted with
+# kubectl, and a task's files window, under runc and gVisor.
 #
 #   deploy/kind/check-tasks [CHECK...]     every check, or the ones named
 #   deploy/kind/check-tasks --list
@@ -40,7 +40,7 @@ CHECKS=(
 	deliver-controller-restart deliver-deckhand-restart deckhand-restart-working deckhand-restart-waiting
 	cancel-unreachable idle-ignored-client idle-probe-busy idle-probe-silent waiting-after-only-while-waiting
 	manage-without-attach settle-times agent-dies-mid-turn agent-runs-a-tool sessions token-revoked
-	task-record-deleted restored-agent-dies restored-agent-dies-gvisor
+	task-record-deleted restored-agent-dies restored-agent-dies-gvisor files-window files-window-gvisor
 )
 
 # ---------------------------------------------------------------- helpers
@@ -737,6 +737,34 @@ restored_dies() { # CHECK TEMPLATE LIMIT [limit]: with `limit`, the agent's deat
 }
 restored-agent-dies() { restored_dies "${FUNCNAME[0]}" basic 60; }
 restored-agent-dies-gvisor() { restored_dies "${FUNCNAME[0]}" basic-gvisor 60 limit; }
+
+# A task's session has a second window, `files`, with Rex's file browser running on the task's
+# folder; the agent's window stays the active one, and the task goes on to `done` beside it. The
+# browser's plugin may still be starting when the window is made (under gVisor most of all), so its
+# state is read until it's running, for up to 30 s.
+files_window() { # CHECK TEMPLATE
+	local c=$1 n t sid view blocks i
+	n=$(name "24${2: -1}")
+	t=$n-t
+	delivered_task "$n" "$2" "$t" || { fail "$c" "setup: $(phase_of "$t")"; return; }
+	api GET "/v1/tasks/$t"
+	sid=$(field .session)
+	view=$(rex_in "$n" "api call session.view '{\"session_id\":\"$sid\"}'") || { fail "$c" "session.view: $view"; return; }
+	jq -e '[.windows[] | select(.label == "files") | .layers[].blocks[] | select(.flavor == "com.superlogical.fs.browser")] | length == 1' <<<"$view" >/dev/null ||
+		{ fail "$c" "no files window with a file browser: $(jq -c '[.windows[] | {label, flavors: [.layers[].blocks[].flavor]}]' <<<"$view")"; return; }
+	jq -e '.active_window_id as $a | .windows[] | select(.window_id == $a) | .label == "scripted"' <<<"$view" >/dev/null ||
+		{ fail "$c" "the active window isn't the agent's: $(jq -c '.active_window_id as $a | [.windows[] | select(.window_id == $a) | .label]' <<<"$view")"; return; }
+	for ((i = 0; i < 30; i++)); do
+		blocks=$(rex_in "$n" "block list -s '$sid'") || { fail "$c" "block list: $blocks"; return; }
+		grep -Eq 'com\.superlogical\.fs\.browser +files +placed +running' <<<"$blocks" && break
+		sleep 1
+	done
+	grep -Eq 'com\.superlogical\.fs\.browser +files +placed +running' <<<"$blocks" || { fail "$c" "the browser isn't running 30 s on: $blocks"; return; }
+	agent "$t" working && agent "$t" idle && wait_task "$t" "done" 30 || { fail "$c" "not done beside it: $(phase_of "$t")"; return; }
+	pass "$c" "windows $(jq -c '[.windows[].label]' <<<"$view"), the agent's active, the browser running ${i} s on; then $(phase_of "$t")"
+}
+files-window() { files_window "${FUNCNAME[0]}" basic; }
+files-window-gvisor() { files_window "${FUNCNAME[0]}" basic-gvisor; }
 
 # ---------------------------------------------------------------- main
 

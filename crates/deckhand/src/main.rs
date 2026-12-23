@@ -80,7 +80,16 @@ impl Deckhand {
         if let Some(c) = slot.as_ref() {
             return Ok(c.clone());
         }
-        let c = bounded(async { Ok(Client::builder().name("deckhand").endpoint(Endpoint::parse(&self.socket)?).connect().await?) }).await?;
+        let c = bounded(async {
+            Client::builder().name("deckhand").endpoint(Endpoint::parse(&self.socket)?).connect().await.map_err(|e| match e {
+                // A sandbox image on an older Rex than deckhand's: say so, rather than only that
+                // the two share no revision.
+                rex::Error::NoCommonRevision(_) => anyhow::Error::new(e)
+                    .context(format!("this sandbox's Rex is older than deckhand: deckhand speaks Rex's API revision {}, from Rex 1.1.0-preview.2", rex::api::API_REVISION)),
+                e => e.into(),
+            })
+        })
+        .await?;
         self.attached.lock().await.clear();
         *slot = Some(c.clone());
         // Rex's own story, once a connection: Rex logs at warn, so its log doesn't tell it.
@@ -209,7 +218,7 @@ async fn wait_input(c: &Client, b: &BlockRef, timeout: Duration, dismiss: bool) 
             Input::Ready | Input::SignIn => return Ok((input, lines)),
             Input::Dialog { dismissable: true, title } if dismiss => {
                 log("dismissing dialog", json!({ "block_id": b.block_id, "title": title }));
-                Terminal::new(c.clone(), b.clone()).write("\u{1b}").await?;
+                Terminal::new(c.clone(), b.clone()).press("escape").await?;
             }
             Input::Dialog { .. } | Input::Draft => return Ok((input, lines)),
             Input::Busy | Input::Unknown => {}
@@ -223,12 +232,14 @@ async fn wait_input(c: &Client, b: &BlockRef, timeout: Duration, dismiss: bool) 
 
 /// Pastes the text (bracketed, as a person pastes), sees it land in the input box, presses
 /// Enter, and sees the agent take it: the box empty again, or the agent at work. `Some(started)`
-/// once it took it, with whether it was seen working; `None` when it didn't.
+/// once it took it, with whether it was seen working; `None` when it didn't. Not one write of
+/// paste and Enter together (rex-rs's `submit`): the draft seen in the box is what says the text
+/// arrived whole before Enter sends it, and what says it was taken when the agent reports nothing.
 async fn type_prompt(c: &Client, b: &BlockRef, text: &str) -> anyhow::Result<Option<bool>> {
     // The status left from before, so a stale report isn't taken for this turn.
     let before = status_stamp(c, b).await;
-    let paste = api::block::event::Event { r#type: "paste".into(), payload: json!({ "text": text }) };
-    c.call(api::block::Event { session_id: b.session_id.clone(), block_id: b.block_id.clone(), event: paste }).await?;
+    let term = Terminal::new(c.clone(), b.clone());
+    term.paste(text).await?;
     let start = Instant::now();
     let mut drafted = false;
     while start.elapsed() < Duration::from_secs(3) {
@@ -238,7 +249,8 @@ async fn type_prompt(c: &Client, b: &BlockRef, text: &str) -> anyhow::Result<Opt
             break;
         }
     }
-    Terminal::new(c.clone(), b.clone()).write("\r").await?;
+    // Enter as the agent's keyboard mode encodes it, not a bare carriage return.
+    term.press("enter").await?;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(15) {
         tokio::time::sleep(Duration::from_millis(300)).await;

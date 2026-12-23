@@ -3,7 +3,7 @@
 # step skips what's already done, and nothing in the cluster is ever deleted, so it's safe to run
 # again.
 #
-#   deploy/kind/up [--build | --images released]
+#   deploy/kind/up [--build | --images released] [--rex preview|stable]
 #
 #   1. the kind cluster `yard`, from cluster.yaml, with its kubeconfig in .kube/config
 #   2. gVisor in the node: runsc, its containerd shim and gvisor-bin/, from a pinned release
@@ -12,7 +12,10 @@
 #      test-only scripted agent, for the fixtures), built if missing (--build: always), loaded.
 #      --images released: Yard's released images instead, at the version in Cargo.toml, pulled by
 #      the node from the chart's registry; yard-base is built here if that release didn't publish
-#      it, and the fixture image always is. Nothing then needs Rust on this machine: only Docker
+#      it, and the fixture image always is. Nothing then needs Rust on this machine: only Docker.
+#      --rex preview|stable: yard-base:dev with Rex from that channel (images/Dockerfile's
+#      REX_CHANNEL, whose default is the default here), and yard-fixture:dev on it; both are built
+#      again whenever yard-base:dev's Rex is from another channel. Not with --images released
 #   5. Yard, through its chart (charts/yard; --images released: the release's, from the chart's
 #      registry), with values.yaml here: the CRDs, yard-system (the controller, the egress proxy),
 #      rex-claude, and two tenants, yard and yard-other; then the conformance suite's fixtures,
@@ -49,13 +52,20 @@ gvisor_sha512() {
 
 build=false
 images=built
+rex=$(awk -F= '$1 == "ARG REX_CHANNEL" { print $2; exit }' "$ROOT/images/Dockerfile")
+rex_default=$rex
 usage() {
-	echo "usage: deploy/kind/up [--build | --images released]" >&2
+	echo "usage: deploy/kind/up [--build | --images released] [--rex preview|stable]" >&2
 	exit 2
 }
 while [[ $# -gt 0 ]]; do
 	case $1 in
 	--build) build=true ;;
+	--rex)
+		[[ "${2:-}" == preview || "${2:-}" == stable ]] || usage
+		rex=$2
+		shift
+		;;
 	--images)
 		[[ "${2:-}" == released ]] || usage
 		images=released
@@ -70,6 +80,7 @@ while [[ $# -gt 0 ]]; do
 	shift
 done
 ! $build || [[ $images == built ]] || usage
+[[ $rex == "$rex_default" || $images == built ]] || usage
 
 t0=$(date +%s)
 say() { printf '%5s  %s\n' "$(($(date +%s) - t0))s" "$*"; }
@@ -135,6 +146,13 @@ kubectl -n agent-sandbox-system rollout status deploy/agent-sandbox-controller -
 
 # ---------------------------------------------------------------- 4. images
 image() { docker image inspect "$1" >/dev/null 2>&1; }
+# rex_channel IMAGE: the Rex channel an image of images/Dockerfile was built from (one built before
+# the label was there is stable's).
+rex_channel() {
+	local c
+	c=$(docker image inspect -f '{{ index .Config.Labels "dev.yard.rex.channel" }}' "$1" 2>/dev/null) || return 1
+	[[ -n $c && $c != "<no value>" ]] && echo "$c" || echo stable
+}
 chart_images=()
 chart=("$ROOT/charts/yard")
 if [[ $images == released ]]; then
@@ -179,11 +197,13 @@ else
 		say "building yard-system:dev"
 		docker build -q -t yard-system:dev --target system -f "$ROOT/images/Dockerfile" "$ROOT" >/dev/null
 	fi
-	if $build || ! image yard-base:dev; then
-		say "building yard-base:dev"
-		docker build -q -t yard-base:dev -f "$ROOT/images/Dockerfile" "$ROOT" >/dev/null
+	base_built=false
+	if $build || ! image yard-base:dev || [[ $(rex_channel yard-base:dev) != "$rex" ]]; then
+		say "building yard-base:dev, with Rex's $rex channel"
+		docker build -q -t yard-base:dev --build-arg "REX_CHANNEL=$rex" -f "$ROOT/images/Dockerfile" "$ROOT" >/dev/null
+		base_built=true
 	fi
-	if $build || ! image yard-fixture:dev; then
+	if $build || $base_built || ! image yard-fixture:dev; then
 		say "building yard-fixture:dev"
 		docker build -q -t yard-fixture:dev -f "$ROOT/images/fixture.Dockerfile" "$ROOT" >/dev/null
 	fi
